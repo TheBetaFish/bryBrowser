@@ -2,8 +2,7 @@
 
 A web browser for [bryairBSD](https://bryairbsd.org), written from scratch in C
 and released under the Zero Clause BSD license (0BSD): do what you like with it,
-no conditions. It's an app for BDE, bryairBSD's desktop, where it's called Web.
-The program itself is `bweb`.
+no conditions. It's an app for BDE, bryairBSD's desktop.
 
 It isn't built on WebKit, Chromium or Firefox. All of this is its own code:
 
@@ -31,8 +30,8 @@ one that BDE is under, so that the app shows up in its menu.
 
 It also works without a window:
 
-    ./bweb -t bryairbsd.org                   print a page's text
-    ./bweb -s page.ppm -a bryairbsd.org       draw all of it into a picture
+    ./bryBrowser -t bryairbsd.org               print a page's text
+    ./bryBrowser -s page.ppm -a bryairbsd.org   draw all of it into a picture
 
 `make check` runs the tests, and `make fuzz` builds a program that gives broken
 pages and pictures to it. `make fuzztls` does the same for certificates and

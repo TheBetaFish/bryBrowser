@@ -33,7 +33,7 @@ random_bytes(void *p, size_t n)
 {
 	/* 256 at a time is the most. Going on without would be the worst. */
 	if (n > 256 || getentropy(p, n) != 0) {
-		fputs("bweb: the system gives no random numbers\n", stderr);
+		fputs("bryBrowser: the system gives no random numbers\n", stderr);
 		abort();
 	}
 }

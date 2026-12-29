@@ -1471,7 +1471,7 @@ page_send(struct page *p, struct node *form, struct node *button, char **url,
 	post = method != NULL && same(method, "post");
 	files = post && enc != NULL && starts(enc, "multipart/");
 	if (files) {
-		static const char line[] = "----bweb7d1f0a5c3e9b2846";
+		static const char line[] = "----bryBrowser7d1f0a5c3e9b2846";
 
 		form_data(form, p->doc, button, true, line, &data);
 		*type = xprintf("multipart/form-data; boundary=%s", line);

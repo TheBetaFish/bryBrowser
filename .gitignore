@@ -1,5 +1,5 @@
 *.o
-/bweb
+/bryBrowser
 /fuzz
 /fuzz.last
 /tests/page.html

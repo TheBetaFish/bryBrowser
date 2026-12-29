@@ -236,7 +236,7 @@ keeper_start(void)
 	folder = config != NULL && *config == '/' ? xstrdup(config) :
 	    xprintf("%s/.config", home);
 	mkdir(folder, 0755);
-	path = xprintf("%s/bweb", folder);
+	path = xprintf("%s/bryBrowser", folder);
 	mkdir(path, 0700);
 	free(folder);
 	folder = path;
@@ -273,13 +273,13 @@ keeper_start(void)
 		return;
 	pw = getpwnam("nobody");
 	if (pw == NULL || pw->pw_uid == 0) {
-		fprintf(stderr, "bweb: there's no user named nobody\n");
+		fprintf(stderr, "bryBrowser: there's no user named nobody\n");
 		exit(1);
 	}
 	if (chdir("/") < 0 || setgroups(1, &pw->pw_gid) < 0 ||
 	    setgid(pw->pw_gid) < 0 || setuid(pw->pw_uid) < 0 ||
 	    setuid(0) == 0 || geteuid() == 0) {
-		fprintf(stderr, "bweb: can't give up being root\n");
+		fprintf(stderr, "bryBrowser: can't give up being root\n");
 		exit(1);
 	}
 }

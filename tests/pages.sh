@@ -1,8 +1,9 @@
 #!/bin/sh
 # SPDX-License-Identifier: 0BSD
-# Lays out small pages, and looks at where things are. usage: pages.sh [bweb]
+# Lays out small pages, and looks at where things are.
+# usage: pages.sh [bryBrowser]
 # The page being tried is in tests/page.html.
-prog=${1:-./bweb}
+prog=${1:-./bryBrowser}
 here=$(cd "$(dirname "$0")" && pwd)
 page=$here/page.html
 bad=0 n=0

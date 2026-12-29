@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: 0BSD
 # Tries encrypted connections with servers of OpenSSL's, good and bad ones.
-# usage: tls.py bweb folder
+# usage: tls.py bryBrowser folder
 # The folder gets certificates and logs; it's needed only for this. The openssl
 # program is only needed here, too: the browser itself has nothing of it.
 import concurrent.futures
@@ -16,7 +16,7 @@ import sys
 import threading
 import time
 
-bweb = os.path.abspath(sys.argv[1])
+bryBrowser = os.path.abspath(sys.argv[1])
 home = os.path.abspath(sys.argv[2])
 os.makedirs(home, exist_ok=True)
 clean = {k: v for k, v in os.environ.items()
@@ -185,7 +185,7 @@ def ask(url, proxy=None):
     env = dict(clean, SSL_CERT_FILE=at('trust.pem'))
     if proxy:
         env['https_proxy'] = 'http://127.0.0.1:%d' % proxy
-    r = subprocess.run([bweb, '-t', url], capture_output=True, timeout=60,
+    r = subprocess.run([bryBrowser, '-t', url], capture_output=True, timeout=60,
                        env=env)
     return (r.stdout + r.stderr).decode('utf-8', 'replace')
 

@@ -19,9 +19,9 @@ HDRS	= src/base.h src/cert.h src/colors.h src/crypto.h src/css.h src/cssint.h \
 	  src/net.h src/page.h src/paint.h src/picture.h src/roots.h src/shape.h \
 	  src/tls.h src/usual.h src/webptab.h
 
-all: bweb
+all: bryBrowser
 
-bweb: $(OBJS) src/main.o $(BDELIB)
+bryBrowser: $(OBJS) src/main.o $(BDELIB)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ src/main.o $(OBJS) $(LIBS)
 
 .SUFFIXES: .c .o
@@ -31,17 +31,17 @@ bweb: $(OBJS) src/main.o $(BDELIB)
 $(OBJS) src/main.o: $(HDRS)
 
 # Python 3 and the openssl program are only needed for the tests.
-check: bweb tests/try
-	sh tests/pages.sh ./bweb
-	sh tests/net.sh ./bweb
-	sh tests/tls.sh tests/try ./bweb
+check: bryBrowser tests/try
+	sh tests/pages.sh ./bryBrowser
+	sh tests/net.sh ./bryBrowser
+	sh tests/tls.sh tests/try ./bryBrowser
 
 tests/try: tests/crypto.c src/hash.o src/cipher.o src/public.o
 	$(CC) $(FLAGS) -o $@ tests/crypto.c src/hash.o src/cipher.o \
 	    src/public.o
 
 # Gives it broken things, to find bytes used that shouldn't be. For a minute:
-# timeout 60 ./fuzz 1 1000000 tests/look.html data/bweb.svg data/bweb.png
+# timeout 60 ./fuzz 1 1000000 tests/look.html data/*.svg data/*.png
 fuzz: tests/fuzz.c $(HDRS)
 	$(CC) $(FLAGS) -fsanitize=address,undefined -o $@ tests/fuzz.c \
 	    $(OBJS:.o=.c) $(LIBS)
@@ -55,13 +55,13 @@ fuzztls: tests/fuzztls.c $(HDRS)
 	    tests/fuzztls.c src/hash.c src/cipher.c src/public.c src/base.c \
 	    -lpthread
 
-install: bweb
+install: bryBrowser
 	install -d $(DESTDIR)$(PREFIX)/bin $(DESTDIR)$(PREFIX)/share/bde/apps
-	install -m 755 bweb $(DESTDIR)$(PREFIX)/bin/
-	install -m 644 data/bweb.app data/bweb.png \
+	install -m 755 bryBrowser $(DESTDIR)$(PREFIX)/bin/
+	install -m 644 data/bryBrowser.app data/bryBrowser.png \
 	    $(DESTDIR)$(PREFIX)/share/bde/apps/
 
 clean:
-	rm -f bweb $(OBJS) src/main.o
+	rm -f bryBrowser $(OBJS) src/main.o
 
 .PHONY: all check install clean

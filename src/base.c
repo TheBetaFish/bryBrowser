@@ -9,7 +9,7 @@
 static void
 no_memory(void)
 {
-	fputs("bweb: out of memory\n", stderr);
+	fputs("bryBrowser: out of memory\n", stderr);
 	abort();
 }
 

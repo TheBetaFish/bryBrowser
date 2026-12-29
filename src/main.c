@@ -89,7 +89,7 @@ notice(const char *text)
 	if (ui.b != NULL)
 		bde_notice(ui.b, text);
 	else
-		fprintf(stderr, "bweb: %s\n", text);
+		fprintf(stderr, "bryBrowser: %s\n", text);
 }
 
 /* ---- Bookmarks and the browser's own pages ---- */
@@ -254,7 +254,7 @@ own_page(const char *url)
 		url = "about:start";
 	}
 	if (strcmp(url, "about:start") == 0) {
-		buf_str(&b, "<title>New tab</title><h1>bryairBSD web</h1>"
+		buf_str(&b, "<title>New tab</title><h1>bryBrowser</h1>"
 		    "<form action='https://html.duckduckgo.com/html/'>"
 		    "<input name=q placeholder='Search the web with "
 		    "DuckDuckGo'><button>Search</button></form>");
@@ -315,8 +315,8 @@ own_page(const char *url)
 		    "no JavaScript, so pages that are made by scripts stay "
 		    "empty. There's no video or sound, and there are no AVIF "
 		    "pictures. Cookies are forgotten when you close "
-		    "it.<h2>About</h2><p>This is bweb " VERSION ", a browser "
-		    "for the bryairBSD desktop, written from scratch.");
+		    "it.<h2>About</h2><p>This is bryBrowser " VERSION ", a "
+		    "browser for the bryairBSD desktop, written from scratch.");
 	} else if (strcmp(url, "about:blank") == 0) {
 		b.n = 0;
 		buf_str(&b, "");
@@ -2390,7 +2390,7 @@ alone(const char *url, const char *out, int w, int h, float zoom, bool whole,
 		network();
 	}
 	if (p->layout == NULL) {
-		fprintf(stderr, "bweb: nothing came of %s\n", url);
+		fprintf(stderr, "bryBrowser: nothing came of %s\n", url);
 		return 1;
 	}
 	o = strcmp(out, "-") == 0 ? stdout : fopen(out, "wb");
@@ -2435,11 +2435,11 @@ alone(const char *url, const char *out, int w, int h, float zoom, bool whole,
 static void
 usage(void)
 {
-	fprintf(stderr, "usage: bweb [address or file]\n"
-	    "       bweb -t address             print its text\n"
-	    "       bweb -s file.ppm [-g WxH] [-z zoom] [-a] [-d] address\n"
-	    "                                   draw it: -a all of it, -d "
-	    "dark\n");
+	fprintf(stderr, "usage: bryBrowser [address or file]\n"
+	    "       bryBrowser -t address       print its text\n"
+	    "       bryBrowser -s file.ppm [-g WxH] [-z zoom] [-a] [-d] address\n"
+	    "                                   draw it: -a all of it, "
+	    "-d dark\n");
 	exit(2);
 }
 
@@ -2481,7 +2481,7 @@ main(int argc, char **argv)
 			dark = true;
 			break;
 		case 'v':
-			printf("bweb %s\n", VERSION);
+			printf("bryBrowser %s\n", VERSION);
 			return 0;
 		default:
 			usage();
@@ -2508,9 +2508,9 @@ main(int argc, char **argv)
 		return alone(typed_url, out, w, h, zoom, whole, dark,
 		    boxes);
 	}
-	ui.b = bde_connect("Web");
+	ui.b = bde_connect("bryBrowser");
 	if (ui.b == NULL) {
-		fprintf(stderr, "bweb: no desktop: %s\n", strerror(errno));
+		fprintf(stderr, "bryBrowser: no desktop: %s\n", strerror(errno));
 		return 1;
 	}
 	keeper_start();
@@ -2519,7 +2519,7 @@ main(int argc, char **argv)
 	look();
 	ui.w = 1100;
 	ui.h = 760;
-	ui.win = bde_open(ui.b, "Web", ui.w, ui.h, 0);
+	ui.win = bde_open(ui.b, "bryBrowser", ui.w, ui.h, 0);
 	bde_least(ui.win, 420, 260);
 	run(typed_url != NULL ? typed_url : "about:start");
 	bde_disconnect(ui.b);

@@ -1,7 +1,7 @@
 #!/bin/sh
 # SPDX-License-Identifier: 0BSD
-# What the browser makes of a server's answers. usage: net.sh [bweb]
-prog=${1:-./bweb}
+# What the browser makes of a server's answers. usage: net.sh [bryBrowser]
+prog=${1:-./bryBrowser}
 here=$(cd "$(dirname "$0")" && pwd)
 port=${PORT:-8123}
 unset http_proxy https_proxy HTTP_PROXY HTTPS_PROXY

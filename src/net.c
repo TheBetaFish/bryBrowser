@@ -775,7 +775,7 @@ ask_once(struct request *r, const char *url, bool post, bool fresh,
 	buf_printf(&ask, strchr(u.host, ':') != NULL ? "[%s]" : "%s", u.host);
 	if (u.port != (secure ? 443 : 80))
 		buf_printf(&ask, ":%d", u.port);
-	buf_str(&ask, "\r\nUser-Agent: Mozilla/5.0 (bryairBSD; amd64) bweb/"
+	buf_str(&ask, "\r\nUser-Agent: Mozilla/5.0 (bryairBSD; amd64) bryBrowser/"
 	    VERSION "\r\nAccept: ");
 	buf_str(&ask, r->picture ? "image/webp,image/png,image/jpeg,"
 	    "image/gif,image/svg+xml,*/*;q=0.1" : r->what != 0 ?
@@ -1111,7 +1111,7 @@ work(void *arg)
 		else if (starts(r->url, "http:") || starts(r->url, "https:"))
 			get_http(r);
 		else
-			r->error = xprintf("bweb doesn't know what to do with "
+			r->error = xprintf("bryBrowser doesn't know what to do with "
 			    "\"%.*s\" addresses.",
 			    (int)strcspn(r->url, ":") > 40 ? 40 :
 			    (int)strcspn(r->url, ":"), r->url);
@@ -1147,7 +1147,7 @@ net_start(void)
 	int i;
 
 	if (pipe(pipe_fd) != 0) {
-		perror("bweb: pipe");
+		perror("bryBrowser: pipe");
 		exit(1);
 	}
 	for (i = 0; i < 2; i++) {
@@ -1159,7 +1159,7 @@ net_start(void)
 	pthread_attr_setstacksize(&attr, 1 << 20);
 	for (i = 0; i < THREADS; i++)
 		if (pthread_create(&t, &attr, work, NULL) != 0 && i == 0) {
-			fputs("bweb: no thread can be started\n", stderr);
+			fputs("bryBrowser: no thread can be started\n", stderr);
 			exit(1);
 		}
 	pthread_attr_destroy(&attr);
