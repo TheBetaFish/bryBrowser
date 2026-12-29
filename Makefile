@@ -1,0 +1,67 @@
+# SPDX-License-Identifier: 0BSD
+# Works with both BSD make and GNU make.
+PREFIX	?= /usr/local
+CFLAGS	?= -O2 -g
+# Where BDE's library is: installed, or its source next to this one
+BDE	?= $(PREFIX)
+BDEINC	?= $(BDE)/include
+BDELIB	?= $(BDE)/lib/libbde.a
+WARN	= -Wall -Wextra
+FLAGS	= -std=c11 -D_GNU_SOURCE -I$(BDEINC) $(WARN) $(CFLAGS)
+LIBS	= $(BDELIB) -lm -lpthread
+OBJS	= src/base.o src/url.o src/inflate.o src/net.o src/tls.o src/cert.o \
+	  src/hash.o src/cipher.o src/public.o src/picture.o src/jpeg.o \
+	  src/webp.o src/shape.o src/svg.o src/html.o src/css.o src/style.o src/boxes.o \
+	  src/layout.o src/lines.o src/flex.o src/grid.o src/table.o src/font.o \
+	  src/edit.o src/paint.o src/page.o src/keeper.o
+HDRS	= src/base.h src/cert.h src/colors.h src/crypto.h src/css.h src/cssint.h \
+	  src/curves.h src/dom.h src/edit.h src/entities.h src/font.h src/keeper.h src/layout.h src/layoutint.h \
+	  src/net.h src/page.h src/paint.h src/picture.h src/roots.h src/shape.h \
+	  src/tls.h src/usual.h src/webptab.h
+
+all: bweb
+
+bweb: $(OBJS) src/main.o $(BDELIB)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ src/main.o $(OBJS) $(LIBS)
+
+.SUFFIXES: .c .o
+.c.o:
+	$(CC) $(FLAGS) -c -o $@ $<
+
+$(OBJS) src/main.o: $(HDRS)
+
+# Python 3 and the openssl program are only needed for the tests.
+check: bweb tests/try
+	sh tests/pages.sh ./bweb
+	sh tests/net.sh ./bweb
+	sh tests/tls.sh tests/try ./bweb
+
+tests/try: tests/crypto.c src/hash.o src/cipher.o src/public.o
+	$(CC) $(FLAGS) -o $@ tests/crypto.c src/hash.o src/cipher.o \
+	    src/public.o
+
+# Gives it broken things, to find bytes used that shouldn't be. For a minute:
+# timeout 60 ./fuzz 1 1000000 tests/look.html data/bweb.svg data/bweb.png
+fuzz: tests/fuzz.c $(HDRS)
+	$(CC) $(FLAGS) -fsanitize=address,undefined -o $@ tests/fuzz.c \
+	    $(OBJS:.o=.c) $(LIBS)
+
+# The same for encryption: ./fuzztls 1 100000 certificate.pem...
+REAL	= -Dsignature_fits=real_signature_fits -Daead_open=real_aead_open \
+	  -Daead_seal=real_aead_seal -Dsame_secret=real_same_secret \
+	  -Drandom_bytes=real_random_bytes
+fuzztls: tests/fuzztls.c $(HDRS)
+	$(CC) $(FLAGS) $(REAL) -fsanitize=address,undefined -o $@ \
+	    tests/fuzztls.c src/hash.c src/cipher.c src/public.c src/base.c \
+	    -lpthread
+
+install: bweb
+	install -d $(DESTDIR)$(PREFIX)/bin $(DESTDIR)$(PREFIX)/share/bde/apps
+	install -m 755 bweb $(DESTDIR)$(PREFIX)/bin/
+	install -m 644 data/bweb.app data/bweb.png \
+	    $(DESTDIR)$(PREFIX)/share/bde/apps/
+
+clean:
+	rm -f bweb $(OBJS) src/main.o
+
+.PHONY: all check install clean

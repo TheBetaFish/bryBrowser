@@ -1,0 +1,41 @@
+#!/bin/sh
+# SPDX-License-Identifier: 0BSD
+# What the browser makes of a server's answers. usage: net.sh [bweb]
+prog=${1:-./bweb}
+here=$(cd "$(dirname "$0")" && pwd)
+port=${PORT:-8123}
+unset http_proxy https_proxy HTTP_PROXY HTTPS_PROXY
+python3 "$here/server.py" "$port" &
+server=$!
+trap 'kill $server' EXIT
+sleep 0.5
+bad=0 n=0
+try() {
+	got=$("$prog" -t "http://127.0.0.1:$port$1" 2>&1)
+	n=$((n + 1))
+	case $got in
+	*"$2"*) ;;
+	*) echo "not ok: $1: wanted \"$2\", got: $got"; bad=$((bad + 1));;
+	esac
+}
+try / "Words to look for"
+try /two "Second page"
+try /redirect "After a redirect"
+try /loop "can't be shown"
+try /cookie "Sent: none"
+try /gzip "gzip works"
+try /deflate "deflate works"
+try /chunked "chunks work"
+try /latin "café works"
+try /plain "<b>plain</b> text"
+try /refresh "After a redirect"
+try /until-close "ended by closing"
+try /cut "only a part"
+try /slow "slow works"
+try /sneaky "sneaky"
+try /nothing "Nothing here"
+got=$("$prog" -t "http://127.0.0.1:1/" 2>&1)
+n=$((n + 1))
+case $got in *"can't be shown"*) ;; *) echo "not ok: $got"; bad=$((bad + 1));; esac
+echo "$n tried, $bad bad"
+[ "$bad" = 0 ]

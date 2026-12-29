@@ -1,0 +1,186 @@
+/* SPDX-License-Identifier: 0BSD */
+/* Gives broken pages, style sheets and pictures to the browser's parts. Build
+ * it with -fsanitize=address,undefined; anything found stops it.
+ * usage: fuzz SEED ROUNDS FILE... */
+#include "../src/css.h"
+#include "../src/layout.h"
+#include "../src/page.h"
+#include "../src/paint.h"
+#include "../src/picture.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+static unsigned long long state;
+
+static unsigned
+roll(unsigned n)
+{
+	state = state * 6364136223846793005ULL + 1442695040888963407ULL;
+	return (unsigned)(state >> 33) % n;
+}
+
+static const char *const bits[] = {
+	"<table>", "</table>", "<td colspan=999 rowspan=999>", "<select>",
+	"<svg>", "</svg>", "<template>", "<b><p>", "</b>", "<!--", "-->",
+	"<style>", "</style>", "{", "}", "(", ")", "\"", "'", ";", ":",
+	"var(--a)", "--a:var(--a);", "calc(", "1e38px", "-1px", "NaN", "100%",
+	"display:grid;", "display:flex;", "display:table;", "display:contents;",
+	"display:inline-block;", "position:absolute;", "position:fixed;",
+	"float:left;", "width:0;", "height:-5px;", "font-size:9999px;",
+	"grid-template-columns:repeat(auto-fill,1px);", "z-index:-1;",
+	"grid-area:1/2/3/4;", "columns:3;", "flex:1;", "order:-9;",
+	"background:url(data:,x),linear-gradient(red,blue);", "opacity:.5;",
+	"border-radius:9e9px;", "text-overflow:ellipsis;overflow:hidden;",
+	"counter-reset:a 1 b;", "content:counters(a,'.');", "aspect-ratio:1/2;",
+	"@media(", "@layer a{", "@import 'x';", ":is(", ":not(", ":has(", ">",
+	"&#x110000;", "&amp", "\xff\xfe", "\xe2\x80", "<use href='#a'>",
+	"<g id=a mask='url(#a)'>", "<details>", "<br>", "<li>", "<ol start=-9>",
+	"999999999999", "translate:50% 50%;", "white-space:pre;", "\0",
+};
+
+static char *
+spoil(const char *from, size_t n, size_t *len, bool text)
+{
+	size_t room = n + 4096;
+	char *p = malloc(room);
+	unsigned i, many = 1 + roll(text ? 12 : 6);
+
+	memcpy(p, from, n);
+	for (i = 0; i < many; i++) {
+		size_t at = n > 0 ? roll((unsigned)n) : 0, k;
+
+		switch (roll(text ? 6 : 4)) {
+		case 0:			/* change a byte */
+			if (n > 0)
+				p[at] = (char)roll(256);
+			break;
+		case 1:			/* take some out */
+			k = roll(64);
+			k = k < n - at ? k : n - at;
+			memmove(p + at, p + at + k, n - at - k);
+			n -= k;
+			break;
+		case 2:			/* cut it off */
+			if (roll(4) == 0)
+				n = at;
+			break;
+		case 3:			/* the same again */
+			k = roll(200);
+			k = k < n - at ? k : n - at;
+			if (n + k > room)
+				break;
+			memmove(p + at + k, p + at, n - at);
+			n += k;
+			break;
+		default: {
+			const char *s = bits[roll(sizeof(bits) /
+			    sizeof(*bits))];
+
+			k = strlen(s);
+			if (n + k > room)
+				break;
+			memmove(p + at + k, p + at, n - at);
+			memcpy(p + at, s, k);
+			n += k;
+			break;
+		}
+		}
+	}
+	/* An exact size, so that reading past the end is noticed */
+	from = p;
+	p = malloc(n > 0 ? n : 1);
+	memcpy(p, from, n);
+	free((char *)from);
+	*len = n;
+	return p;
+}
+
+static void
+as_page(const char *data, size_t n)
+{
+	static struct arena styles;
+	struct page *p = page_new();
+	struct request r = { 0 };
+	struct image im = { 0 };
+	int64_t t;
+	int i;
+
+	(void)styles;
+	page_size(p, 300 + (float)roll(900), 400, roll(4) == 0 ? 1.7f : 1);
+	r.what = WHAT_PAGE;
+	r.who = p;
+	r.url = strdup("http://a.test/");
+	r.status = 200;
+	r.type = strdup("text/html");
+	buf_add(&r.data, data, n);
+	p->loading = &r;
+	page_got(&r, &p, 1);
+	for (i = 0; i < 3; i++) {
+		t = now_ms() + 100000 * i;
+		page_ready(p, t);
+	}
+	im.w = im.stride = 320;
+	im.h = 400;
+	im.px = calloc((size_t)im.w * (size_t)im.h, 4);
+	page_draw(p, &im, true, true);
+	page_scroll(p, 0, (float)roll(3000));
+	page_find(p, "a");
+	page_draw(p, &im, true, true);
+	free(im.px);
+	page_free(p);
+}
+
+int
+main(int argc, char **argv)
+{
+	long i, rounds;
+	int k;
+
+	if (argc < 4)
+		return 2;
+	state = strtoull(argv[1], NULL, 10) * 7919 + 1;
+	rounds = atol(argv[2]);
+	about.accent = 0xff3b76d6;
+	for (i = 0; i < rounds; i++)
+		for (k = 3; k < argc; k++) {
+			FILE *f = fopen(argv[k], "rb");
+			struct stat st;
+			char *data, *bad;
+			const char *dot = strrchr(argv[k], '.');
+			size_t n;
+			bool html = dot != NULL && strstr(dot, "htm") != NULL;
+
+			if (f == NULL || fstat(fileno(f), &st) != 0)
+				return 2;
+			data = malloc((size_t)st.st_size + 1);
+			n = fread(data, 1, (size_t)st.st_size, f);
+			fclose(f);
+			alarm(20);		/* it must never hang */
+			bad = spoil(data, n, &n, html || strcmp(dot, ".svg") ==
+			    0);
+			f = fopen("fuzz.last", "wb");
+			fwrite(bad, 1, n, f);
+			fclose(f);
+			if (html)
+				as_page(bad, n);
+			else {
+				struct picture *p = picture_decode(bad, n);
+
+				if (p != NULL && p->svg != NULL && p->w <
+				    2000 && p->h < 2000) {
+					uint32_t *px = calloc(100 * 100, 4);
+
+					svg_draw(p->svg, px, 100, 100, 0);
+					free(px);
+				}
+				picture_free(p);
+			}
+			free(bad);
+			free(data);
+		}
+	return 0;
+}

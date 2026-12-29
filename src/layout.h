@@ -1,0 +1,101 @@
+/* SPDX-License-Identifier: 0BSD */
+/* Where everything on a page goes */
+#ifndef LAYOUT_H
+#define LAYOUT_H
+
+#include "css.h"
+
+enum box_kind {
+	BOX_BLOCK,		/* with blocks or with lines in it */
+	BOX_INLINE,		/* a part of lines, like <b> */
+	BOX_TEXT,
+	BOX_BREAK,		/* <br> */
+	BOX_THING,		/* a picture or a field: nothing's in it */
+	BOX_FLEX, BOX_GRID,
+	BOX_TABLE, BOX_GROUP, BOX_ROW, BOX_CELL,
+};
+
+/* A piece of a line. Positions are from the block that the line is in. */
+enum piece_kind { PIECE_TEXT, PIECE_AREA, PIECE_BOX };
+struct piece {
+	enum piece_kind kind;
+	struct box *box;
+	int start, len;		/* of its text */
+	float x, y, w, h;	/* y and h are the line's, for text */
+	float base;		/* what the letters stand on */
+	bool first, last;	/* of the pieces of an area */
+	bool dots;		/* cut off, and ends in "..." */
+};
+
+struct box {
+	enum box_kind kind;
+	bool in_line;		/* it's in a line of the box around it */
+	bool lines;		/* what's in it goes in lines */
+	bool made_up;		/* no element stands for it */
+	bool styled;		/* made up, but from :before or :after */
+	bool own_flow;		/* floats don't get in or out */
+	bool marked;		/* a list item, with a bullet or number */
+	bool out;		/* a float, or placed by itself */
+	const struct style *style;
+	struct node *node;
+	struct box *parent, *first, *last, *next;
+	struct box *from;	/* whose top left x and y are measured from */
+	float x, y, w, h;	/* with border and padding, but no margin */
+	float margin[4], border[4], padding[4];
+	float least, most;	/* how narrow or wide it wants to be, or -1 */
+	float base;		/* of its last line, from the top; or -1 */
+	float base_first;
+	float below;		/* the margin that sticks out at the bottom */
+	float full_w, full_h;	/* of what's in it, if it scrolls */
+	const char *text;
+	int text_len;
+	struct piece *pieces;
+	int npieces;
+	int number;		/* of a list item */
+	int span_x, span_y;	/* of a cell */
+	int column, row;	/* where a cell or a grid's item begins */
+	float want_h;		/* the height it was told to have, or -1 */
+	bool done;
+};
+
+/* Things to draw, in order. Positions are on the page, or in the window for
+ * fixed ones. */
+enum item_kind { ITEM_BOX, ITEM_AREA, ITEM_TEXT, ITEM_THING, ITEM_MARK };
+struct item {
+	enum item_kind kind;
+	bool fixed;
+	struct box *box;
+	const struct piece *piece;
+	float x, y, w, h;
+	float clip[4];		/* left, top, right, bottom */
+	float opacity;
+	int text_order;		/* for selecting: among all texts */
+};
+
+struct layout {
+	struct arena arena;
+	struct box *root;
+	struct item *items;
+	int nitems, room;
+	float w, h;		/* of the whole page */
+	int texts;
+	uint32_t canvas;	/* the color behind everything */
+	const struct box *canvas_box;
+};
+
+/* The size that a picture or a field has by itself. False if it has none. */
+typedef bool (*size_fn)(struct node *n, const struct style *st, float *w,
+    float *h, float *ratio);
+
+/* The styles have to be there. The window is what fixed things are placed in. */
+struct layout *layout_make(struct doc *d, float window_w, float window_h,
+    float zoom, size_fn size);
+/* Collect the items again, after something was scrolled. */
+void layout_items(struct layout *l, float window_w, float window_h);
+/* Where an element is on the page. False if it isn't shown */
+/* iv, d, 12 and so on: up to 40 bytes */
+void number_text(enum word type, int v, char *out, size_t room);
+bool layout_where(const struct node *n, float *x, float *y);
+void layout_free(struct layout *l);
+
+#endif

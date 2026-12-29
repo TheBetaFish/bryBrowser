@@ -1,0 +1,3138 @@
+/* SPDX-License-Identifier: 0BSD */
+/* What the values in style sheets mean, and the style that each element ends up
+ * with. */
+#include "css.h"
+#include "cssint.h"
+#include "colors.h"
+#include "usual.h"
+
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* Colors that are filled in at the end. No page can write these. */
+
+static const char *const word_text[W_COUNT] = {
+#define W(name, text) text,
+	WORDS(W)
+#undef W
+};
+
+struct ctx {
+	const struct surround *around;
+	struct arena *a;
+	struct style *st;		/* being made */
+	const struct style *parent;
+	const char *base;		/* for addresses */
+	float root_size;
+	bool dark;			/* the page can be dark, and is */
+};
+
+/* ---- Pieces of values ---- */
+
+bool
+span_next(struct span *all, struct span *piece, char sep)
+{
+	const char *p = all->s, *end = p + all->n, *q;
+
+	while (p < end && is_space(*p))
+		p++;
+	if (p == end)
+		return false;
+	if (sep == ' ')
+		q = css_scan(p, end, " \t\n\r\f");
+	else
+		q = css_scan(p, end, (char[]){ sep, '\0' });
+	piece->s = p;
+	piece->n = (size_t)(q - p);
+	while (piece->n > 0 && is_space(piece->s[piece->n - 1]))
+		piece->n--;
+	if (q < end)
+		q++;
+	all->s = q;
+	all->n = (size_t)(end - q);
+	return true;
+}
+
+bool
+span_is(struct span s, const char *word)
+{
+	return same_n(s.s, s.n, word);
+}
+
+static struct span
+span_of(const char *s)
+{
+	return (struct span){ s, strlen(s) };
+}
+
+/* "name(inside)": true if it's this function */
+bool
+span_call(struct span s, const char *name, struct span *inside)
+{
+	size_t n = strlen(name);
+
+	if (s.n < n + 2 || s.s[n] != '(' || !same_n(s.s, n, name))
+		return false;
+	inside->s = s.s + n + 1;
+	inside->n = (size_t)(css_scan(inside->s, s.s + s.n, ")") - inside->s);
+	return true;
+}
+
+char *
+css_string(struct span s)
+{
+	const char *p = s.s, *end = p + s.n;
+	struct buf b = { 0 };
+
+	buf_add(&b, "", 0);
+	if (s.n >= 2 && (*p == '"' || *p == '\'')) {
+		if (end[-1] == *p)
+			end--;
+		p++;
+	}
+	while (p < end) {
+		if (*p != '\\' || p + 1 >= end) {
+			buf_char(&b, *p++);
+			continue;
+		}
+		p++;
+		if (*p == '\n')
+			p++;
+		else if (hex_digit(*p) >= 0) {
+			uint32_t c = 0;
+			int i;
+
+			for (i = 0; i < 6 && p < end && hex_digit(*p) >= 0; i++)
+				c = c * 16 + (uint32_t)hex_digit(*p++);
+			if (p < end && is_space(*p))
+				p++;
+			buf_utf8(&b, c);
+		} else
+			buf_char(&b, *p++);
+	}
+	return b.p;
+}
+
+char *
+css_url(struct span s)
+{
+	struct span in;
+
+	if (!span_call(s, "url", &in) && !span_call(s, "src", &in))
+		return NULL;
+	while (in.n > 0 && is_space(*in.s))
+		in.s++, in.n--;
+	while (in.n > 0 && is_space(in.s[in.n - 1]))
+		in.n--;
+	return css_string(in);
+}
+
+/* ---- Numbers and lengths ---- */
+
+struct value {
+	float n;			/* a plain number */
+	struct len l;
+	bool length;
+};
+
+struct calc {
+	const char *p, *end;
+	const struct style *st;
+	const struct surround *around;
+	float root;
+	int deep;
+	bool bad;
+};
+
+static struct value calc_sum(struct calc *c);
+
+static struct len
+px(float v)
+{
+	return (struct len){ .px = v, .word = W_length };
+}
+
+static struct len
+word_len(enum word w)
+{
+	return (struct len){ .word = (uint8_t)w };
+}
+
+static float
+number(const char **p, const char *end, bool *ok)
+{
+	const char *s = *p;
+	char small[40];
+	size_t n = 0;
+	char *stop;
+	float v;
+
+	/* Only digits, so that "inf" and "0x" aren't read as numbers. */
+	while (s + n < end && n < sizeof(small) - 1 && (is_digit(s[n]) ||
+	    s[n] == '.' || ((s[n] == '-' || s[n] == '+') && (n == 0 ||
+	    lower(s[n - 1]) == 'e')) || (lower(s[n]) == 'e' && n > 0 &&
+	    s + n + 1 < end && (is_digit(s[n + 1]) || ((s[n + 1] == '-' ||
+	    s[n + 1] == '+') && s + n + 2 < end && is_digit(s[n + 2])))))) {
+		small[n] = s[n];
+		n++;
+	}
+	small[n] = '\0';
+	v = strtof(small, &stop);
+	*ok = stop != small;
+	v = fminf(fmaxf(v, -1e9f), 1e9f);
+	*p = s + (stop - small);
+	return *ok ? v : 0;
+}
+
+static bool
+unit(struct calc *c, float v, const char *u, size_t n, struct value *out)
+{
+	const struct surround *a = c->around;
+	float size = c->st->font_size, by;
+
+	*out = (struct value){ .n = v };
+#define U(x) same_n(u, n, x)
+	if (n == 0)
+		return true;
+	out->length = true;
+	if (U("%")) {
+		out->l = (struct len){ .pct = v, .word = W_length };
+		return true;
+	}
+	if (U("px"))
+		by = a->zoom;
+	else if (U("em"))
+		by = size;
+	else if (U("rem"))
+		by = c->root;
+	else if (U("ex"))
+		by = size * 0.5f;
+	else if (U("ch"))
+		by = size * 0.56f;
+	else if (U("lh") || U("rlh"))
+		by = size * 1.3f;
+	else if (n >= 2 && lower(u[n - 2]) == 'v' && lower(u[n - 1]) == 'w')
+		by = a->width / 100;	/* vw, svw, dvw, lvw */
+	else if (n >= 2 && lower(u[n - 2]) == 'v' && lower(u[n - 1]) == 'h')
+		by = a->height / 100;
+	else if (U("vi"))
+		by = a->width / 100;
+	else if (U("vb"))
+		by = a->height / 100;
+	else if (U("cqw") || U("cqi"))
+		by = a->width / 100;
+	else if (U("vmin"))
+		by = fminf(a->width, a->height) / 100;
+	else if (U("vmax"))
+		by = fmaxf(a->width, a->height) / 100;
+	else if (U("pt"))
+		by = a->zoom * 4 / 3;
+	else if (U("pc"))
+		by = a->zoom * 16;
+	else if (U("in"))
+		by = a->zoom * 96;
+	else if (U("cm"))
+		by = a->zoom * 96 / 2.54f;
+	else if (U("mm"))
+		by = a->zoom * 96 / 25.4f;
+	else if (U("q"))
+		by = a->zoom * 96 / 101.6f;
+	else {
+		/* Angles and times are just numbers here. */
+		out->length = false;
+		if (U("deg") || U("fr") || U("ms") || U("dppx") || U("x"))
+			return true;
+		if (U("s"))
+			out->n = v * 1000;
+		else if (U("rad"))
+			out->n = v * 180 / (float)M_PI;
+		else if (U("grad"))
+			out->n = v * 0.9f;
+		else if (U("turn"))
+			out->n = v * 360;
+		else
+			return false;
+		return true;
+	}
+#undef U
+	out->l = px(v * by);
+	return true;
+}
+
+static void
+calc_blank(struct calc *c)
+{
+	while (c->p < c->end && is_space(*c->p))
+		c->p++;
+}
+
+static struct len
+len_scale(struct len l, float by)
+{
+	l.px *= by;
+	l.pct *= by;
+	l.px2 *= by;
+	l.pct2 *= by;
+	if (by < 0 && l.op != 0)
+		l.op = l.op == '<' ? '>' : '<';
+	return l;
+}
+
+static struct len
+len_add(struct len a, struct len b)
+{
+	if (b.op != 0 && a.op == 0) {
+		struct len t = a;
+
+		a = b;
+		b = t;
+	}
+	a.px2 += b.px;
+	a.pct2 += b.pct;
+	a.px += b.px;
+	a.pct += b.pct;
+	return a;
+}
+
+/* The smaller or the larger one. If that can't be known yet, both are kept. */
+static struct value
+pick(struct calc *c, struct value a, struct value b, char op)
+{
+	float x, y;
+
+	if (!a.length || !b.length) {
+		x = a.length ? a.l.px : a.n;
+		y = b.length ? b.l.px : b.n;
+		if (a.length != b.length)
+			return a.length ? a : b;
+		return (op == '<') == (x < y) ? a : b;
+	}
+	if (a.l.op == 0 && b.l.op == 0 && (a.l.pct != 0 || b.l.pct != 0)) {
+		a.l.op = op;
+		a.l.px2 = b.l.px;
+		a.l.pct2 = b.l.pct;
+		return a;
+	}
+	x = len_px(a.l, c->around->width);
+	y = len_px(b.l, c->around->width);
+	return (op == '<') == (x < y) ? a : b;
+}
+
+static struct value
+calc_one(struct calc *c)
+{
+	struct value v = { 0 }, w;
+	const char *s;
+	bool ok, minus = false;
+
+	calc_blank(c);
+	if (c->p >= c->end || c->deep > 24) {
+		c->bad = true;
+		return v;
+	}
+	if ((*c->p == '-' || *c->p == '+') && c->p + 1 < c->end &&
+	    (is_alpha(c->p[1]) || c->p[1] == '('))
+		minus = *c->p++ == '-';
+	c->deep++;
+	if (*c->p == '(') {
+		c->p++;
+		v = calc_sum(c);
+		calc_blank(c);
+		if (c->p < c->end && *c->p == ')')
+			c->p++;
+		else
+			c->bad = true;
+	} else if (is_alpha(*c->p) || (*c->p == '-' && c->p + 1 < c->end &&
+	    c->p[1] == 'w')) {
+		size_t n;
+
+		for (s = c->p; c->p < c->end && (is_alpha(*c->p) ||
+		    *c->p == '-' || is_digit(*c->p)); c->p++)
+			;
+		n = (size_t)(c->p - s);
+		if (c->p < c->end && *c->p == '(') {
+			c->p++;
+			if (same_n(s, n, "env")) {
+				/* There's nothing at the edges here. */
+				c->p = css_scan(c->p, c->end, ")");
+				v.length = true;
+				v.l = px(0);
+			} else if (same_n(s, n, "calc") ||
+			    same_n(s, n, "-webkit-calc"))
+				v = calc_sum(c);
+			else if (same_n(s, n, "min") || same_n(s, n, "max")) {
+				char op = lower(s[1]) == 'i' ? '<' : '>';
+
+				v = calc_sum(c);
+				for (calc_blank(c); c->p < c->end &&
+				    *c->p == ',' && !c->bad; calc_blank(c)) {
+					c->p++;
+					w = calc_sum(c);
+					v = pick(c, v, w, op);
+				}
+			} else if (same_n(s, n, "clamp")) {
+				struct value low = calc_sum(c), high;
+
+				calc_blank(c);
+				if (c->p < c->end && *c->p == ',')
+					c->p++;
+				v = calc_sum(c);
+				calc_blank(c);
+				if (c->p < c->end && *c->p == ',')
+					c->p++;
+				high = calc_sum(c);
+				v = pick(c, pick(c, v, high, '<'), low, '>');
+			} else if (same_n(s, n, "abs")) {
+				v = calc_sum(c);
+				if (v.n < 0 || v.l.px < 0) {
+					v.n = -v.n;
+					v.l = len_scale(v.l, -1);
+				}
+			} else
+				c->bad = true;
+			calc_blank(c);
+			if (c->p < c->end && *c->p == ')')
+				c->p++;
+			else
+				c->bad = true;
+		} else if (same_n(s, n, "pi"))
+			v.n = (float)M_PI;
+		else
+			c->bad = true;
+	} else {
+		float x = number(&c->p, c->end, &ok);
+
+		for (s = c->p; c->p < c->end && (is_alpha(*c->p) ||
+		    *c->p == '%'); c->p++)
+			;
+		if (!ok || !unit(c, x, s, (size_t)(c->p - s), &v))
+			c->bad = true;
+	}
+	c->deep--;
+	if (minus) {
+		v.n = -v.n;
+		v.l = len_scale(v.l, -1);
+	}
+	return v;
+}
+
+static struct value
+calc_product(struct calc *c)
+{
+	struct value v = calc_one(c), w;
+
+	for (;;) {
+		char op;
+
+		calc_blank(c);
+		if (c->bad || c->p >= c->end || (*c->p != '*' && *c->p != '/'))
+			return v;
+		op = *c->p++;
+		w = calc_one(c);
+		if (op == '/') {
+			if (w.length || w.n == 0) {
+				c->bad = true;
+				return v;
+			}
+			v.n /= w.n;
+			v.l = len_scale(v.l, 1 / w.n);
+		} else if (v.length && !w.length)
+			v.l = len_scale(v.l, w.n);
+		else if (!v.length && w.length) {
+			w.l = len_scale(w.l, v.n);
+			v = w;
+		} else if (!v.length)
+			v.n *= w.n;
+		else
+			c->bad = true;
+	}
+}
+
+static struct value
+calc_sum(struct calc *c)
+{
+	struct value v = calc_product(c), w;
+
+	for (;;) {
+		char op;
+
+		calc_blank(c);
+		if (c->bad || c->p >= c->end || (*c->p != '+' && *c->p != '-'))
+			return v;
+		op = *c->p++;
+		w = calc_product(c);
+		if (op == '-') {
+			w.n = -w.n;
+			w.l = len_scale(w.l, -1);
+		}
+		if (v.length != w.length) {
+			/* 0 is fine as a length. */
+			if (!v.length && v.n == 0)
+				v = w;
+			else if (w.length || w.n != 0)
+				c->bad = true;
+			continue;
+		}
+		v.n += w.n;
+		if (v.length)
+			v.l = len_add(v.l, w.l);
+	}
+}
+
+/* The size of the root's letters, for rem. There's only one page in work at a
+ * time. */
+static float root_size = 16;
+
+static bool
+value_read(const struct style *st, const struct surround *around, float root,
+    struct span s, struct value *v)
+{
+	struct calc c = { .p = s.s, .end = s.s + s.n, .st = st,
+	    .around = around, .root = root };
+
+	if (s.n == 0 || !(is_digit(*s.s) || *s.s == '.' || *s.s == '-' ||
+	    *s.s == '+' || s.s[s.n - 1] == ')'))
+		return false;
+	*v = calc_one(&c);
+	return !c.bad && c.p == c.end;
+}
+
+bool
+css_length_in(const struct style *st, const struct surround *around,
+    struct span s, struct len *l)
+{
+	struct value v;
+
+	if (!value_read(st, around, 16 * around->zoom, s, &v))
+		return false;
+	if (!v.length && v.n != 0)
+		return false;
+	*l = v.length ? v.l : px(0);
+	return true;
+}
+
+static struct surround last_around = { 1000, 800, 1, false };
+
+bool
+css_length(const struct style *st, struct span s, struct len *l)
+{
+	struct value v;
+
+	if (!value_read(st, &last_around, root_size, s, &v) ||
+	    (!v.length && v.n != 0))
+		return false;
+	*l = v.length ? v.l : px(0);
+	return true;
+}
+
+/* ---- Colors ---- */
+
+static uint32_t
+rgb(float r, float g, float b, float a)
+{
+#define BYTE(v) ((uint32_t)((v) <= 0 ? 0 : (v) >= 1 ? 255 : (v) * 255 + 0.5f))
+	return BYTE(a) << 24 | BYTE(r) << 16 | BYTE(g) << 8 | BYTE(b);
+#undef BYTE
+}
+
+static float
+gamma_on(float v)
+{
+	return v <= 0.0031308f ? v * 12.92f :
+	    1.055f * powf(v, 1 / 2.4f) - 0.055f;
+}
+
+static uint32_t
+oklab(float l, float a, float b, float alpha)
+{
+	float x = l + 0.3963377774f * a + 0.2158037573f * b;
+	float y = l - 0.1055613458f * a - 0.0638541728f * b;
+	float z = l - 0.0894841775f * a - 1.2914855480f * b;
+
+	x = x * x * x;
+	y = y * y * y;
+	z = z * z * z;
+	return rgb(gamma_on(4.0767416621f * x - 3.3077115913f * y +
+	    0.2309699292f * z), gamma_on(-1.2684380046f * x +
+	    2.6097574011f * y - 0.3413193965f * z),
+	    gamma_on(-0.0041960863f * x - 0.7034186147f * y +
+	    1.7076147010f * z), alpha);
+}
+
+static uint32_t
+lab(float l, float a, float b, float alpha)
+{
+	float fy = (l + 16) / 116, fx = fy + a / 500, fz = fy - b / 200;
+	float x = fx > 6.0f / 29 ? fx * fx * fx : (fx - 16.0f / 116) / 7.787f;
+	float y = l > 8 ? fy * fy * fy : l / 903.3f;
+	float z = fz > 6.0f / 29 ? fz * fz * fz : (fz - 16.0f / 116) / 7.787f;
+
+	x *= 0.9642f;			/* D50 */
+	z *= 0.8251f;
+	return rgb(gamma_on(3.1341359f * x - 1.6172206f * y - 0.4906601f * z),
+	    gamma_on(-0.9787684f * x + 1.9161415f * y + 0.0334540f * z),
+	    gamma_on(0.0719453f * x - 0.2289914f * y + 1.4052427f * z), alpha);
+}
+
+static float
+hue(float h, float s, float l, float n)
+{
+	float k = fmodf(n + h / 30, 12), a = s * fminf(l, 1 - l);
+
+	return l - a * fmaxf(-1, fminf(fminf(k - 3, 9 - k), 1));
+}
+
+/* The numbers in rgb(1 2 3 / 50%) or rgba(1, 2, 3, .5) */
+static int
+color_numbers(struct span in, float *v, bool *pct)
+{
+	const char *p = in.s, *end = p + in.n;
+	int n = 0;
+
+	while (p < end && n < 5) {
+		bool ok;
+
+		while (p < end && (is_space(*p) || *p == ',' || *p == '/'))
+			p++;
+		if (p == end)
+			break;
+		pct[n] = false;
+		if (starts(p, "none")) {
+			v[n++] = 0;
+			p += 4;
+			continue;
+		}
+		if (is_alpha(*p)) {
+			struct surround one = { 100, 100, 1, false };
+			struct style st = { .font_size = 16 };
+			struct value x;
+			const char *q = css_scan(p, end, " ,/");
+
+			if (!value_read(&st, &one, 16, (struct span){ p,
+			    (size_t)(q - p) }, &x))
+				return 0;
+			v[n] = x.length ? x.l.pct : x.n;
+			pct[n++] = x.length;
+			p = q;
+			continue;
+		}
+		v[n] = number(&p, end, &ok);
+		if (!ok)
+			return 0;
+		if (p < end && *p == '%') {
+			pct[n] = true;
+			p++;
+		} else if (starts(p, "turn"))
+			v[n] *= 360;
+		else if (starts(p, "rad"))
+			v[n] *= 180 / (float)M_PI;
+		while (p < end && is_alpha(*p))
+			p++;
+		n++;
+	}
+	return n;
+}
+
+static bool
+color_read(struct span s, uint32_t current, bool dark, uint32_t *out, int deep)
+{
+	struct span in, one;
+	float v[5];
+	bool pct[5];
+	int lo = 0, hi = COUNT(color_names) - 1, i, n;
+	char name[32];
+
+	if (s.n == 0 || deep > 4)
+		return false;
+	if (*s.s == '#') {
+		uint32_t c = 0;
+
+		for (i = 1; i < (int)s.n; i++) {
+			if (hex_digit(s.s[i]) < 0)
+				return false;
+			c = c << 4 | (uint32_t)hex_digit(s.s[i]);
+		}
+		if (s.n == 4 || s.n == 5) {
+			uint32_t w = 0;
+
+			if (s.n == 4)
+				c = c << 4 | 15;
+			for (i = 12; i >= 0; i -= 4)
+				w = w << 8 | (c >> i & 15) * 17;
+			c = w;
+		} else if (s.n == 7)
+			c = c << 8 | 255;
+		else if (s.n != 9)
+			return false;
+		*out = c >> 8 | c << 24;
+		return true;
+	}
+	if (s.s[s.n - 1] == ')') {
+		if (span_call(s, "rgb", &in) || span_call(s, "rgba", &in)) {
+			n = color_numbers(in, v, pct);
+			if (n < 3)
+				return false;
+			for (i = 0; i < 3; i++)
+				v[i] /= pct[i] ? 100 : 255;
+			*out = rgb(v[0], v[1], v[2], n < 4 ? 1 : pct[3] ?
+			    v[3] / 100 : v[3]);
+			return true;
+		}
+		if (span_call(s, "hsl", &in) || span_call(s, "hsla", &in) ||
+		    span_call(s, "hwb", &in)) {
+			n = color_numbers(in, v, pct);
+			if (n < 3)
+				return false;
+			v[0] = fmodf(fmodf(v[0], 360) + 360, 360);
+			v[1] = fminf(fmaxf(v[1] / 100, 0), 1);
+			v[2] = fminf(fmaxf(v[2] / 100, 0), 1);
+			if (lower(s.s[1]) == 'w') {
+				float w = v[1], b = v[2], c[3];
+
+				if (w + b > 1) {
+					w /= v[1] + v[2];
+					b /= v[1] + v[2];
+				}
+				for (i = 0; i < 3; i++)
+					c[i] = hue(v[0], 1, 0.5f, i == 0 ? 0 :
+					    i == 1 ? 8 : 4) * (1 - w - b) + w;
+				*out = rgb(c[0], c[1], c[2], n < 4 ? 1 :
+				    pct[3] ? v[3] / 100 : v[3]);
+				return true;
+			}
+			*out = rgb(hue(v[0], v[1], v[2], 0), hue(v[0], v[1],
+			    v[2], 8), hue(v[0], v[1], v[2], 4), n < 4 ? 1 :
+			    pct[3] ? v[3] / 100 : v[3]);
+			return true;
+		}
+		if (span_call(s, "oklch", &in) || span_call(s, "oklab", &in) ||
+		    span_call(s, "lch", &in) || span_call(s, "lab", &in)) {
+			bool ok = lower(*s.s) == 'o', polar = lower(s.s[ok ?
+			    3 : 1]) == 'c';
+			float a, b, alpha;
+
+			n = color_numbers(in, v, pct);
+			if (n < 3)
+				return false;
+			if (ok && pct[0])
+				v[0] /= 100;
+			if (pct[1])
+				v[1] *= ok ? 0.004f : polar ? 1.5f : 1.25f;
+			if (pct[2] && !polar)
+				v[2] *= ok ? 0.004f : 1.25f;
+			a = polar ? v[1] * cosf(v[2] * (float)M_PI / 180) :
+			    v[1];
+			b = polar ? v[1] * sinf(v[2] * (float)M_PI / 180) :
+			    v[2];
+			alpha = n < 4 ? 1 : pct[3] ? v[3] / 100 : v[3];
+			*out = ok ? oklab(v[0], a, b, alpha) : lab(v[0], a, b,
+			    alpha);
+			return true;
+		}
+		if (span_call(s, "light-dark", &in)) {
+			if (!span_next(&in, &one, ','))
+				return false;
+			if (dark && !span_next(&in, &one, ','))
+				return false;
+			return color_read(one, current, dark, out, deep + 1);
+		}
+		if (span_call(s, "color-mix", &in)) {
+			uint32_t c[2];
+			float share[2] = { -1, -1 }, a[2], sum[4] = { 0 };
+
+			if (!span_next(&in, &one, ','))	/* in srgb */
+				return false;
+			for (i = 0; i < 2; i++) {
+				struct span part, piece;
+				bool any = false;
+
+				if (!span_next(&in, &part, ','))
+					return false;
+				while (span_next(&part, &piece, ' ')) {
+					const char *p = piece.s;
+					bool ok;
+
+					if (piece.s[piece.n - 1] == '%')
+						share[i] = number(&p, p +
+						    piece.n, &ok) / 100;
+					else if (color_read(piece, current,
+					    dark, &c[i], deep + 1))
+						any = true;
+				}
+				if (!any)
+					return false;
+			}
+			if (share[0] < 0)
+				share[0] = share[1] < 0 ? 0.5f : 1 - share[1];
+			if (share[1] < 0)
+				share[1] = 1 - share[0];
+			for (i = 0; i < 2; i++) {
+				a[i] = (float)(c[i] >> 24) / 255 * share[i];
+				sum[3] += a[i];
+				for (n = 0; n < 3; n++)
+					sum[n] += (float)(c[i] >> (16 - 8 *
+					    n) & 255) / 255 * a[i];
+			}
+			if (sum[3] <= 0)
+				*out = 0;
+			else
+				*out = rgb(sum[0] / sum[3], sum[1] / sum[3],
+				    sum[2] / sum[3], sum[3]);
+			return true;
+		}
+		return false;
+	}
+	if (s.n >= sizeof(name))
+		return false;
+	for (i = 0; i < (int)s.n; i++)
+		name[i] = (char)lower(s.s[i]);
+	name[i] = '\0';
+	while (lo <= hi) {
+		int mid = (lo + hi) / 2, c = strcmp(name,
+		    color_names[mid].name);
+
+		if (c == 0) {
+			*out = 0xff000000 | color_names[mid].rgb;
+			return true;
+		}
+		if (c < 0)
+			hi = mid - 1;
+		else
+			lo = mid + 1;
+	}
+	if (strcmp(name, "transparent") == 0)
+		*out = 0;
+	else if (strcmp(name, "currentcolor") == 0)
+		*out = current;
+	else if (strcmp(name, "canvastext") == 0 ||
+	    strcmp(name, "-field-text") == 0 ||
+	    strcmp(name, "fieldtext") == 0 || strcmp(name, "buttontext") == 0)
+		*out = dark ? 0xffe6e6e6 : 0xff000000;
+	else if (strcmp(name, "canvas") == 0)
+		*out = dark ? 0xff1c1c1e : 0xffffffff;
+	else if (strcmp(name, "-field") == 0 || strcmp(name, "field") == 0)
+		*out = dark ? 0xff2b2b2e : 0xffffffff;
+	else if (strcmp(name, "-field-edge") == 0 ||
+	    strcmp(name, "graytext") == 0)
+		*out = dark ? 0xff6a6a6e : 0xff8a8a8e;
+	else if (strcmp(name, "-button") == 0 ||
+	    strcmp(name, "buttonface") == 0)
+		*out = dark ? 0xff3b3b3f : 0xffececee;
+	else if (strcmp(name, "-link") == 0 || strcmp(name, "linktext") == 0)
+		*out = dark ? 0xff8ab4ff : 0xff1a4fc4;
+	else if (strcmp(name, "-visited") == 0)
+		*out = dark ? 0xffc9a4f5 : 0xff6b2fa0;
+	else if (strcmp(name, "highlight") == 0)
+		*out = 0xff3b76d6;
+	else
+		return false;
+	return true;
+}
+
+bool
+css_color(const struct style *st, struct span s, uint32_t *color)
+{
+	return color_read(s, st->color, last_around.dark, color, 0);
+}
+
+bool
+css_color_plain(struct span s, uint32_t *color)
+{
+	return color_read(s, 0xff000000, false, color, 0);
+}
+
+bool
+css_gradient(const struct style *st, struct span s, struct gradient *g)
+{
+	struct span in, piece, one;
+	bool first = true, old = false;
+
+	memset(g, 0, sizeof(*g));
+	g->angle = 180;
+	if (starts(s.s, "-webkit-") && s.n > 8) {
+		s.s += 8;
+		s.n -= 8;
+		old = true;
+	}
+	if (starts(s.s, "repeating-") && s.n > 10) {
+		s.s += 10;
+		s.n -= 10;
+	}
+	if (span_call(s, "radial-gradient", &in))
+		g->radial = true;
+	else if (!span_call(s, "linear-gradient", &in))
+		return false;
+	while (span_next(&in, &piece, ',') && g->n < COUNT(g->stop)) {
+		struct span rest = piece;
+		uint32_t color;
+		int marks = 0;
+
+		if (!span_next(&rest, &one, ' '))
+			continue;
+		if (first) {
+			struct surround a = { 100, 100, 1, false };
+			struct value v;
+
+			first = false;
+			if (g->radial) {
+				if (!css_color(st, one, &color))
+					continue;
+			} else if (span_is(one, "to") || (old &&
+			    (span_is(one, "top") || span_is(one, "left") ||
+			    span_is(one, "bottom") || span_is(one,
+			    "right")))) {
+				do {
+					int by = old ? -1 : 1;
+
+					if (span_is(one, "top"))
+						g->to_y = -by;
+					else if (span_is(one, "bottom"))
+						g->to_y = by;
+					else if (span_is(one, "left"))
+						g->to_x = -by;
+					else if (span_is(one, "right"))
+						g->to_x = by;
+				} while (span_next(&rest, &one, ' '));
+				if (g->to_x == 0 || g->to_y == 0) {
+					g->angle = g->to_y < 0 ? 0 : g->to_x >
+					    0 ? 90 : g->to_y > 0 ? 180 : 270;
+					g->to_x = g->to_y = 0;
+				}
+				continue;
+			} else if (value_read(st, &a, 16, one, &v) &&
+			    !v.length) {
+				g->angle = old ? 90 - v.n : v.n;
+				continue;
+			} else if (span_is(one, "in"))
+				continue;
+		}
+		if (!css_color(st, one, &color))
+			continue;		/* a hint in the middle */
+		while (span_next(&rest, &one, ' ') && marks < 2 &&
+		    g->n < COUNT(g->stop)) {
+			struct len l;
+
+			if (!css_length(st, one, &l))
+				break;
+			g->stop[g->n].color = color;
+			g->stop[g->n++].at = l;
+			marks++;
+		}
+		if (marks == 0) {
+			g->stop[g->n].color = color;
+			g->stop[g->n++].at = word_len(W_auto);
+		}
+	}
+	return g->n > 0;
+}
+
+/* ---- Properties ---- */
+
+enum kind { K_WORD, K_LEN, K_COLOR, K_NUMBER, K_INT, K_TEXT, K_CALL };
+
+struct prop {
+	const char *name;
+	enum kind kind;
+	size_t at, size;
+	bool handed_down;	/* from the parent, if nothing is said */
+	/* The words that it takes; or for K_CALL, what it's made of */
+	const char *words;
+	bool (*call)(struct ctx *c, const struct prop *p, struct span v);
+	bool early;		/* others depend on it */
+};
+
+static bool set(struct ctx *c, int prop, struct span v);
+
+/* Set the i-th of the properties that this one is made of. */
+static bool
+set_part(struct ctx *c, const struct prop *p, int i, struct span v)
+{
+	struct span all = span_of(p->words), one;
+
+	do
+		if (!span_next(&all, &one, ' '))
+			return false;
+	while (i-- > 0);
+	return set(c, css_property(intern(one.s, one.n)), v);
+}
+
+/* 1 to 4 values for the top, right, bottom and left */
+static bool
+call_sides(struct ctx *c, const struct prop *p, struct span v)
+{
+	struct span s[4];
+	int n = 0;
+	bool ok = true;
+
+	while (n < 4 && span_next(&v, &s[n], ' '))
+		n++;
+	if (n == 0)
+		return false;
+	if (n < 2)
+		s[1] = s[0];
+	if (n < 3)
+		s[2] = s[0];
+	if (n < 4)
+		s[3] = s[1];
+	for (n = 0; n < 4; n++)
+		ok = set_part(c, p, n, s[n]) && ok;
+	return ok;
+}
+
+static bool
+call_pair(struct ctx *c, const struct prop *p, struct span v)
+{
+	struct span a, b;
+
+	if (!span_next(&v, &a, ' '))
+		return false;
+	if (!span_next(&v, &b, ' '))
+		b = a;
+	return (int)set_part(c, p, 0, a) + set_part(c, p, 1, b) > 0;
+}
+
+/* The same value for all, for other names of a property */
+static bool
+call_same(struct ctx *c, const struct prop *p, struct span v)
+{
+	int i;
+
+	for (i = 0; set_part(c, p, i, v); i++)
+		;
+	return i > 0;
+}
+
+static bool
+call_radius(struct ctx *c, const struct prop *p, struct span v)
+{
+	/* The second half, for corners that aren't round, is left out. */
+	const char *slash = css_scan(v.s, v.s + v.n, "/");
+
+	v.n = (size_t)(slash - v.s);
+	return call_sides(c, p, v);
+}
+
+static bool
+width_word(struct span s, struct len *l, float zoom)
+{
+	if (span_is(s, "thin"))
+		*l = px(zoom);
+	else if (span_is(s, "medium"))
+		*l = px(3 * zoom);
+	else if (span_is(s, "thick"))
+		*l = px(5 * zoom);
+	else
+		return false;
+	return true;
+}
+
+int
+word_find(struct span s, const char *words)
+{
+	struct span all = span_of(words), one;
+	int i;
+
+	while (span_next(&all, &one, ' ')) {
+		if (one.n != s.n || !same_n(s.s, s.n, intern(one.s, one.n)))
+			continue;
+		for (i = 0; i < W_COUNT; i++)
+			if (same_n(one.s, one.n, word_text[i]))
+				return i;
+	}
+	return -1;
+}
+
+static const char border_words[] = "none hidden solid dashed dotted double "
+    "groove ridge inset outset";
+
+/* border: 1px solid red, for the sides whose numbers are in words */
+static bool
+call_border(struct ctx *c, const struct prop *p, struct span v)
+{
+	struct len width = px(3 * c->around->zoom);
+	uint32_t color = COLOR_CURRENT;
+	int style = W_none;
+	const char *side;
+	struct span s;
+
+	while (span_next(&v, &s, ' ')) {
+		int w = word_find(s, border_words);
+
+		if (w >= 0)
+			style = w;
+		else if (!width_word(s, &width, c->around->zoom) &&
+		    !css_length_in(c->st, c->around, s, &width) &&
+		    !color_read(s, COLOR_CURRENT, c->dark, &color, 0))
+			return false;
+	}
+	for (side = p->words; *side != '\0'; side++) {
+		int i = *side - '0';
+
+		c->st->border_width[i] = fmaxf(width.px, 0);
+		c->st->border_style[i] = (uint8_t)style;
+		c->st->border_color[i] = color;
+	}
+	return true;
+}
+
+static bool
+call_border_width(struct ctx *c, const struct prop *p, struct span v)
+{
+	struct len l;
+
+	if (!width_word(v, &l, c->around->zoom) &&
+	    (!css_length_in(c->st, c->around, v, &l) || l.px < 0))
+		return false;
+	c->st->border_width[*p->words - '0'] = l.px;
+	return true;
+}
+
+static bool
+call_font_size(struct ctx *c, const struct prop *p, struct span v)
+{
+	static const struct { const char *name; float px; } sizes[] = {
+		{ "xx-small", 9 }, { "x-small", 10 }, { "small", 13 },
+		{ "medium", 16 }, { "large", 18 }, { "x-large", 24 },
+		{ "xx-large", 32 }, { "xxx-large", 48 },
+	};
+	float size = c->parent->font_size;
+	struct value x;
+	int i;
+
+	(void)p;
+	for (i = 0; i < COUNT(sizes); i++)
+		if (span_is(v, sizes[i].name)) {
+			c->st->font_size = sizes[i].px * c->around->zoom;
+			return true;
+		}
+	if (span_is(v, "smaller"))
+		c->st->font_size = size / 1.2f;
+	else if (span_is(v, "larger"))
+		c->st->font_size = size * 1.2f;
+	else {
+		/* An em is the parent's size here. */
+		if (!value_read(c->parent, c->around, c->root_size, v, &x) ||
+		    (!x.length && x.n != 0))
+			return false;
+		c->st->font_size = x.length ? len_px(x.l, size) : 0;
+	}
+	c->st->font_size = fminf(fmaxf(c->st->font_size, 0), 1000);
+	return true;
+}
+
+static bool
+call_font_weight(struct ctx *c, const struct prop *p, struct span v)
+{
+	(void)p;
+	if (span_is(v, "bold") || span_is(v, "bolder"))
+		c->st->bold = true;
+	else if (span_is(v, "normal") || span_is(v, "lighter"))
+		c->st->bold = false;
+	else if (v.n > 0 && is_digit(*v.s))
+		c->st->bold = atoi(v.s) >= 600;
+	else
+		return false;
+	return true;
+}
+
+static bool
+call_font_style(struct ctx *c, const struct prop *p, struct span v)
+{
+	(void)p;
+	if (span_is(v, "normal"))
+		c->st->italic = false;
+	else if (starts(v.s, "italic") || starts(v.s, "oblique"))
+		c->st->italic = true;
+	else
+		return false;
+	return true;
+}
+
+static bool
+call_font_family(struct ctx *c, const struct prop *p, struct span v)
+{
+	static const char *const fixed[] = { "mono", "courier", "consolas",
+	    "menlo", "monaco", "terminal", "source code", "fira code",
+	    "cascadia code" };
+	static const char *const pictures[] = { "material icons",
+	    "material symbols", "fontawesome", "font awesome", "icomoon",
+	    "glyphicons", "dashicons", "eicons" };
+	struct span one;
+	bool first = true;
+	int i;
+
+	(void)p;
+	c->st->mono = false;
+	c->st->icons = false;
+	while (span_next(&v, &one, ',')) {
+		char *name = css_string(one);
+		bool known = same(name, "sans-serif") || same(name, "serif") ||
+		    same(name, "system-ui") || starts(name, "arial") ||
+		    starts(name, "helvetica") || starts(name, "times");
+
+		for (i = 0; i < COUNT(fixed); i++)
+			if (find_in(name, fixed[i]) != NULL) {
+				c->st->mono = true;
+				known = true;
+			}
+		for (i = 0; first && i < COUNT(pictures); i++)
+			if (starts(name, pictures[i]))
+				c->st->icons = known = true;
+		free(name);
+		first = false;
+		if (known)
+			break;
+	}
+	return true;
+}
+
+static bool
+call_line_height(struct ctx *c, const struct prop *p, struct span v)
+{
+	struct value x;
+
+	(void)p;
+	if (span_is(v, "normal")) {
+		c->st->line_height = word_len(W_normal);
+		return true;
+	}
+	if (!value_read(c->st, c->around, c->root_size, v, &x))
+		return false;
+	if (!x.length) {
+		/* Times the size of the letters, wherever that is */
+		if (x.n < 0)
+			return false;
+		c->st->line_height = (struct len){ .px = x.n, .word = W_auto };
+	} else
+		c->st->line_height = px(len_px(x.l, c->st->font_size));
+	return true;
+}
+
+/* font: italic bold 12px/1.5 Arial, sans-serif */
+static bool
+call_font(struct ctx *c, const struct prop *p, struct span v)
+{
+	struct style was = *c->st;
+	struct span one;
+
+	(void)p;
+	c->st->bold = c->st->italic = false;
+	c->st->line_height = word_len(W_normal);
+	while (span_next(&v, &one, ' ')) {
+		const char *slash;
+		struct span size, high = { 0 };
+
+		if (span_is(one, "normal") || span_is(one, "small-caps"))
+			continue;
+		if (call_font_style(c, NULL, one) || (one.n <= 6 &&
+		    !(one.n > 3 && is_digit(*one.s)) &&
+		    call_font_weight(c, NULL, one)) || (one.n == 3 &&
+		    is_digit(one.s[2]) && call_font_weight(c, NULL, one)))
+			continue;
+		slash = css_scan(one.s, one.s + one.n, "/");
+		size = (struct span){ one.s, (size_t)(slash - one.s) };
+		if (!call_font_size(c, NULL, size)) {
+			*c->st = was;
+			return false;
+		}
+		if (slash < one.s + one.n) {
+			high = (struct span){ slash + 1, one.n - size.n - 1 };
+			if (high.n == 0)
+				span_next(&v, &high, ' ');
+		} else {
+			struct span peek = v;
+
+			if (span_next(&peek, &one, ' ') && *one.s == '/') {
+				v = peek;
+				high = (struct span){ one.s + 1, one.n - 1 };
+				if (high.n == 0)
+					span_next(&v, &high, ' ');
+			}
+		}
+		if (high.n > 0)
+			call_line_height(c, NULL, high);
+		return call_font_family(c, NULL, v);
+	}
+	*c->st = was;
+	return false;		/* like "menu" */
+}
+
+static bool
+call_deco(struct ctx *c, const struct prop *p, struct span v)
+{
+	struct span one;
+	uint8_t deco = 0;
+	uint32_t color = COLOR_CURRENT;
+
+	(void)p;
+	while (span_next(&v, &one, ' ')) {
+		if (span_is(one, "underline"))
+			deco |= DECO_UNDER;
+		else if (span_is(one, "overline"))
+			deco |= DECO_OVER;
+		else if (span_is(one, "line-through"))
+			deco |= DECO_THROUGH;
+		else
+			color_read(one, COLOR_CURRENT, c->dark, &color, 0);
+	}
+	c->st->deco = deco;
+	c->st->deco_color = color;
+	return true;
+}
+
+static bool
+call_valign(struct ctx *c, const struct prop *p, struct span v)
+{
+	int w = word_find(v, "baseline sub super top bottom middle text-top "
+	    "text-bottom");
+	struct value x;
+
+	(void)p;
+	if (w >= 0) {
+		c->st->valign = (uint8_t)w;
+		return true;
+	}
+	if (!value_read(c->st, c->around, c->root_size, v, &x) ||
+	    (!x.length && x.n != 0))
+		return false;
+	c->st->valign = W_length;
+	c->st->valign_by = x.length ? x.l : px(0);
+	return true;
+}
+
+static bool
+call_z(struct ctx *c, const struct prop *p, struct span v)
+{
+	struct value x;
+
+	(void)p;
+	c->st->z_auto = span_is(v, "auto");
+	c->st->z = 0;
+	if (c->st->z_auto)
+		return true;
+	if (!value_read(c->st, c->around, c->root_size, v, &x) || x.length)
+		return false;
+	c->st->z = (int)fmaxf(fminf(x.n, 2e9f), -2e9f);
+	return true;
+}
+
+static bool
+call_flex(struct ctx *c, const struct prop *p, struct span v)
+{
+	struct span one;
+	struct value x;
+	int numbers = 0;
+
+	(void)p;
+	if (span_is(v, "none")) {
+		c->st->grow = c->st->shrink = 0;
+		c->st->basis = word_len(W_auto);
+		return true;
+	}
+	c->st->grow = 1;
+	c->st->shrink = 1;
+	c->st->basis = px(0);
+	if (span_is(v, "auto")) {
+		c->st->basis = word_len(W_auto);
+		return true;
+	}
+	if (span_is(v, "initial"))
+		c->st->grow = 0;
+	while (span_next(&v, &one, ' ')) {
+		if (span_is(one, "auto") || span_is(one, "content") ||
+		    span_is(one, "max-content") || span_is(one, "min-content"))
+			c->st->basis = word_len(W_auto);
+		else if (value_read(c->st, c->around, c->root_size, one, &x)) {
+			if (x.length || numbers == 2)
+				c->st->basis = x.length ? x.l : px(0);
+			else if (numbers++ == 0)
+				c->st->grow = fmaxf(x.n, 0);
+			else
+				c->st->shrink = fmaxf(x.n, 0);
+		}
+	}
+	return true;
+}
+
+static bool
+call_flex_flow(struct ctx *c, const struct prop *p, struct span v)
+{
+	struct span one;
+
+	while (span_next(&v, &one, ' '))
+		if (!set_part(c, p, 0, one) && !set_part(c, p, 1, one))
+			return false;
+	return true;
+}
+
+static bool
+call_list(struct ctx *c, const struct prop *p, struct span v)
+{
+	struct span one;
+
+	while (span_next(&v, &one, ' '))
+		if (!set_part(c, p, 0, one))
+			set_part(c, p, 1, one);
+	return true;
+}
+
+static const char *
+keep(struct ctx *c, struct span v)
+{
+	return arena_text(c->a, v.s, v.n);
+}
+
+/* An address is about where the style sheet is, not the page. */
+static const char *
+keep_image(struct ctx *c, struct span v)
+{
+	char *link = css_url(v), *url;
+	const char *r = NULL;
+
+	if (link == NULL)
+		return keep(c, v);
+	url = c->base != NULL ? url_join(c->base, link) : NULL;
+	if (url != NULL) {
+		char *whole = xprintf("url(\"%s\")", url);
+
+		r = keep(c, span_of(whole));
+		free(whole);
+	}
+	free(url);
+	free(link);
+	return r;
+}
+
+/* A list of images, with whole addresses. */
+static bool
+call_bg_image(struct ctx *c, const struct prop *p, struct span v)
+{
+	struct buf b = { 0 };
+	struct span one;
+
+	(void)p;
+	c->st->bg_image = NULL;
+	if (span_is(v, "none"))
+		return true;
+	while (span_next(&v, &one, ',')) {
+		const char *image = keep_image(c, one);
+
+		if (b.n > 0)
+			buf_str(&b, ",");
+		buf_str(&b, image != NULL ? image : "none");
+	}
+	if (b.n > 0)
+		c->st->bg_image = arena_text(c->a, b.p, b.n);
+	buf_free(&b);
+	return true;
+}
+
+static bool
+place_read(struct ctx *c, struct span v, struct len *x, struct len *y)
+{
+	struct span one;
+	struct len l;
+	int n = 0;
+
+	*x = *y = (struct len){ .pct = 50, .word = W_length };
+	while (span_next(&v, &one, ' ') && n < 4) {
+		if (span_is(one, "left"))
+			*x = px(0);
+		else if (span_is(one, "right"))
+			*x = (struct len){ .pct = 100, .word = W_length };
+		else if (span_is(one, "top")) {
+			*y = px(0);
+		} else if (span_is(one, "bottom")) {
+			*y = (struct len){ .pct = 100, .word = W_length };
+		} else if (span_is(one, "center"))
+			;
+		else if (css_length_in(c->st, c->around, one, &l)) {
+			if (n == 0)
+				*x = l;
+			else
+				*y = l;
+		} else
+			return false;
+		n++;
+	}
+	return n > 0;
+}
+
+static void
+size_read(struct ctx *c, struct span v, struct back *k)
+{
+	struct span a;
+
+	k->size = W_auto;
+	k->w = k->h = word_len(W_auto);
+	if (span_is(v, "cover") || span_is(v, "contain")) {
+		k->size = span_is(v, "cover") ? W_cover : W_contain;
+		return;
+	}
+	if (span_next(&v, &a, ' ') && !span_is(a, "auto"))
+		css_length_in(c->st, c->around, a, &k->w);
+	if (span_next(&v, &a, ' ') && !span_is(a, "auto"))
+		css_length_in(c->st, c->around, a, &k->h);
+}
+
+static uint8_t
+repeat_read(struct span v)
+{
+	struct span a;
+	int w;
+
+	if (span_is(v, "repeat no-repeat"))
+		return W_repeat_x;
+	if (span_is(v, "no-repeat repeat"))
+		return W_repeat_y;
+	span_next(&v, &a, ' ');
+	w = word_find(a, "repeat repeat-x repeat-y no-repeat");
+	return w < 0 ? W_repeat : (uint8_t)w;
+}
+
+/* The i-th of a list, which begins again if it's too short */
+static struct span
+list_at(const char *list, int i)
+{
+	struct span all = { list, strlen(list) }, one = { "", 0 };
+	int n = 0;
+
+	while (span_next(&all, &one, ','))
+		if (n++ == i)
+			return one;
+	if (n < 2)
+		return one;
+	all = (struct span){ list, strlen(list) };
+	for (i %= n; i >= 0 && span_next(&all, &one, ','); i--)
+		;
+	return one;
+}
+
+/* Put the lists together, once the size of the letters is known. */
+static void
+backs(struct ctx *c)
+{
+	struct style *st = c->st;
+	struct span all, one;
+	struct back *k;
+	int n = 0;
+
+	st->back = NULL;
+	st->nback = 0;
+	if (st->bg_image == NULL)
+		return;
+	all = (struct span){ st->bg_image, strlen(st->bg_image) };
+	while (n < 32 && span_next(&all, &one, ','))
+		n++;
+	st->back = k = arena_get(c->a, sizeof(*k) * (size_t)n);
+	all = (struct span){ st->bg_image, strlen(st->bg_image) };
+	while (st->nback < n && span_next(&all, &one, ',')) {
+		int i = st->nback++;
+
+		k[i].image = span_is(one, "none") ? NULL : keep(c, one);
+		k[i].x = k[i].y = px(0);
+		if (st->bg_place != NULL)
+			place_read(c, list_at(st->bg_place, i), &k[i].x,
+			    &k[i].y);
+		size_read(c, st->bg_sizes != NULL ? list_at(st->bg_sizes, i) :
+		    span_of("auto"), &k[i]);
+		k[i].repeat = st->bg_repeats != NULL ? repeat_read(list_at(
+		    st->bg_repeats, i)) : W_repeat;
+	}
+}
+
+/* url(...) or some-gradient(...) */
+static bool
+is_image(struct span s)
+{
+	size_t n = (size_t)(css_scan(s.s, s.s + s.n, "(") - s.s);
+
+	return n < s.n && (same_n(s.s, n, "url") || (n > 9 &&
+	    same_n(s.s + n - 9, 9, "-gradient")));
+}
+
+static bool
+call_background(struct ctx *c, const struct prop *p, struct span v)
+{
+	struct buf image = { 0 }, place = { 0 }, size = { 0 }, repeat = { 0 };
+	struct span layer, one;
+	bool any = false;
+
+	(void)p;
+	c->st->bg = 0;
+	c->st->bg_image = c->st->bg_place = c->st->bg_sizes =
+	    c->st->bg_repeats = NULL;
+	buf_add(&place, "", 0);
+	buf_add(&size, "", 0);
+	buf_add(&repeat, "", 0);
+	while (span_next(&v, &layer, ',')) {
+		bool sized = false, has = false, placed = false, told = false;
+
+		if (image.n > 0) {
+			buf_char(&image, ',');
+			buf_char(&place, ',');
+			buf_char(&size, ',');
+			buf_char(&repeat, ',');
+		}
+		while (span_next(&layer, &one, ' ')) {
+			const char *slash;
+			uint32_t color;
+
+			if (is_image(one)) {
+				const char *t = keep_image(c, one);
+
+				buf_str(&image, t != NULL ? t : "none");
+				has = any = true;
+				continue;
+			}
+			if (word_find(one, "repeat repeat-x repeat-y "
+			    "no-repeat") >= 0) {
+				buf_add(&repeat, one.s, one.n);
+				buf_char(&repeat, ' ');
+				told = true;
+				continue;
+			}
+			if (span_is(one, "none") || span_is(one, "scroll") ||
+			    span_is(one, "fixed") || span_is(one, "local") ||
+			    span_is(one, "padding-box") || span_is(one,
+			    "border-box") || span_is(one, "content-box"))
+				continue;
+			if (color_read(one, COLOR_CURRENT, c->dark, &color,
+			    0)) {
+				c->st->bg = color;
+				continue;
+			}
+			slash = css_scan(one.s, one.s + one.n, "/");
+			if (!sized && slash > one.s) {
+				buf_add(&place, one.s, (size_t)(slash -
+				    one.s));
+				buf_char(&place, ' ');
+				placed = true;
+			} else if (sized) {
+				buf_add(&size, one.s, one.n);
+				buf_char(&size, ' ');
+			}
+			if (!sized && slash < one.s + one.n) {
+				sized = true;
+				buf_add(&size, slash + 1, one.n - (size_t)(
+				    slash - one.s) - 1);
+				buf_char(&size, ' ');
+			}
+		}
+		if (!has)
+			buf_str(&image, "none");
+		if (!placed)
+			buf_str(&place, "0 0");
+		if (!sized)
+			buf_str(&size, "auto");
+		if (!told)
+			buf_str(&repeat, "repeat");
+	}
+	if (any) {
+		c->st->bg_image = arena_text(c->a, image.p, image.n);
+		c->st->bg_place = arena_text(c->a, place.p, place.n);
+		c->st->bg_sizes = arena_text(c->a, size.p, size.n);
+		c->st->bg_repeats = arena_text(c->a, repeat.p, repeat.n);
+	}
+	buf_free(&image);
+	buf_free(&place);
+	buf_free(&size);
+	buf_free(&repeat);
+	return true;
+}
+
+static bool
+call_shadow(struct ctx *c, const struct prop *p, struct span v)
+{
+	struct span one, piece;
+
+	(void)p;
+	c->st->shadow.on = false;
+	if (span_is(v, "none"))
+		return true;
+	while (span_next(&v, &one, ',')) {
+		float n[4] = { 0 };
+		uint32_t color = COLOR_CURRENT;
+		bool inner = false;
+		struct len l;
+		int k = 0;
+
+		while (span_next(&one, &piece, ' ')) {
+			if (span_is(piece, "inset"))
+				inner = true;
+			else if (k < 4 && css_length_in(c->st, c->around,
+			    piece, &l))
+				n[k++] = l.px;
+			else
+				color_read(piece, COLOR_CURRENT, c->dark,
+				    &color, 0);
+		}
+		if (inner || k < 2 || (color >> 24) == 0 ||
+		    (color == COLOR_CURRENT && false))
+			continue;
+		c->st->shadow.on = true;
+		c->st->shadow.x = n[0];
+		c->st->shadow.y = n[1];
+		c->st->shadow.blur = fminf(fmaxf(n[2], 0), 200);
+		c->st->shadow.spread = n[3];
+		c->st->shadow.color = color;
+		break;
+	}
+	return true;
+}
+
+static bool
+call_ratio(struct ctx *c, const struct prop *p, struct span v)
+{
+	const char *q = v.s, *end = v.s + v.n;
+	bool ok;
+	float a, b = 1;
+
+	(void)p;
+	if (starts(q, "auto"))
+		q += 4;
+	while (q < end && is_space(*q))
+		q++;
+	if (q >= end) {
+		c->st->ratio = 0;
+		return true;
+	}
+	a = number(&q, end, &ok);
+	if (!ok)
+		return false;
+	while (q < end && (is_space(*q) || *q == '/'))
+		q++;
+	if (q < end)
+		b = number(&q, end, &ok);
+	if (!ok || a <= 0 || b <= 0)
+		return false;
+	c->st->ratio = a / b;
+	return true;
+}
+
+static bool
+call_transform(struct ctx *c, const struct prop *p, struct span v)
+{
+	struct span in, one, s;
+
+	(void)p;
+	/* Only moving; turning things isn't there yet. */
+	c->st->move_x = c->st->move_y = px(0);
+	while (span_next(&v, &s, ' ')) {
+		if (span_call(s, "translate", &in) ||
+		    span_call(s, "translate3d", &in)) {
+			if (span_next(&in, &one, ','))
+				css_length_in(c->st, c->around, one,
+				    &c->st->move_x);
+			if (span_next(&in, &one, ','))
+				css_length_in(c->st, c->around, one,
+				    &c->st->move_y);
+		} else if (span_call(s, "translateX", &in))
+			css_length_in(c->st, c->around, in, &c->st->move_x);
+		else if (span_call(s, "translateY", &in))
+			css_length_in(c->st, c->around, in, &c->st->move_y);
+		else if (span_call(s, "scale", &in) && atof(in.s) == 0)
+			c->st->visibility = W_hidden;
+	}
+	return true;
+}
+
+/* translate: 10px 50% */
+static bool
+call_translate(struct ctx *c, const struct prop *p, struct span v)
+{
+	struct span one;
+
+	(void)p;
+	c->st->also_x = c->st->also_y = px(0);
+	if (span_is(v, "none"))
+		return true;
+	if (span_next(&v, &one, ' '))
+		css_length_in(c->st, c->around, one, &c->st->also_x);
+	if (span_next(&v, &one, ' '))
+		css_length_in(c->st, c->around, one, &c->st->also_y);
+	return true;
+}
+
+/* scale: 0 is a way to hide things. */
+static bool
+call_scale(struct ctx *c, const struct prop *p, struct span v)
+{
+	(void)p;
+	if (is_digit(*v.s) && atof(v.s) == 0)
+		c->st->visibility = W_hidden;
+	return true;
+}
+
+/* grid-column: 1 / span 2 */
+static bool
+call_lines(struct ctx *c, const struct prop *p, struct span v)
+{
+	struct span one;
+
+	if (!span_next(&v, &one, '/'))
+		return false;
+	set_part(c, p, 0, one);
+	if (!span_next(&v, &one, '/'))
+		one = is_alpha(*one.s) && !starts(one.s, "span") ? one :
+		    span_of("auto");
+	return set_part(c, p, 1, one);
+}
+
+static bool
+call_area(struct ctx *c, const struct prop *p, struct span v)
+{
+	struct span one[4];
+	int n = 0, i;
+
+	(void)p;
+	while (n < 4 && span_next(&v, &one[n], '/'))
+		n++;
+	if (n == 1 && !is_digit(*one[0].s) && *one[0].s != '-') {
+		c->st->area = span_is(one[0], "auto") ? NULL : keep(c, one[0]);
+		return true;
+	}
+	for (i = n; i < 4; i++)
+		one[i] = span_of("auto");
+	c->st->row_start = keep(c, one[0]);
+	c->st->column_start = keep(c, one[1]);
+	c->st->row_end = keep(c, one[2]);
+	c->st->column_end = keep(c, one[3]);
+	return n > 0;
+}
+
+/* grid-template: rows / columns, with the areas between */
+static bool
+call_template(struct ctx *c, const struct prop *p, struct span v)
+{
+	const char *end = v.s + v.n, *slash = css_scan(v.s, end, "/");
+	struct buf areas = { 0 }, rows = { 0 };
+	struct span top = { v.s, (size_t)(slash - v.s) }, one;
+
+	(void)p;
+	c->st->grid_columns = c->st->grid_rows = c->st->grid_areas = NULL;
+	if (span_is(v, "none"))
+		return true;
+	if (slash < end)
+		c->st->grid_columns = keep(c, (struct span){ slash + 1,
+		    (size_t)(end - slash - 1) });
+	while (span_next(&top, &one, ' ')) {
+		struct buf *to = *one.s == '"' || *one.s == '\'' ? &areas :
+		    &rows;
+
+		buf_add(to, one.s, one.n);
+		buf_char(to, ' ');
+	}
+	if (areas.n > 0)
+		c->st->grid_areas = keep(c, (struct span){ areas.p, areas.n });
+	if (rows.n > 0 && !starts(rows.p, "auto-flow"))
+		c->st->grid_rows = keep(c, (struct span){ rows.p, rows.n });
+	buf_free(&areas);
+	buf_free(&rows);
+	return true;
+}
+
+static bool
+call_place(struct ctx *c, const struct prop *p, struct span v)
+{
+	struct span a, b;
+
+	if (!span_next(&v, &a, ' '))
+		return false;
+	if (!span_next(&v, &b, ' '))
+		b = a;
+	set_part(c, p, 0, a);
+	set_part(c, p, 1, b);
+	return true;
+}
+
+static bool
+call_scheme(struct ctx *c, const struct prop *p, struct span v)
+{
+	struct span one;
+	bool dark = false, light = false;
+
+	(void)p;
+	while (span_next(&v, &one, ' ')) {
+		dark = dark || span_is(one, "dark");
+		light = light || span_is(one, "light") ||
+		    span_is(one, "normal");
+	}
+	c->dark = dark && (!light || c->around->dark);
+	return true;
+}
+
+/* As it is, for svg.c */
+static bool
+call_svg(struct ctx *c, const struct prop *p, struct span v)
+{
+	*(const char **)((char *)c->st + p->at) = keep(c, v);
+	return true;
+}
+
+/* Only blur() of a background is done. */
+static bool
+call_filter(struct ctx *c, const struct prop *p, struct span v)
+{
+	struct span one, in;
+	struct len l;
+
+	(void)p;
+	c->st->blur = 0;
+	while (span_next(&v, &one, ' '))
+		if (span_call(one, "blur", &in) && css_length_in(c->st,
+		    c->around, in, &l) && l.px > 0)
+			c->st->blur = l.px;
+	return true;
+}
+
+static bool
+call_opacity(struct ctx *c, const struct prop *p, struct span v)
+{
+	struct value x;
+
+	(void)p;
+	if (!value_read(c->st, c->around, c->root_size, v, &x))
+		return false;
+	c->st->opacity = fminf(fmaxf(x.length ? x.l.pct / 100 : x.n, 0), 1);
+	return true;
+}
+
+static bool
+call_columns(struct ctx *c, const struct prop *p, struct span v)
+{
+	(void)c;
+	(void)p;
+	(void)v;
+	return true;		/* known, but it's all one column */
+}
+
+#define AT(f) offsetof(struct style, f), sizeof(((struct style *)0)->f)
+#define WORD(name, f, down, words) { name, K_WORD, AT(f), down, words, NULL, 0 }
+#define LEN(name, f, down, words) { name, K_LEN, AT(f), down, words, NULL, 0 }
+#define COLOR(name, f, down, early) \
+	{ name, K_COLOR, AT(f), down, NULL, NULL, early }
+#define NUMBER(name, f) { name, K_NUMBER, AT(f), false, NULL, NULL, 0 }
+#define TEXT(name, f) { name, K_TEXT, AT(f), false, NULL, NULL, 0 }
+#define CALL(name, f, down, fn, words, early) \
+	{ name, K_CALL, AT(f), down, words, fn, early }
+#define PARTS(name, fn, words) \
+	{ name, K_CALL, 0, 0, false, words, fn, false }
+#define SIZES "auto none min-content max-content fit-content"
+
+static const struct prop props[] = {
+	CALL("color-scheme", ruby, true, call_scheme, NULL, true),
+	COLOR("color", color, true, true),
+	COLOR("-webkit-text-fill-color", fill, true, false),
+	WORD("background-clip", bg_clip, false, "border-box padding-box "
+	    "content-box text"),
+	WORD("-webkit-background-clip", bg_clip, false, "border-box "
+	    "padding-box content-box text"),
+	PARTS("filter", call_filter, NULL),
+	CALL("font-size", font_size, true, call_font_size, NULL, true),
+	CALL("font", font_size, true, call_font, NULL, true),
+	CALL("font-weight", bold, true, call_font_weight, NULL, false),
+	CALL("font-style", italic, true, call_font_style, NULL, false),
+	CALL("font-family", mono, true, call_font_family, NULL, false),
+	CALL("line-height", line_height, true, call_line_height, NULL, false),
+	WORD("display", display, false, "none block inline inline-block flex "
+	    "inline-flex grid inline-grid table inline-table table-row "
+	    "table-row-group table-header-group table-footer-group table-cell "
+	    "table-column table-column-group table-caption list-item "
+	    "flow-root contents"),
+	WORD("position", position, false,
+	    "static relative absolute fixed sticky"),
+	WORD("float", floating, false, "none left right"),
+	WORD("clear", clear, false, "none left right both"),
+	WORD("visibility", visibility, true, "visible hidden collapse"),
+	WORD("overflow-x", overflow_x, false,
+	    "visible hidden auto scroll clip"),
+	WORD("overflow-y", overflow_y, false,
+	    "visible hidden auto scroll clip"),
+	PARTS("overflow", call_pair, "overflow-x overflow-y"),
+	WORD("white-space", white_space, true, "normal nowrap pre pre-wrap "
+	    "pre-line break-spaces"),
+	WORD("text-align", text_align, true,
+	    "left right center justify start end"),
+	WORD("text-transform", text_transform, true,
+	    "none uppercase lowercase capitalize"),
+	WORD("list-style-type", list_type, true, "none disc circle square "
+	    "decimal decimal-leading-zero lower-alpha upper-alpha lower-latin "
+	    "upper-latin lower-roman upper-roman"),
+	WORD("list-style-position", list_place, true, "inside outside"),
+	PARTS("list-style", call_list, "list-style-position list-style-type"),
+	WORD("box-sizing", box_sizing, false, "content-box border-box"),
+	WORD("flex-direction", flex_direction, false,
+	    "row row-reverse column column-reverse"),
+	WORD("flex-wrap", flex_wrap, false, "nowrap wrap wrap-reverse"),
+	PARTS("flex-flow", call_flex_flow, "flex-direction flex-wrap"),
+#define ALIGN "normal auto start end center left right flex-start flex-end " \
+	"stretch baseline space-between space-around space-evenly self-start " \
+	"self-end"
+	WORD("justify-content", justify_content, false, ALIGN),
+	WORD("align-content", align_content, false, ALIGN),
+	WORD("align-items", align_items, false, ALIGN),
+	WORD("align-self", align_self, false, ALIGN),
+	WORD("justify-items", justify_items, false, ALIGN),
+	WORD("justify-self", justify_self, false, ALIGN),
+	PARTS("place-content", call_place, "align-content justify-content"),
+	PARTS("place-items", call_place, "align-items justify-items"),
+	PARTS("place-self", call_place, "align-self justify-self"),
+	WORD("border-collapse", collapse, true, "separate collapse"),
+	WORD("object-fit", object_fit, false,
+	    "fill contain cover none scale-down"),
+	WORD("table-layout", table_layout, false, "auto fixed"),
+	WORD("caption-side", caption_side, true, "top bottom"),
+	WORD("word-break", word_break, true,
+	    "normal break-all keep-all break-word"),
+	WORD("overflow-wrap", overflow_wrap, true,
+	    "normal break-word anywhere"),
+	PARTS("word-wrap", call_same, "overflow-wrap"),
+	WORD("text-overflow", text_overflow, false, "clip ellipsis"),
+	CALL("vertical-align", valign, false, call_valign, NULL, false),
+	CALL("text-decoration", deco, false, call_deco, NULL, false),
+	CALL("text-decoration-line", deco, false, call_deco, NULL, false),
+	COLOR("text-decoration-color", deco_color, false, false),
+	CALL("z-index", z, false, call_z, NULL, false),
+	CALL("opacity", opacity, false, call_opacity, NULL, false),
+	LEN("margin-top", margin[TOP], false, "auto"),
+	LEN("margin-right", margin[RIGHT], false, "auto"),
+	LEN("margin-bottom", margin[BOTTOM], false, "auto"),
+	LEN("margin-left", margin[LEFT], false, "auto"),
+	PARTS("margin", call_sides,
+	    "margin-top margin-right margin-bottom margin-left"),
+	PARTS("margin-inline", call_pair, "margin-left margin-right"),
+	PARTS("margin-block", call_pair, "margin-top margin-bottom"),
+	PARTS("margin-inline-start", call_same, "margin-left"),
+	PARTS("margin-inline-end", call_same, "margin-right"),
+	PARTS("margin-block-start", call_same, "margin-top"),
+	PARTS("margin-block-end", call_same, "margin-bottom"),
+	LEN("padding-top", padding[TOP], false, "+"),
+	LEN("padding-right", padding[RIGHT], false, "+"),
+	LEN("padding-bottom", padding[BOTTOM], false, "+"),
+	LEN("padding-left", padding[LEFT], false, "+"),
+	PARTS("padding", call_sides,
+	    "padding-top padding-right padding-bottom padding-left"),
+	PARTS("padding-inline", call_pair, "padding-left padding-right"),
+	PARTS("padding-block", call_pair, "padding-top padding-bottom"),
+	PARTS("padding-inline-start", call_same, "padding-left"),
+	PARTS("padding-inline-end", call_same, "padding-right"),
+	PARTS("padding-block-start", call_same, "padding-top"),
+	PARTS("padding-block-end", call_same, "padding-bottom"),
+	LEN("top", inset[TOP], false, "auto"),
+	LEN("right", inset[RIGHT], false, "auto"),
+	LEN("bottom", inset[BOTTOM], false, "auto"),
+	LEN("left", inset[LEFT], false, "auto"),
+	PARTS("inset", call_sides, "top right bottom left"),
+	PARTS("inset-inline", call_pair, "left right"),
+	PARTS("inset-block", call_pair, "top bottom"),
+	PARTS("inset-inline-start", call_same, "left"),
+	PARTS("inset-inline-end", call_same, "right"),
+	PARTS("inset-block-start", call_same, "top"),
+	PARTS("inset-block-end", call_same, "bottom"),
+	LEN("width", width, false, "+" SIZES),
+	LEN("height", height, false, "+" SIZES),
+	LEN("min-width", min_width, false, "+" SIZES),
+	LEN("max-width", max_width, false, "+" SIZES),
+	LEN("min-height", min_height, false, "+" SIZES),
+	LEN("max-height", max_height, false, "+" SIZES),
+	PARTS("inline-size", call_same, "width"),
+	PARTS("block-size", call_same, "height"),
+	PARTS("min-inline-size", call_same, "min-width"),
+	PARTS("max-inline-size", call_same, "max-width"),
+	PARTS("min-block-size", call_same, "min-height"),
+	PARTS("max-block-size", call_same, "max-height"),
+	CALL("border-top-width", border_width[TOP], false, call_border_width,
+	    "0", false),
+	CALL("border-right-width", border_width[RIGHT], false,
+	    call_border_width, "1", false),
+	CALL("border-bottom-width", border_width[BOTTOM], false,
+	    call_border_width, "2", false),
+	CALL("border-left-width", border_width[LEFT], false,
+	    call_border_width, "3", false),
+#define LINES "none hidden solid dashed dotted double groove ridge inset outset"
+	WORD("border-top-style", border_style[TOP], false, LINES),
+	WORD("border-right-style", border_style[RIGHT], false, LINES),
+	WORD("border-bottom-style", border_style[BOTTOM], false, LINES),
+	WORD("border-left-style", border_style[LEFT], false, LINES),
+	COLOR("border-top-color", border_color[TOP], false, false),
+	COLOR("border-right-color", border_color[RIGHT], false, false),
+	COLOR("border-bottom-color", border_color[BOTTOM], false, false),
+	COLOR("border-left-color", border_color[LEFT], false, false),
+	PARTS("border-width", call_sides, "border-top-width "
+	    "border-right-width border-bottom-width border-left-width"),
+	PARTS("border-style", call_sides, "border-top-style "
+	    "border-right-style border-bottom-style border-left-style"),
+	PARTS("border-color", call_sides, "border-top-color "
+	    "border-right-color border-bottom-color border-left-color"),
+	PARTS("border", call_border, "0123"),
+	PARTS("border-top", call_border, "0"),
+	PARTS("border-right", call_border, "1"),
+	PARTS("border-bottom", call_border, "2"),
+	PARTS("border-left", call_border, "3"),
+	PARTS("border-inline", call_border, "13"),
+	PARTS("border-block", call_border, "02"),
+	PARTS("border-inline-start", call_border, "3"),
+	PARTS("border-inline-end", call_border, "1"),
+	PARTS("border-block-start", call_border, "0"),
+	PARTS("border-block-end", call_border, "2"),
+	PARTS("border-inline-start-width", call_same, "border-left-width"),
+	PARTS("border-inline-end-width", call_same, "border-right-width"),
+	PARTS("border-block-start-width", call_same, "border-top-width"),
+	PARTS("border-block-end-width", call_same, "border-bottom-width"),
+	PARTS("border-inline-width", call_same,
+	    "border-left-width border-right-width"),
+	PARTS("border-block-width", call_same,
+	    "border-top-width border-bottom-width"),
+	PARTS("border-inline-style", call_same,
+	    "border-left-style border-right-style"),
+	PARTS("border-block-style", call_same,
+	    "border-top-style border-bottom-style"),
+	PARTS("border-inline-start-color", call_same, "border-left-color"),
+	PARTS("border-inline-color", call_same,
+	    "border-left-color border-right-color"),
+	PARTS("border-block-color", call_same,
+	    "border-top-color border-bottom-color"),
+	LEN("border-top-left-radius", radius[0], false, "+"),
+	LEN("border-top-right-radius", radius[1], false, "+"),
+	LEN("border-bottom-right-radius", radius[2], false, "+"),
+	LEN("border-bottom-left-radius", radius[3], false, "+"),
+	PARTS("border-radius", call_radius, "border-top-left-radius "
+	    "border-top-right-radius border-bottom-right-radius "
+	    "border-bottom-left-radius"),
+	COLOR("background-color", bg, false, false),
+	CALL("background-image", bg_image, false, call_bg_image, NULL, false),
+	TEXT("background-position", bg_place),
+	TEXT("background-size", bg_sizes),
+	TEXT("background-repeat", bg_repeats),
+	PARTS("background", call_background, NULL),
+	CALL("box-shadow", shadow, false, call_shadow, NULL, false),
+	LEN("flex-basis", basis, false, "auto"),
+	NUMBER("flex-grow", grow),
+	NUMBER("flex-shrink", shrink),
+	PARTS("flex", call_flex, NULL),
+	{ "order", K_INT, AT(order), false, NULL, NULL, false },
+	LEN("row-gap", gap_row, false, "normal"),
+	LEN("column-gap", gap_column, false, "normal"),
+	PARTS("gap", call_pair, "row-gap column-gap"),
+	PARTS("grid-gap", call_pair, "row-gap column-gap"),
+	PARTS("grid-row-gap", call_same, "row-gap"),
+	PARTS("grid-column-gap", call_same, "column-gap"),
+	LEN("text-indent", indent, true, NULL),
+	LEN("letter-spacing", letter, true, "normal"),
+	LEN("border-spacing", spacing_x, true, NULL),
+	CALL("aspect-ratio", ratio, false, call_ratio, NULL, false),
+	CALL("transform", move_x, false, call_transform, NULL, false),
+	CALL("translate", also_x, false, call_translate, NULL, false),
+	CALL("scale", visibility, false, call_scale, NULL, false),
+	TEXT("content", content),
+	TEXT("counter-reset", count_reset),
+	TEXT("counter-set", count_set),
+	TEXT("counter-increment", count_add),
+	{ "fill", K_CALL, AT(svg_fill), true, NULL, call_svg, 0 },
+	{ "stroke", K_CALL, AT(svg_stroke), true, NULL, call_svg, 0 },
+	TEXT("grid-template-columns", grid_columns),
+	TEXT("grid-template-rows", grid_rows),
+	TEXT("grid-template-areas", grid_areas),
+	PARTS("grid-template", call_template, NULL),
+	PARTS("grid", call_template, NULL),
+	WORD("grid-auto-flow", grid_flow, false, "row column dense"),
+	TEXT("grid-column-start", column_start),
+	TEXT("grid-column-end", column_end),
+	TEXT("grid-row-start", row_start),
+	TEXT("grid-row-end", row_end),
+	PARTS("grid-column", call_lines, "grid-column-start grid-column-end"),
+	PARTS("grid-row", call_lines, "grid-row-start grid-row-end"),
+	PARTS("grid-area", call_area, NULL),
+	PARTS("columns", call_columns, NULL),
+};
+
+static struct { const char *name; int prop; } prop_table[1024];
+
+static void
+props_start(void)
+{
+	size_t i, h;
+
+	if (prop_table[0].name != NULL)
+		return;
+	prop_table[0].name = "";	/* it's been done */
+	for (i = 0; i < COUNT(props); i++) {
+		const char *name = intern(props[i].name,
+		    strlen(props[i].name));
+
+		for (h = ((uintptr_t)name >> 4) % 1021 + 1;
+		    prop_table[h].name != NULL; h = h % 1023 + 1)
+			;
+		prop_table[h].name = name;
+		prop_table[h].prop = (int)i;
+	}
+}
+
+int
+css_property(const char *name)
+{
+	size_t h;
+
+	props_start();
+	for (h = ((uintptr_t)name >> 4) % 1021 + 1; prop_table[h].name != NULL;
+	    h = h % 1023 + 1)
+		if (prop_table[h].name == name)
+			return prop_table[h].prop;
+	return -1;
+}
+
+static struct style first_style;	/* before anything is said */
+
+static void
+first_make(void)
+{
+	struct style *s = &first_style;
+	int i;
+
+	memset(s, 0, sizeof(*s));
+	s->display = W_inline;
+	s->position = W_static_;
+	s->visibility = s->overflow_x = s->overflow_y = W_visible;
+	s->white_space = W_normal;
+	s->text_align = W_start;
+	s->list_type = W_disc;
+	s->list_place = W_outside;
+	s->box_sizing = W_content_box;
+	s->flex_direction = W_row;
+	s->flex_wrap = W_nowrap;
+	s->justify_content = s->align_content = s->align_items = W_normal;
+	s->justify_items = W_normal;
+	s->align_self = s->justify_self = W_auto;
+	s->collapse = W_separate;
+	s->object_fit = W_fill;
+	s->table_layout = W_auto;
+	s->caption_side = W_top;
+	s->word_break = s->overflow_wrap = W_normal;
+	s->text_overflow = W_clip;
+	s->grid_flow = W_row;
+	s->valign = W_baseline;
+	s->z_auto = true;
+	s->font_size = 16;
+	s->opacity = s->shrink = 1;
+	s->color = 0xff000000;
+	s->deco_color = s->fill = COLOR_CURRENT;
+	s->bg_clip = W_border_box;
+	s->line_height = word_len(W_normal);
+	for (i = 0; i < 4; i++) {
+		s->border_color[i] = COLOR_CURRENT;
+		s->border_width[i] = 3;
+		s->margin[i] = s->padding[i] = s->radius[i] = px(0);
+		s->inset[i] = word_len(W_auto);
+	}
+	s->width = s->height = s->min_width = s->min_height = word_len(W_auto);
+	s->max_width = s->max_height = word_len(W_none);
+	s->basis = word_len(W_auto);
+	s->gap_row = s->gap_column = word_len(W_normal);
+	s->indent = px(0);
+	s->letter = word_len(W_normal);
+	s->move_x = s->move_y = s->also_x = s->also_y = px(0);
+	s->spacing_x = s->spacing_y = px(0);
+}
+
+/* What isn't handed down is as it was in the beginning. */
+static void
+inherit(struct style *st, const struct style *parent)
+{
+	size_t i;
+
+	*st = first_style;
+	for (i = 0; i < COUNT(props); i++)
+		if (props[i].handed_down)
+			memcpy((char *)st + props[i].at, (const char *)parent +
+			    props[i].at, props[i].size);
+	st->icons = parent->icons;
+	st->spacing_y = parent->spacing_y;
+	st->vars = parent->vars;
+	st->deco_all = parent->deco_all;
+	st->deco_color = parent->deco_color;
+	st->clip_from = parent->clip_from;
+}
+
+static bool
+set_from(struct ctx *c, const struct prop *p, const struct style *from)
+{
+	if (p->size > 0) {
+		memcpy((char *)c->st + p->at, (const char *)from + p->at,
+		    p->size);
+		if (p->call == call_valign)
+			c->st->valign_by = from->valign_by;
+		else if (p->call == call_z)
+			c->st->z_auto = from->z_auto;
+		else if (p->call == call_font) {
+			c->st->bold = from->bold;
+			c->st->italic = from->italic;
+			c->st->mono = from->mono;
+			c->st->icons = from->icons;
+			c->st->line_height = from->line_height;
+		} else if (p->call == call_font_family)
+			c->st->icons = from->icons;
+		else if (p->call == call_transform)
+			c->st->move_y = from->move_y;
+		else if (p->call == call_translate)
+			c->st->also_y = from->also_y;
+		return true;
+	}
+	if (p->call == call_border) {
+		const char *side;
+
+		for (side = p->words; *side != '\0'; side++) {
+			int i = *side - '0';
+
+			c->st->border_width[i] = from->border_width[i];
+			c->st->border_style[i] = from->border_style[i];
+			c->st->border_color[i] = from->border_color[i];
+		}
+	} else if (p->words == NULL && p->call != call_flex) {
+		c->st->bg = from->bg;
+		c->st->bg_image = from->bg_image;
+	} else if (p->call == call_flex) {
+		c->st->grow = from->grow;
+		c->st->shrink = from->shrink;
+		c->st->basis = from->basis;
+	}
+	return true;
+}
+
+static bool
+set(struct ctx *c, int prop, struct span v)
+{
+	const struct prop *p;
+	void *to;
+	struct value x;
+	uint32_t color;
+	int w;
+
+	if (prop < 0 || v.n == 0)
+		return false;
+	p = &props[prop];
+	to = (char *)c->st + p->at;
+	if (span_is(v, "inherit") || span_is(v, "initial") ||
+	    span_is(v, "unset") || span_is(v, "revert") ||
+	    span_is(v, "revert-layer")) {
+		if (lower(v.s[0]) == 'r')
+			return true;
+		if (p->size == 0 && p->words != NULL && p->call !=
+		    call_border) {
+			struct span all = span_of(p->words), one;
+
+			while (span_next(&all, &one, ' '))
+				set(c, css_property(intern(one.s, one.n)), v);
+			return true;
+		}
+		return set_from(c, p, span_is(v, "inherit") || (span_is(v,
+		    "unset") && p->handed_down) ? c->parent : &first_style);
+	}
+	switch (p->kind) {
+	case K_WORD:
+		if (v.n > 8 && starts(v.s, "-webkit-")) {
+			v.s += 8;
+			v.n -= 8;
+		}
+		if (span_is(v, "overlay"))
+			v = span_of("auto");
+		if (span_is(v, "box") || span_is(v, "-ms-flexbox"))
+			v = span_of("flex");
+		if (span_is(v, "inline-box"))
+			v = span_of("inline-flex");
+		if (starts(v.s, "safe ") || starts(v.s, "last ")) {
+			v.s += 5;
+			v.n -= 5;
+		} else if (starts(v.s, "first ") && v.n > 6) {
+			v.s += 6;
+			v.n -= 6;
+		} else if (starts(v.s, "unsafe ") && v.n > 7) {
+			v.s += 7;
+			v.n -= 7;
+		}
+		w = word_find(v, p->words);
+		if (w < 0 && p->at == offsetof(struct style, grid_flow) &&
+		    starts(v.s, "column"))
+			w = W_column;
+		if (w < 0)
+			return false;
+		*(uint8_t *)to = (uint8_t)w;
+		return true;
+	case K_LEN: {
+		const char *words = p->words;
+		bool positive = words != NULL && *words == '+';
+		struct span in, one, two;
+
+		if (positive)
+			words++;
+		/* calc-size(auto, size) is auto, as nothing moves here. */
+		if (span_call(v, "calc-size", &in) && span_next(&in, &one,
+		    ','))
+			v = one;
+		w = words != NULL ? word_find(v, words) : -1;
+		if (w >= 0) {
+			*(struct len *)to = word_len((enum word)w);
+			return true;
+		}
+		if (positive && *words != '\0' && (span_is(v, "stretch") ||
+		    span_is(v, "-webkit-fill-available") ||
+		    span_is(v, "-moz-available"))) {
+			*(struct len *)to = (struct len){ .pct = 100,
+			    .word = W_length };
+			return true;
+		}
+		if (span_call(v, "fit-content", &in)) {
+			*(struct len *)to = word_len(W_fit_content);
+			return true;
+		}
+		if (p->at == offsetof(struct style, spacing_x) &&
+		    span_next(&v, &one, ' ')) {
+			two = one;
+			span_next(&v, &two, ' ');
+			if (!value_read(c->st, c->around, c->root_size, one,
+			    &x))
+				return false;
+			c->st->spacing_x = x.length ? x.l : px(0);
+			if (value_read(c->st, c->around, c->root_size, two,
+			    &x))
+				c->st->spacing_y = x.length ? x.l : px(0);
+			return true;
+		}
+		if (positive && *words == '\0' && span_next(&v, &one, ' '))
+			v = one;	/* the first radius of two */
+		if (!value_read(c->st, c->around, c->root_size, v, &x) ||
+		    (!x.length && x.n != 0))
+			return false;
+		if (!x.length)
+			x.l = px(0);
+		if (positive && x.l.op == 0 && (x.l.px < 0 || x.l.pct < 0) &&
+		    x.l.px * x.l.pct >= 0) {
+			if (v.s[v.n - 1] != ')')
+				return false;
+			x.l = px(0);
+		}
+		*(struct len *)to = x.l;
+		return true;
+	}
+	case K_COLOR:
+		if (!color_read(v, p->early ? c->parent->color : COLOR_CURRENT,
+		    c->dark, &color, 0))
+			return false;
+		*(uint32_t *)to = color;
+		return true;
+	case K_NUMBER:
+	case K_INT:
+		if (!value_read(c->st, c->around, c->root_size, v, &x) ||
+		    x.length)
+			return false;
+		if (p->kind == K_INT)
+			*(int *)to = (int)fmaxf(fminf(x.n, 1e6f), -1e6f);
+		else
+			*(float *)to = fmaxf(x.n, 0);
+		return true;
+	case K_TEXT:
+		*(const char **)to = span_is(v, "none") || span_is(v,
+		    "auto") ? NULL : keep(c, v);
+		return true;
+	case K_CALL:
+		return p->call(c, p, v);
+	}
+	return false;
+}
+
+bool
+css_knows(const char *name, struct span value)
+{
+	struct surround around = { 1000, 800, 1, false };
+	struct arena a = { 0 };
+	struct style st;
+	struct ctx c = { &around, &a, &st, &first_style, NULL, 16, false };
+	bool r;
+
+	first_make();
+	st = first_style;
+	r = set(&c, css_property(name), value);
+	arena_free(&a);
+	return r;
+}
+
+/* ---- Variables ---- */
+
+struct vars {
+	const struct vars *outer;
+	const struct style *of;		/* the element that they were set on */
+	int size;			/* a power of 2 */
+	struct { const char *name, *value; } v[];
+};
+
+static unsigned
+var_slot(const char *name, int size)
+{
+	return (unsigned)(((uintptr_t)name >> 4) * 2654435761u >> 7) &
+	    (unsigned)(size - 1);
+}
+
+/* What @property said: a table like the others, in which \2 before the value
+ * is for one that isn't handed down. */
+static struct vars *known;
+
+static const char *
+var_get(const struct vars *vars, const char *name, const struct style *st)
+{
+	const char *value = NULL;
+	unsigned h;
+
+	if (known != NULL)
+		for (h = var_slot(name, known->size); known->v[h].name != NULL;
+		    h = (h + 1) & (unsigned)(known->size - 1))
+			if (known->v[h].name == name) {
+				value = known->v[h].value;
+				break;
+			}
+	if (value != NULL && *value == '\2') {
+		value++;
+		if (vars == NULL || vars->of != st)
+			return value;
+		for (h = var_slot(name, vars->size); vars->v[h].name != NULL;
+		    h = (h + 1) & (unsigned)(vars->size - 1))
+			if (vars->v[h].name == name)
+				return *vars->v[h].value == '\1' ? value :
+				    vars->v[h].value;
+		return value;
+	}
+	for (; vars != NULL; vars = vars->outer)
+		for (h = var_slot(name, vars->size); vars->v[h].name != NULL;
+		    h = (h + 1) & (unsigned)(vars->size - 1))
+			if (vars->v[h].name == name)
+				return *vars->v[h].value == '\1' && value !=
+				    NULL ? value : vars->v[h].value;
+	return value;
+}
+
+/* From all sheets */
+static void
+known_make(struct arena *a, struct sheet *const *sheets, int nsheets)
+{
+	int n = 0, size, i, k, many;
+	const struct known_var *v;
+	unsigned h;
+
+	known = NULL;
+	for (i = 0; i < nsheets; i++)
+		n += css_vars(sheets[i], &v);
+	if (n == 0)
+		return;
+	for (size = 4; size < n * 2; size *= 2)
+		;
+	known = arena_get(a, sizeof(*known) + sizeof(known->v[0]) *
+	    (size_t)size);
+	known->size = size;
+	for (i = 0; i < nsheets; i++) {
+		many = css_vars(sheets[i], &v);
+		for (k = 0; k < many; k++, v++) {
+			struct buf b = { 0 };
+
+			for (h = var_slot(v->name, size); known->v[h].name !=
+			    NULL && known->v[h].name != v->name; h = (h + 1) &
+			    (unsigned)(size - 1))
+				;
+			if (!v->handed_down)
+				buf_char(&b, '\2');
+			buf_str(&b, v->value != NULL ? v->value : "\1");
+			known->v[h].name = v->name;
+			known->v[h].value = arena_text(a, b.p, b.n);
+			buf_free(&b);
+		}
+	}
+}
+
+/* Put in what the variables stand for. False if one is missing. */
+static bool
+var_fill(const struct vars *vars, const struct style *st, const char *p,
+    const char *end, struct buf *out, int deep)
+{
+	const char *q, *close, *name_end, *value;
+
+	if (deep > 20 || out->n > 32768)
+		return false;
+	while (p < end) {
+		struct buf b = { 0 };
+		bool ok;
+
+		for (q = p; q < end && !(lower(*q) == 'v' && starts(q,
+		    "var(") && (q == p || !(is_alpha(q[-1]) || q[-1] ==
+		    '-'))); q++)
+			;
+		buf_add(out, p, (size_t)(q - p));
+		if (q >= end)
+			return true;
+		q += 4;
+		close = css_scan(q, end, ")");
+		while (q < close && is_space(*q))
+			q++;
+		name_end = css_scan(q, close, ",");
+		p = close < end ? close + 1 : end;
+		for (close = name_end; close > q && is_space(close[-1]);
+		    close--)
+			;
+		value = var_get(vars, intern(q, (size_t)(close - q)), st);
+		if (value != NULL && *value != '\1') {
+			buf_add(&b, "", 0);
+			ok = var_fill(vars, st, value, value + strlen(value), &b,
+			    deep + 1);
+			if (ok)
+				buf_add(out, b.p, b.n);
+			buf_free(&b);
+			if (ok)
+				continue;
+		}
+		if (name_end >= p || *name_end != ',')
+			return false;
+		close = p > name_end && p[-1] == ')' ? p - 1 : p;
+		if (!var_fill(vars, st, name_end + 1, close, out, deep + 1))
+			return false;
+	}
+	return true;
+}
+
+/* ---- An element's style ---- */
+
+enum { FOUND_MOST = 1024 };
+
+struct job {
+	struct ctx c;
+	struct finder *usual, *own;
+	const struct doc *d;
+	bool (*visited)(const char *);
+	struct found found[FOUND_MOST];
+	struct found usual_found[256];
+};
+
+static void
+apply(struct ctx *c, const struct decl *d, bool early)
+{
+	if (d->custom || props[d->prop].early != early)
+		return;
+	if (d->has_var) {
+		struct buf b = { 0 };
+		const char *p, *end;
+
+		buf_add(&b, "", 0);
+		if (var_fill(c->st->vars, c->st, d->value, d->value +
+		    strlen(d->value), &b, 0)) {
+			for (p = b.p; is_space(*p); p++)
+				;
+			for (end = b.p + b.n; end > p && is_space(end[-1]);
+			    end--)
+				;
+			set(c, d->prop, (struct span){ p, (size_t)(end - p) });
+		}
+		buf_free(&b);
+		return;
+	}
+	set(c, d->prop, span_of(d->value));
+}
+
+static void
+set_name(struct ctx *c, const char *name, const char *value)
+{
+	set(c, css_property(intern(name, strlen(name))), span_of(value));
+}
+
+/* width="50%" and so on */
+static void
+set_size(struct ctx *c, const char *name, const char *v)
+{
+	char text[48];
+	float n;
+	char *end;
+
+	while (is_space(*v))
+		v++;
+	if (!is_digit(*v) && *v != '.')
+		return;
+	n = strtof(v, &end);
+	if (*end == '*' || !isfinite(n))
+		return;
+	snprintf(text, sizeof(text), "%g%s", n, *end == '%' ? "%" : "px");
+	set_name(c, name, text);
+}
+
+static void
+old_color(struct ctx *c, const char *name, const char *v)
+{
+	char text[16];
+	uint32_t color;
+
+	while (is_space(*v))
+		v++;
+	if (color_read(span_of(v), 0, false, &color, 0))
+		set_name(c, name, v);
+	else if (strlen(v) == 6 && strspn(v, "0123456789abcdefABCDEF") == 6) {
+		snprintf(text, sizeof(text), "#%s", v);
+		set_name(c, name, text);
+	}
+}
+
+/* What old pages say with attributes */
+static void
+old_ways(struct ctx *c, const struct node *n)
+{
+	const struct node *up;
+	const char *v;
+	enum tag t = n->tag;
+	bool cell = t == TAG_td || t == TAG_th;
+
+	if (n->nattrs == 0 && !cell && t != TAG_li)
+		return;
+	if (t == TAG_img || t == TAG_table || cell || t == TAG_canvas ||
+	    t == TAG_video || t == TAG_iframe || t == TAG_hr || t == TAG_col ||
+	    t == TAG_colgroup || t == TAG_svg || t == TAG_object ||
+	    t == TAG_embed || t == TAG_tr || t == TAG_marquee || (t ==
+	    TAG_input && (v = node_attr(n, "type")) != NULL && same(v,
+	    "image"))) {
+		if ((v = node_attr(n, "width")) != NULL && t != TAG_tr)
+			set_size(c, "width", v);
+		if ((v = node_attr(n, "height")) != NULL)
+			set_size(c, "height", v);
+	}
+	if (t == TAG_img || t == TAG_video || t == TAG_canvas) {
+		const char *w = node_attr(n, "width"), *h =
+		    node_attr(n, "height");
+
+		if (w != NULL && h != NULL && atof(w) > 0 && atof(h) > 0 &&
+		    strchr(w, '%') == NULL && strchr(h, '%') == NULL)
+			c->st->ratio = (float)(atof(w) / atof(h));
+	}
+	if ((v = node_attr(n, "bgcolor")) != NULL)
+		old_color(c, "background-color", v);
+	if ((v = node_attr(n, "background")) != NULL && (t == TAG_body ||
+	    t == TAG_table || cell || t == TAG_tr) && *v != '\0') {
+		char *url = xprintf("url(\"%s\")", v);
+
+		set_name(c, "background-image", url);
+		free(url);
+	}
+	if (t == TAG_body && (v = node_attr(n, "text")) != NULL)
+		old_color(c, "color", v);
+	if (t == TAG_a)
+		for (up = n->parent; up != NULL; up = up->parent)
+			if (up->tag == TAG_body && (v = node_attr(up,
+			    "link")) != NULL)
+				old_color(c, "color", v);
+	if (t == TAG_font) {
+		static const char *const sizes[] = { "10px", "13px", "16px",
+		    "18px", "24px", "32px", "48px" };
+
+		if ((v = node_attr(n, "color")) != NULL)
+			old_color(c, "color", v);
+		if ((v = node_attr(n, "face")) != NULL)
+			set_name(c, "font-family", v);
+		if ((v = node_attr(n, "size")) != NULL) {
+			int k = atoi(v);
+
+			if (*v == '+' || *v == '-')
+				k += 3;
+			k = k < 1 ? 1 : k > 7 ? 7 : k;
+			set_name(c, "font-size", sizes[k - 1]);
+		}
+	}
+	if ((v = node_attr(n, "align")) != NULL) {
+		if (t == TAG_img || t == TAG_iframe || t == TAG_object) {
+			if (same(v, "left") || same(v, "right"))
+				set_name(c, "float", v);
+			else if (same(v, "middle") || same(v, "top"))
+				set_name(c, "vertical-align", v);
+		} else if (t == TAG_table) {
+			if (same(v, "center")) {
+				set_name(c, "margin-left", "auto");
+				set_name(c, "margin-right", "auto");
+			} else if (same(v, "left") || same(v, "right"))
+				set_name(c, "float", v);
+		} else if (t == TAG_hr) {
+			if (same(v, "left"))
+				set_name(c, "margin-left", "0");
+			else if (same(v, "right"))
+				set_name(c, "margin-right", "0");
+		} else if (t != TAG_input)
+			set_name(c, "text-align", same(v, "middle") ?
+			    "center" : v);
+	}
+	if ((v = node_attr(n, "valign")) != NULL)
+		set_name(c, "vertical-align", same(v, "center") ? "middle" :
+		    v);
+	if (node_attr(n, "nowrap") != NULL && cell)
+		set_name(c, "white-space", "nowrap");
+	if (t == TAG_hr && ((v = node_attr(n, "color")) != NULL)) {
+		old_color(c, "border-color", v);
+		old_color(c, "background-color", v);
+	}
+	if (t == TAG_hr && (v = node_attr(n, "size")) != NULL)
+		set_size(c, "height", v);
+	if (t == TAG_br && (v = node_attr(n, "clear")) != NULL)
+		set_name(c, "clear", same(v, "all") ? "both" : v);
+	if ((t == TAG_ol || t == TAG_li || t == TAG_ul) &&
+	    (v = node_attr(n, "type")) != NULL)
+		set_name(c, "list-style-type", strcmp(v, "a") == 0 ?
+		    "lower-alpha" : strcmp(v, "A") == 0 ? "upper-alpha" :
+		    strcmp(v, "i") == 0 ? "lower-roman" : strcmp(v, "I") == 0 ?
+		    "upper-roman" : strcmp(v, "1") == 0 ? "decimal" : v);
+	if (t == TAG_img) {
+		if ((v = node_attr(n, "hspace")) != NULL) {
+			set_size(c, "margin-left", v);
+			set_size(c, "margin-right", v);
+		}
+		if ((v = node_attr(n, "vspace")) != NULL) {
+			set_size(c, "margin-top", v);
+			set_size(c, "margin-bottom", v);
+		}
+		if ((v = node_attr(n, "border")) != NULL && atoi(v) > 0) {
+			set_name(c, "border-style", "solid");
+			set_size(c, "border-top-width", v);
+			set_size(c, "border-right-width", v);
+			set_size(c, "border-bottom-width", v);
+			set_size(c, "border-left-width", v);
+		}
+	}
+	if (t == TAG_table) {
+		if ((v = node_attr(n, "cellspacing")) != NULL)
+			set_size(c, "border-spacing", v);
+		if ((v = node_attr(n, "border")) != NULL && atoi(v) > 0) {
+			set_name(c, "border-style", "outset");
+			set_name(c, "border-color", "#999");
+			set_size(c, "border-top-width", v);
+			set_size(c, "border-right-width", v);
+			set_size(c, "border-bottom-width", v);
+			set_size(c, "border-left-width", v);
+		}
+	}
+	if (cell) {
+		for (up = n->parent; up != NULL && up->tag != TAG_table;
+		    up = up->parent)
+			;
+		if (up != NULL && up->nattrs > 0) {
+			if ((v = node_attr(up, "cellpadding")) != NULL) {
+				set_size(c, "padding-top", v);
+				set_size(c, "padding-right", v);
+				set_size(c, "padding-bottom", v);
+				set_size(c, "padding-left", v);
+			}
+			v = node_attr(up, "border");
+			if (v != NULL && (atoi(v) > 0 || *v == '\0'))
+				set_name(c, "border", "1px inset #999");
+		}
+	}
+	if (t == TAG_textarea) {
+		char size[32];
+		int rows = (v = node_attr(n, "rows")) != NULL ? atoi(v) : 2;
+		int cols = (v = node_attr(n, "cols")) != NULL ? atoi(v) : 20;
+
+		rows = rows < 1 ? 2 : rows > 200 ? 200 : rows;
+		cols = cols < 1 ? 20 : cols > 400 ? 400 : cols;
+		snprintf(size, sizeof(size), "%.1fem", rows * 1.3 + 0.8);
+		set_name(c, "height", size);
+		snprintf(size, sizeof(size), "%.1fem", cols * 0.6 + 1);
+		set_name(c, "width", size);
+	}
+}
+
+/* The variables that these rules set, on top of the ones from outside */
+static void
+vars_make(struct job *j, struct style *st, const struct found *found, int n,
+    const struct decl *own, int nown, char pseudo)
+{
+	struct arena *a = j->c.a;
+	int count = 0, size, i, k;
+	struct vars *v;
+
+	for (i = 0; i < n; i++)
+		if (found[i].pseudo == pseudo)
+			for (k = 0; k < found[i].n; k++)
+				count += found[i].decls[k].custom;
+	for (k = 0; k < nown; k++)
+		count += own[k].custom;
+	if (count == 0)
+		return;
+	for (size = 4; size < count * 2; size *= 2)
+		;
+	v = arena_get(a, sizeof(*v) + sizeof(v->v[0]) * (size_t)size);
+	v->outer = st->vars;
+	v->of = st;
+	v->size = size;
+	for (i = 0; i <= n; i++) {
+		const struct decl *d = i < n ? found[i].decls : own;
+		int nd = i < n ? found[i].n : nown;
+
+		if (i < n && found[i].pseudo != pseudo)
+			continue;
+		for (k = 0; k < nd; k++) {
+			unsigned h;
+
+			if (!d[k].custom)
+				continue;
+			for (h = var_slot(d[k].name, size); v->v[h].name !=
+			    NULL && v->v[h].name != d[k].name; h = (h + 1) &
+			    (unsigned)(size - 1))
+				;
+			v->v[h].name = d[k].name;
+			v->v[h].value = same(d[k].value, "initial") ? "\1" :
+			    same(d[k].value, "inherit") ?
+			    var_get(v->outer, d[k].name, st) : d[k].value;
+			if (v->v[h].value == NULL)
+				v->v[h].value = "\1";
+		}
+	}
+	/* What they're made of is known here, not further in. */
+	for (i = 0; i < size; i++) {
+		struct buf b = { 0 };
+
+		if (v->v[i].name == NULL || find_in(v->v[i].value, "var(") ==
+		    NULL)
+			continue;
+		buf_add(&b, "", 0);
+		if (var_fill(v, st, v->v[i].value, v->v[i].value +
+		    strlen(v->v[i].value), &b, 0))
+			v->v[i].value = arena_text(a, b.p, b.n);
+		else
+			v->v[i].value = "\1";
+		buf_free(&b);
+	}
+	st->vars = v;
+}
+
+static void
+finish(struct ctx *c, const struct node *n, bool pseudo)
+{
+	struct style *s = c->st;
+	int i;
+
+	for (i = 0; i < 4; i++) {
+		if (s->border_color[i] == COLOR_CURRENT)
+			s->border_color[i] = s->color;
+		if (s->border_style[i] == W_none || s->border_style[i] ==
+		    W_hidden)
+			s->border_width[i] = 0;
+		else if (s->border_width[i] > 0 && s->border_width[i] < 1)
+			s->border_width[i] = 1;
+		else
+			s->border_width[i] = floorf(s->border_width[i]);
+	}
+	if (s->bg == COLOR_CURRENT)
+		s->bg = s->color;
+	if (s->shadow.color == COLOR_CURRENT)
+		s->shadow.color = s->color;
+	s->inline_level = s->display == W_inline || s->display ==
+	    W_inline_block || s->display == W_inline_flex ||
+	    s->display == W_inline_grid || s->display == W_inline_table;
+	if (s->position == W_absolute || s->position == W_fixed)
+		s->floating = W_none;
+	if (s->deco != 0 || s->deco_color == COLOR_CURRENT) {
+		if (s->deco_color == COLOR_CURRENT)
+			s->deco_color = s->deco != 0 || c->parent->deco_all ==
+			    0 ? s->color : c->parent->deco_color;
+	}
+	/* Lines under text go through what's inside, but not into boxes. */
+	if (s->floating != W_none || s->position == W_absolute ||
+	    s->position == W_fixed || s->display == W_inline_block ||
+	    s->display == W_inline_flex || s->display == W_inline_table)
+		s->deco_all = 0;
+	s->deco_all |= s->deco;
+	backs(c);
+	if (s->bg_clip == W_text)
+		s->clip_from = s;
+	if (s->floating != W_none || s->position == W_absolute ||
+	    s->position == W_fixed || (!pseudo && n->tag == TAG_html) ||
+	    c->parent->display == W_flex || c->parent->display ==
+	    W_inline_flex || c->parent->display == W_grid ||
+	    c->parent->display == W_inline_grid)
+		switch (s->display) {
+		case W_inline: case W_inline_block:
+			s->display = W_block;
+			break;
+		case W_inline_flex:
+			s->display = W_flex;
+			break;
+		case W_inline_grid:
+			s->display = W_grid;
+			break;
+		case W_inline_table:
+			s->display = W_table;
+			break;
+		case W_table_row: case W_table_cell: case W_table_row_group:
+		case W_contents:
+			s->display = W_block;
+			break;
+		default:
+			break;
+		}
+	/* One that scrolls in one direction can't be open in the other. */
+	if (s->overflow_x == W_visible && s->overflow_y != W_visible &&
+	    s->overflow_y != W_clip)
+		s->overflow_x = W_auto;
+	if (s->overflow_y == W_visible && s->overflow_x != W_visible &&
+	    s->overflow_x != W_clip)
+		s->overflow_y = W_auto;
+}
+
+static struct style *
+make(struct job *j, const struct node *n, const struct style *parent,
+    int nusual, int nfound, char pseudo)
+{
+	struct ctx *c = &j->c;
+	struct style *st = arena_get(c->a, sizeof(*st));
+	struct decl *own = NULL;
+	const char *text;
+	int nown = 0, i, k, early;
+
+	c->st = st;
+	c->parent = parent;
+	inherit(st, parent);
+	if (pseudo == 0 && (text = node_attr(n, "style")) != NULL)
+		own = css_inline(text, c->a, &nown);
+	vars_make(j, st, j->found, nfound, own, nown, pseudo);
+	/* First what others depend on, like the size of letters. */
+	for (early = 1; early >= 0; early--) {
+		c->base = j->d->base;
+		for (i = 0; i < nusual; i++)
+			if (j->usual_found[i].pseudo == pseudo)
+				for (k = 0; k < j->usual_found[i].n; k++)
+					apply(c, &j->usual_found[i].decls[k],
+					    early);
+		if (pseudo == 0)
+			old_ways(c, n);
+		for (i = 0; i < nfound; i++) {
+			if (j->found[i].pseudo != pseudo)
+				continue;
+			c->base = j->found[i].base;
+			for (k = 0; k < j->found[i].n; k++)
+				if (!j->found[i].decls[k].important)
+					apply(c, &j->found[i].decls[k], early);
+		}
+		c->base = j->d->base;
+		for (k = 0; k < nown; k++)
+			if (!own[k].important)
+				apply(c, &own[k], early);
+		for (i = 0; i < nfound; i++) {
+			if (j->found[i].pseudo != pseudo)
+				continue;
+			c->base = j->found[i].base;
+			for (k = 0; k < j->found[i].n; k++)
+				if (j->found[i].decls[k].important)
+					apply(c, &j->found[i].decls[k], early);
+		}
+		c->base = j->d->base;
+		for (k = 0; k < nown; k++)
+			if (own[k].important)
+				apply(c, &own[k], early);
+		if (early && pseudo == 0 && n->tag == TAG_html) {
+			c->root_size = root_size = st->font_size;
+			last_around.dark = c->dark;
+		}
+	}
+	finish(c, n, pseudo != 0);
+	return st;
+}
+
+static struct sheet *usual_sheet;
+static bool page_dark;
+
+void
+css_style(struct doc *d, struct sheet *const *sheets, int nsheets,
+    const struct surround *around, struct arena *a,
+    bool (*visited)(const char *))
+{
+	struct job *j = xcalloc(1, sizeof(*j));
+	struct node *n;
+	const char *v;
+
+	first_make();
+	first_style.font_size = 16 * around->zoom;
+	for (int i = 0; i < 4; i++)
+		first_style.border_width[i] = 3 * around->zoom;
+	if (usual_sheet == NULL)
+		usual_sheet = css_parse(usual_css, sizeof(usual_css) - 1, "",
+		    NULL);
+	last_around = *around;
+	last_around.dark = false;
+	root_size = first_style.font_size;
+	j->c.around = around;
+	j->c.a = a;
+	j->c.root_size = root_size;
+	j->d = d;
+	j->visited = visited;
+	j->usual = finder_new(&usual_sheet, 1, around);
+	j->own = finder_new(sheets, nsheets, around);
+	known_make(a, sheets, nsheets);
+	for (n = d->root; n != NULL; n = node_next(n, NULL))
+		if (n->tag == TAG_meta && (v = node_attr(n, "name")) != NULL &&
+		    same(v, "color-scheme") &&
+		    (v = node_attr(n, "content")) != NULL) {
+			struct ctx *c = &j->c;
+
+			call_scheme(c, NULL, span_of(v));
+			last_around.dark = c->dark;
+		}
+	for (n = d->root; n != NULL; n = node_next(n, NULL)) {
+		const struct style *parent;
+		int nusual, nfound, i;
+		bool before = false, after = false;
+
+		n->style = n->before = n->after = NULL;
+		if (n->type != NODE_ELEMENT)
+			continue;
+		parent = n->parent->style != NULL ? n->parent->style :
+		    &first_style;
+		nusual = finder_find(j->usual, d, visited, n, j->usual_found,
+		    COUNT(j->usual_found));
+		nfound = finder_find(j->own, d, visited, n, j->found,
+		    FOUND_MOST);
+		n->style = make(j, n, parent, nusual, nfound, 0);
+		for (i = 0; i < nusual; i++) {
+			before = before || j->usual_found[i].pseudo == 'b';
+			after = after || j->usual_found[i].pseudo == 'a';
+		}
+		for (i = 0; i < nfound; i++) {
+			before = before || j->found[i].pseudo == 'b';
+			after = after || j->found[i].pseudo == 'a';
+		}
+		if (n->style->display == W_none)
+			continue;
+		if (before) {
+			n->before = make(j, n, n->style, nusual, nfound, 'b');
+			if (n->before->content == NULL)
+				n->before = NULL;
+		}
+		if (after) {
+			n->after = make(j, n, n->style, nusual, nfound, 'a');
+			if (n->after->content == NULL)
+				n->after = NULL;
+		}
+	}
+	page_dark = j->c.dark;
+	finder_free(j->usual);
+	finder_free(j->own);
+	known = NULL;
+	free(j);
+}
+
+bool
+css_dark(const struct doc *d)
+{
+	(void)d;
+	return page_dark;
+}
+
+struct style *
+css_plain(const struct style *parent, struct arena *a, enum word display)
+{
+	struct style *s = arena_get(a, sizeof(*s));
+	int i;
+
+	inherit(s, parent);
+	s->display = (uint8_t)display;
+	for (i = 0; i < 4; i++)
+		s->border_width[i] = 0;
+	return s;
+}

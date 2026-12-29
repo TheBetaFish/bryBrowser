@@ -1,0 +1,218 @@
+/* SPDX-License-Identifier: 0BSD */
+/* Style sheets, and what they mean for each element. */
+#ifndef CSS_H
+#define CSS_H
+
+#include "dom.h"
+
+/* Words that properties can have. A word is stored as its number. */
+#define WORDS(W) \
+	W(none, "none") W(auto, "auto") W(normal, "normal") W(block, "block") \
+	W(inline, "inline") W(inline_block, "inline-block") W(flex, "flex") \
+	W(inline_flex, "inline-flex") W(grid, "grid") \
+	W(inline_grid, "inline-grid") W(table, "table") \
+	W(inline_table, "inline-table") W(table_row, "table-row") \
+	W(table_row_group, "table-row-group") \
+	W(table_header_group, "table-header-group") \
+	W(table_footer_group, "table-footer-group") \
+	W(table_cell, "table-cell") W(table_column, "table-column") \
+	W(table_column_group, "table-column-group") \
+	W(table_caption, "table-caption") W(list_item, "list-item") \
+	W(flow_root, "flow-root") W(contents, "contents") \
+	W(static_, "static") W(relative, "relative") W(absolute, "absolute") \
+	W(fixed, "fixed") W(sticky, "sticky") W(left, "left") \
+	W(right, "right") W(center, "center") W(justify, "justify") \
+	W(start, "start") W(end, "end") W(both, "both") W(top, "top") \
+	W(bottom, "bottom") W(middle, "middle") W(baseline, "baseline") \
+	W(sub, "sub") W(super, "super") W(text_top, "text-top") \
+	W(text_bottom, "text-bottom") W(visible, "visible") \
+	W(hidden, "hidden") W(collapse, "collapse") W(scroll, "scroll") W(text, "text") W(padding_box, "padding-box") \
+	W(clip, "clip") W(nowrap, "nowrap") W(pre, "pre") \
+	W(pre_wrap, "pre-wrap") W(pre_line, "pre-line") \
+	W(break_spaces, "break-spaces") W(uppercase, "uppercase") \
+	W(lowercase, "lowercase") W(capitalize, "capitalize") \
+	W(disc, "disc") W(circle, "circle") W(square, "square") \
+	W(decimal, "decimal") W(decimal_leading_zero, "decimal-leading-zero") \
+	W(lower_alpha, "lower-alpha") W(upper_alpha, "upper-alpha") \
+	W(lower_latin, "lower-latin") W(upper_latin, "upper-latin") \
+	W(lower_roman, "lower-roman") W(upper_roman, "upper-roman") \
+	W(inside, "inside") W(outside, "outside") \
+	W(content_box, "content-box") W(border_box, "border-box") \
+	W(row, "row") W(row_reverse, "row-reverse") W(column, "column") \
+	W(column_reverse, "column-reverse") W(wrap, "wrap") \
+	W(wrap_reverse, "wrap-reverse") W(flex_start, "flex-start") \
+	W(flex_end, "flex-end") W(space_between, "space-between") \
+	W(space_around, "space-around") W(space_evenly, "space-evenly") \
+	W(stretch, "stretch") W(separate, "separate") W(fill, "fill") \
+	W(contain, "contain") W(cover, "cover") W(scale_down, "scale-down") \
+	W(break_all, "break-all") W(keep_all, "keep-all") \
+	W(break_word, "break-word") W(anywhere, "anywhere") \
+	W(ellipsis, "ellipsis") W(repeat, "repeat") \
+	W(repeat_x, "repeat-x") W(repeat_y, "repeat-y") \
+	W(no_repeat, "no-repeat") W(solid, "solid") W(dashed, "dashed") \
+	W(dotted, "dotted") W(double_, "double") W(groove, "groove") \
+	W(ridge, "ridge") W(inset, "inset") W(outset, "outset") \
+	W(self_start, "self-start") W(self_end, "self-end") \
+	W(dense, "dense") W(min_content, "min-content") \
+	W(max_content, "max-content") W(fit_content, "fit-content") \
+	W(length, "\1")
+
+enum word {
+#define W(name, text) W_##name,
+	WORDS(W)
+#undef W
+	W_COUNT
+};
+
+/* A length: px plus a share of something. With an op it's the smaller ('<') or
+ * the larger ('>') one of two. Or it's a word, like auto. */
+struct len {
+	float px, pct;
+	float px2, pct2;
+	char op;
+	uint8_t word;		/* W_length, or a word */
+};
+
+enum { TOP, RIGHT, BOTTOM, LEFT };
+enum { DECO_UNDER = 1, DECO_OVER = 2, DECO_THROUGH = 4 };
+
+struct vars;
+
+enum { COLOR_CURRENT = 0x00c0c0c1 };
+
+struct back {			/* a picture in the background */
+	const char *image;	/* url(...) or some gradient */
+	struct len x, y, w, h;
+	uint8_t size, repeat;	/* W_cover and so on */
+};
+
+struct style {
+	uint8_t display, position, floating, clear, visibility;
+	uint8_t overflow_x, overflow_y, white_space, text_align;
+	uint8_t text_transform, list_type, list_place, box_sizing;
+	uint8_t flex_direction, flex_wrap, justify_content, align_content;
+	uint8_t align_items, align_self, justify_items, justify_self;
+	uint8_t collapse, object_fit, table_layout, caption_side;
+	uint8_t word_break, overflow_wrap, text_overflow;
+	uint8_t valign, border_style[4], grid_flow;
+	uint8_t deco, deco_all;
+	bool bold, italic, mono, icons, z_auto, ruby;
+	bool inline_level;	/* before float and position had their say */
+	bool set_margin_auto;
+	float font_size, opacity, grow, shrink, ratio, border_width[4];
+	int order, z;
+	uint32_t color, bg, border_color[4], deco_color;
+	uint32_t fill;		/* of the letters, or COLOR_CURRENT */
+	float blur;
+	uint8_t bg_clip;
+	const struct style *clip_from;	/* its background is in the letters */
+	struct len line_height, valign_by;
+	struct len margin[4], padding[4], inset[4], radius[4];
+	struct len width, height, min_width, max_width, min_height, max_height;
+	struct len basis, gap_row, gap_column, indent, letter;
+	struct len move_x, move_y;	/* transform */
+	struct len also_x, also_y;	/* translate */
+	struct len spacing_x, spacing_y;
+	struct {
+		bool on;
+		float x, y, blur, spread;
+		uint32_t color;
+	} shadow;
+	const char *bg_image, *bg_place, *bg_sizes, *bg_repeats;	/* lists */
+	const struct back *back;	/* the same, ready to use; top first */
+	int nback;
+	const char *content;
+	const char *count_reset, *count_set, *count_add;
+	const char *svg_fill, *svg_stroke;	/* for pictures inside */
+	const char *grid_columns, *grid_rows, *grid_areas;
+	const char *column_start, *column_end, *row_start, *row_end, *area;
+	const struct vars *vars;
+};
+
+struct sheet;
+
+/* What style sheets can ask about */
+struct surround {
+	float width, height;	/* of the page's part of the window, in pixels */
+	float zoom;		/* a CSS pixel is this many real ones */
+	bool dark;
+};
+
+/* The text is copied. Imports are added to the list, as addresses. */
+struct sheet *css_parse(const char *text, size_t n, const char *base,
+    const char *media);
+void css_free(struct sheet *s);
+int css_imports(const struct sheet *s);
+const char *css_import(const struct sheet *s, int i, const char **media);
+const char *css_base(const struct sheet *s);
+
+/* Give every element its style. The memory is the arena's. */
+void css_style(struct doc *d, struct sheet *const *sheets, int n,
+    const struct surround *around, struct arena *a,
+    bool (*visited)(const char *url));
+/* The style of a box that no element stands for */
+struct style *css_plain(const struct style *parent, struct arena *a,
+    enum word display);
+bool css_media(const char *query, const struct surround *around);
+/* The page wants light text on dark, and the user, too */
+bool css_dark(const struct doc *d);
+
+static inline float
+len_px(struct len l, float of)
+{
+	float a = l.px + l.pct * of / 100, b;
+
+	if (l.op == 0)
+		return a;
+	b = l.px2 + l.pct2 * of / 100;
+	return l.op == '<' ? (a < b ? a : b) : (a > b ? a : b);
+}
+
+static inline bool
+len_is(struct len l)
+{
+	return l.word == W_length;
+}
+
+static inline bool
+len_has_pct(struct len l)
+{
+	return l.word == W_length && (l.pct != 0 || (l.op != 0 &&
+	    l.pct2 != 0));
+}
+
+/* A piece of a value: text that needn't end with a zero */
+struct span {
+	const char *s;
+	size_t n;
+};
+/* The next piece, up to a space or up to sep. False when there's none. */
+bool span_next(struct span *all, struct span *piece, char sep);
+bool span_is(struct span s, const char *word);
+
+/* For what's only looked at when it's drawn or laid out. Lengths in ems are of
+ * this style. */
+bool css_color(const struct style *st, struct span s, uint32_t *color);
+/* The same without a style, for any thread */
+bool css_color_plain(struct span s, uint32_t *color);
+bool css_length(const struct style *st, struct span s, struct len *l);
+char *css_string(struct span s);	/* "text", without the quotes */
+char *css_url(struct span s);		/* url(...), or NULL */
+
+struct gradient {
+	bool radial;
+	float angle;			/* in degrees, 0 is up */
+	int to_x, to_y;			/* a corner, instead of the angle */
+	int n;
+	struct {
+		uint32_t color;
+		struct len at;		/* or auto */
+	} stop[16];
+};
+/* name(what's in the brackets) */
+bool span_call(struct span s, const char *name, struct span *in);
+/* Its place in a list of words, or -1 */
+int word_find(struct span s, const char *words);
+bool css_gradient(const struct style *st, struct span s, struct gradient *g);
+
+#endif

@@ -1,0 +1,47 @@
+/* SPDX-License-Identifier: 0BSD */
+/* Pages as pixels */
+#ifndef PAINT_H
+#define PAINT_H
+
+#include "layout.h"
+#include "shape.h"
+
+/* A place in the text of a page: which text it's in, and the byte */
+struct spot {
+	int text, at;
+};
+
+struct range {			/* from a up to b */
+	struct spot a, b;
+	uint32_t color;
+};
+
+struct sight {
+	struct layout *l;
+	struct doc *d;
+	float x, y;		/* how far it's scrolled */
+	const struct range *range;	/* what's selected or was found */
+	int nranges;
+	struct node *focus;
+	bool cursor;		/* it's there, not in between two blinks */
+	bool dark;
+	uint32_t accent;
+	float zoom;
+	int64_t now;
+	struct picture *(*picture)(const char *url);
+	int64_t next;		/* out: when a picture moves again, or 0 */
+};
+
+void paint(struct image *im, struct sight *s);
+/* What's at a point of the window, or NULL */
+struct item *paint_at(const struct sight *s, float x, float y);
+/* The place in the text that's nearest to a point */
+bool paint_spot(const struct sight *s, float x, float y, struct spot *spot);
+/* The text part of a field, on the page */
+void paint_inner(const struct item *t, float *x, float *y, float *w, float *h);
+/* What's selected, as text */
+void paint_text(const struct layout *l, struct spot a, struct spot b,
+    struct buf *out);
+struct item *item_of_text(const struct layout *l, int text);
+
+#endif

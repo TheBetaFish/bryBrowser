@@ -1,0 +1,9 @@
+*.o
+/bweb
+/fuzz
+/fuzz.last
+/tests/page.html
+/dist/
+/tests/try
+/tests/tls/
+/fuzztls

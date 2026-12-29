@@ -1,0 +1,23 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: 0BSD -->
+<title>Look</title><style>
+.row{display:flex;gap:10px}.row>div{flex:1;background:#def;padding:8px;border-radius:6px}
+.g{display:grid;grid-template-columns:120px 1fr 2fr;gap:8px;margin:10px 0}.g>*{background:#fed;padding:4px}
+.sh{box-shadow:0 4px 14px rgba(0,0,0,.3);border:1px solid #ccc;border-radius:12px;padding:12px;margin:14px 0;background:linear-gradient(90deg,#fff,#cde)}
+.f{float:left;width:90px;height:60px;background:#6a9;margin:0 10px 6px 0}
+.abs{position:relative;height:50px;background:#eee}.abs i{position:absolute;right:8px;bottom:6px}
+</style><h1>Heading <small>small</small></h1>
+<p>Some <b>bold</b>, <i>italic</i>, <code>code</code>, <a href=x>a link that is a little longer</a>, H<sub>2</sub>O, x<sup>2</sup>, <u>under</u> <s>through</s> <mark>marked</mark>. Ünïcödé “quotes” — dash… ✓ ▸ ★ Привет Ελλάδα</p>
+<div class=row><div>one</div><div>two with more text in it</div><div style="flex:2">three</div></div>
+<div class=g><b>a</b><span>b</span><span>c</span><span style="grid-column:span 2">wide</span><span>d</span></div>
+<div class=sh>A card with a shadow and a gradient</div>
+<div class=f></div><p>Text goes around the float on the left side, and it goes on for a while so that it has to break into several lines, and at last it comes back below the box that floats there, where it has all of the width again. Text goes around the float on the left side, and it goes on for a while so that it has to break.</p>
+<ul style="clear:both"><li>one<li>two<ul><li>inner</ul></ul><ol type=i start=3><li>three<li>four</ol>
+<table border=1 cellpadding=4 cellspacing=0><tr><th>Name<th>Value<th rowspan=2>Tall<tr><td>first<td align=right>12<tr><td colspan=3>across all of them</table>
+<div class=abs>relative<i>at the corner</i></div>
+<form><input value=text> <input type=password value=abc> <input placeholder=hint> <input type=checkbox checked> <input type=checkbox> <input type=radio name=r checked><input type=radio name=r> <select><option>one<option selected>second choice</select> <button>Button</button> <input type=submit> <br><textarea rows=2>area
+text</textarea> <progress value=.4></progress> <input type=range></form>
+<svg width=80 height=40 viewBox="0 0 80 40"><rect width=80 height=40 rx=8 fill="#36c"/><circle cx=20 cy=20 r=12 fill=gold /><path d="M40 30C50 0 60 40 74 10" stroke=white stroke-width=3 fill=none /></svg>
+<details><summary>More</summary>hidden</details><details open><summary>Open</summary>shown</details>
+<pre>int main(void)
+{	return 0; }</pre><hr><blockquote>Quoted</blockquote>

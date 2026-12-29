@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+<!-- SPDX-License-Identifier: 0BSD -->
+<defs>
+<linearGradient id="tile" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#5b9df5"/><stop offset="1" stop-color="#2558c4"/></linearGradient>
+<linearGradient id="ball" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff"/><stop offset="1" stop-color="#d9e8ff"/></linearGradient>
+</defs>
+<rect x="4" y="4" width="56" height="56" rx="14" fill="url(#tile)"/>
+<circle cx="32" cy="32" r="19" fill="url(#ball)"/>
+<g fill="none" stroke="#2f66d0" stroke-width="2.2">
+<ellipse cx="32" cy="32" rx="8.4" ry="19"/>
+<path d="M13 32H51M16 22.500Q32 27.500 48 22.500M16 41.500Q32 36.500 48 41.500"/>
+</g>
+</svg>
