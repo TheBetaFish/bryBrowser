@@ -9,15 +9,19 @@ BDELIB	?= $(BDE)/lib/libbde.a
 WARN	= -Wall -Wextra
 FLAGS	= -std=c11 -D_GNU_SOURCE -I$(BDEINC) $(WARN) $(CFLAGS)
 LIBS	= $(BDELIB) -lm -lpthread
+# JavaScript, which needs only base.o
+JS	= src/jsheap.o src/jsparse.o src/jscode.o src/jsrun.o src/jslib.o \
+	  src/jsnum.o src/jstext.o src/jsregexp.o src/jsmore.o src/jsasync.o \
+	  src/jsdate.o
 OBJS	= src/base.o src/url.o src/inflate.o src/net.o src/tls.o src/cert.o \
 	  src/hash.o src/cipher.o src/public.o src/picture.o src/jpeg.o \
 	  src/webp.o src/shape.o src/svg.o src/html.o src/css.o src/style.o src/boxes.o \
 	  src/layout.o src/lines.o src/flex.o src/grid.o src/table.o src/font.o \
-	  src/edit.o src/paint.o src/page.o src/keeper.o
+	  src/edit.o src/paint.o src/page.o src/keeper.o $(JS)
 HDRS	= src/base.h src/cert.h src/colors.h src/crypto.h src/css.h src/cssint.h \
 	  src/curves.h src/dom.h src/edit.h src/entities.h src/font.h src/keeper.h src/layout.h src/layoutint.h \
 	  src/net.h src/page.h src/paint.h src/picture.h src/roots.h src/shape.h \
-	  src/tls.h src/usual.h src/webptab.h
+	  src/js.h src/jsint.h src/tls.h src/unicode.h src/usual.h src/webptab.h
 
 all: bryBrowser
 
@@ -31,7 +35,8 @@ bryBrowser: $(OBJS) src/main.o $(BDELIB)
 $(OBJS) src/main.o: $(HDRS)
 
 # Python 3 and the openssl program are only needed for the tests.
-check: bryBrowser tests/try
+check: bryBrowser tests/try tests/js
+	tests/js tests/engine.js
 	sh tests/pages.sh ./bryBrowser
 	sh tests/net.sh ./bryBrowser
 	sh tests/tls.sh tests/try ./bryBrowser
@@ -39,6 +44,9 @@ check: bryBrowser tests/try
 tests/try: tests/crypto.c src/hash.o src/cipher.o src/public.o
 	$(CC) $(FLAGS) -o $@ tests/crypto.c src/hash.o src/cipher.o \
 	    src/public.o
+
+tests/js: tests/js.c $(JS) src/base.o
+	$(CC) $(FLAGS) -Isrc -o $@ tests/js.c $(JS) src/base.o -lm
 
 # Gives it broken things, to find bytes used that shouldn't be. For a minute:
 # timeout 60 ./fuzz 1 1000000 tests/look.html data/*.svg data/*.png
