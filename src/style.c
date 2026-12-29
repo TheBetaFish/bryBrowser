@@ -2458,6 +2458,7 @@ css_knows(const char *name, struct span value)
 	return r;
 }
 
+
 /* ---- Variables ---- */
 
 struct vars {
@@ -3135,4 +3136,233 @@ css_plain(const struct style *parent, struct arena *a, enum word display)
 	for (i = 0; i < 4; i++)
 		s->border_width[i] = 0;
 	return s;
+}
+
+/* ---- Back to text ---- */
+
+static void
+number_say(struct buf *b, float v)
+{
+	char s[40];
+	size_t n;
+
+	snprintf(s, sizeof(s), "%.4f", (double)v);
+	n = strlen(s);
+	while (n > 0 && s[n - 1] == '0')
+		s[--n] = '\0';
+	if (n > 0 && s[n - 1] == '.')
+		s[--n] = '\0';
+	buf_str(b, strcmp(s, "-0") == 0 ? "0" : s);
+}
+
+static const char *
+word_say(int w)
+{
+	static const char *const words[] = {
+#define W(name, text) text,
+		WORDS(W)
+#undef W
+	};
+
+	return w >= 0 && w < W_length ? words[w] : "";
+}
+
+static void
+len_say(struct buf *b, struct len l, float zoom)
+{
+	if (l.word != W_length) {
+		buf_str(b, word_say(l.word));
+		return;
+	}
+	if (l.op != 0)
+		buf_str(b, l.op == '<' ? "min(" : "max(");
+	else if (l.pct != 0 && l.px != 0)
+		buf_str(b, "calc(");
+	if (l.pct != 0) {
+		number_say(b, l.pct);
+		buf_str(b, "%");
+	}
+	if (l.px != 0 || l.pct == 0) {
+		if (l.pct != 0)
+			buf_str(b, l.px < 0 ? " - " : " + ");
+		number_say(b, (l.pct != 0 ? fabsf(l.px) : l.px) / zoom);
+		buf_str(b, "px");
+	}
+	if (l.op != 0) {
+		buf_str(b, ", ");
+		len_say(b, (struct len){ .px = l.px2, .pct = l.pct2, .word =
+		    W_length }, zoom);
+	}
+	if (l.op != 0 || (l.pct != 0 && l.px != 0))
+		buf_char(b, ')');
+}
+
+static void
+color_say(struct buf *b, const struct style *st, uint32_t c)
+{
+	if (c == COLOR_CURRENT)
+		c = st->color;
+	buf_printf(b, c >> 24 == 255 ? "rgb(%d, %d, %d" : "rgba(%d, %d, %d",
+	    (int)(c >> 16 & 255), (int)(c >> 8 & 255), (int)(c & 255));
+	if (c >> 24 != 255) {
+		buf_str(b, ", ");
+		number_say(b, roundf((float)(c >> 24) / 255 * 100) / 100);
+	}
+	buf_char(b, ')');
+}
+
+bool
+css_known(const char *name)
+{
+	const char *copy = intern(name, strlen(name));
+
+	return css_property(copy) >= 0;
+}
+
+bool
+css_value(const struct style *st, const char *name, float zoom,
+    struct buf *b)
+{
+	const struct prop *p;
+	const void *at;
+	int i;
+
+	buf_add(b, "", 0);
+	name = intern(name, strlen(name));
+	if (starts(name, "--")) {
+		const char *v = var_get(st->vars, name, st);
+
+		if (v != NULL)
+			buf_str(b, v);
+		return v != NULL;
+	}
+	i = css_property(name);
+	if (i < 0)
+		return false;
+	p = &props[i];
+	at = (const char *)st + p->at;
+	switch (p->kind) {
+	case K_WORD:
+		buf_str(b, word_say(*(const uint8_t *)at));
+		return true;
+	case K_LEN:
+		len_say(b, *(const struct len *)at, zoom);
+		if (p->at == offsetof(struct style, spacing_x)) {
+			buf_char(b, ' ');
+			len_say(b, st->spacing_y, zoom);
+		}
+		return true;
+	case K_COLOR:
+		color_say(b, st, *(const uint32_t *)at);
+		return true;
+	case K_NUMBER:
+		number_say(b, *(const float *)at);
+		return true;
+	case K_INT:
+		buf_printf(b, "%d", *(const int *)at);
+		return true;
+	case K_TEXT:
+		buf_str(b, *(const char *const *)at != NULL ? *(const char *
+		    const *)at : strcmp(name, "content") == 0 ? "normal" :
+		    strncmp(name, "grid-", 5) == 0 && strstr(name,
+		    "template") == NULL ? "auto" : "none");
+		return true;
+	case K_CALL:
+		break;
+	}
+	if (p->call == call_font_size) {
+		number_say(b, st->font_size / zoom);
+		buf_str(b, "px");
+	} else if (p->call == call_font_weight)
+		buf_str(b, st->bold ? "700" : "400");
+	else if (p->call == call_font_style)
+		buf_str(b, st->italic ? "italic" : "normal");
+	else if (p->call == call_font_family)
+		buf_str(b, st->mono ? "monospace" : "sans-serif");
+	else if (p->call == call_line_height)
+		len_say(b, st->line_height, zoom);
+	else if (p->call == call_border_width) {
+		i = p->words[0] - '0';
+		number_say(b, st->border_style[i] == W_none ||
+		    st->border_style[i] == W_hidden ? 0 : st->border_width[i] /
+		    zoom);
+		buf_str(b, "px");
+	} else if (p->call == call_z) {
+		if (st->z_auto)
+			buf_str(b, "auto");
+		else
+			buf_printf(b, "%d", st->z);
+	} else if (p->call == call_opacity)
+		number_say(b, st->opacity);
+	else if (p->call == call_valign) {
+		if (st->valign == W_length)
+			len_say(b, st->valign_by, zoom);
+		else
+			buf_str(b, word_say(st->valign));
+	} else if (p->call == call_deco)
+		buf_str(b, st->deco & DECO_UNDER ? "underline" : st->deco &
+		    DECO_THROUGH ? "line-through" : st->deco & DECO_OVER ?
+		    "overline" : "none");
+	else if (p->call == call_bg_image)
+		buf_str(b, st->bg_image != NULL ? st->bg_image : "none");
+	else if (p->call == call_ratio) {
+		if (st->ratio > 0)
+			number_say(b, st->ratio);
+		else
+			buf_str(b, "auto");
+	} else if (p->call == call_shadow) {
+		if (!st->shadow.on)
+			buf_str(b, "none");
+		else {
+			color_say(b, st, st->shadow.color);
+			buf_printf(b, " %gpx %gpx %gpx %gpx", (double)(
+			    st->shadow.x / zoom), (double)(st->shadow.y /
+			    zoom), (double)(st->shadow.blur / zoom), (double)(
+			    st->shadow.spread / zoom));
+		}
+	} else if ((p->call == call_sides || p->call == call_pair ||
+	    p->call == call_same || p->call == call_radius) && p->words !=
+	    NULL) {
+		struct span all = span_of(p->words), one;
+		struct buf part[4] = { { 0 } };
+		int n = 0, k;
+
+		while (n < 4 && span_next(&all, &one, ' ')) {
+			char *w = xstrndup(one.s, one.n);
+
+			css_value(st, w, zoom, &part[n++]);
+			free(w);
+		}
+		if (n == 4 && strcmp(part[1].p, part[3].p) == 0)
+			n = strcmp(part[0].p, part[2].p) == 0 ? 2 : 3;
+		if (n == 2 && strcmp(part[0].p, part[1].p) == 0)
+			n = 1;
+		for (k = 0; k < 4; k++) {
+			if (k < n)
+				buf_printf(b, "%s%s", k > 0 ? " " : "",
+				    part[k].p);
+			buf_free(&part[k]);
+		}
+	} else if (p->call == call_border) {
+		i = p->words[0] - '0';
+		number_say(b, st->border_style[i] == W_none ? 0 :
+		    st->border_width[i] / zoom);
+		buf_printf(b, "px %s ", word_say(st->border_style[i]));
+		color_say(b, st, st->border_color[i]);
+	} else if (strcmp(name, "background") == 0) {
+		color_say(b, st, st->bg);
+		if (st->bg_image != NULL)
+			buf_printf(b, " %s", st->bg_image);
+	} else if (strcmp(name, "flex") == 0) {
+		number_say(b, st->grow);
+		buf_char(b, ' ');
+		number_say(b, st->shrink);
+		buf_char(b, ' ');
+		len_say(b, st->basis, zoom);
+	} else if (strcmp(name, "transform") == 0 || strcmp(name, "scale") ==
+	    0 || strcmp(name, "translate") == 0 || strcmp(name, "filter") == 0)
+		buf_str(b, "none");
+	else
+		return false;
+	return true;
 }

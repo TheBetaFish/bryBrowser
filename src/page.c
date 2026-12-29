@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: 0BSD */
-#include "page.h"
+#include "world.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -158,11 +158,33 @@ may(const char *from, const char *to)
 /* ---- The document ---- */
 
 static void
+wish_free(struct wish *w)
+{
+	free(w->url);
+	free(w->body);
+	free(w->type);
+	free(w);
+}
+
+static void
 doc_drop(struct page *p)
 {
 	struct node *n;
+	struct wish *w;
 	int i;
 
+	world_free(p->world);
+	p->world = NULL;
+	while ((w = p->wish) != NULL) {
+		p->wish = w->next;
+		wish_free(w);
+	}
+	free(p->waits);
+	p->waits = NULL;
+	p->scrolled_in = NULL;
+	p->scrolled = p->laid = p->soon = false;
+	p->nwaits = p->waits_room = 0;
+	p->doc_id++;
 	for (n = p->doc != NULL ? p->doc->root : NULL; n != NULL; n =
 	    node_next(n, NULL)) {
 		field_free(n);
@@ -172,6 +194,7 @@ doc_drop(struct page *p)
 	for (i = 0; i < p->nslots; i++) {
 		css_free(p->slot[i].sheet);
 		free(p->slot[i].media);
+		free(p->slot[i].own);
 	}
 	free(p->slot);
 	p->slot = NULL;
@@ -206,16 +229,39 @@ static int
 slot_add(struct page *p, struct entry *e, const char *media, int parent)
 {
 	struct slot *s;
+	int i;
 
-	p->slot = xrealloc(p->slot, sizeof(*p->slot) *
-	    (size_t)(p->nslots + 1));
-	s = &p->slot[p->nslots];
+	for (i = 0; i < p->nslots && p->slot[i].parent != -2; i++)
+		;
+	if (i == p->nslots) {
+		p->slot = xrealloc(p->slot, sizeof(*p->slot) *
+		    (size_t)(p->nslots + 1));
+		p->nslots++;
+	}
+	s = &p->slot[i];
 	memset(s, 0, sizeof(*s));
 	s->entry = e;
 	s->media = media != NULL ? xstrdup(media) : NULL;
 	s->parent = parent;
 	s->deep = parent >= 0 ? p->slot[parent].deep + 1 : 0;
-	return p->nslots++;
+	return i;
+}
+
+/* It and what it imports isn't there any more. */
+static void
+slot_drop(struct page *p, int i)
+{
+	int k;
+
+	for (k = 0; k < p->nslots; k++)
+		if (p->slot[k].parent == i)
+			slot_drop(p, k);
+	css_free(p->slot[i].sheet);
+	free(p->slot[i].media);
+	free(p->slot[i].own);
+	memset(&p->slot[i], 0, sizeof(p->slot[i]));
+	p->slot[i].parent = -2;
+	p->need_style = true;
 }
 
 /* Read the sheet that's there now, and ask for what it imports. */
@@ -379,7 +425,10 @@ picture_want(struct page *p, struct node *n)
 	if ((src == NULL || *src == '\0') && (v = node_attr(n, "srcset")) !=
 	    NULL)
 		src = link = srcset(v);
-	if (src != NULL && *src != '\0')
+	if (src != NULL && starts(src, "blob:") && p->world != NULL) {
+		v = world_blob(p->world, src);
+		url = v != NULL ? xstrdup(v) : NULL;
+	} else if (src != NULL && *src != '\0')
 		url = url_join(p->doc->base, src);
 	free(link);
 	if (url == NULL || !may(p->url, url)) {
@@ -392,6 +441,8 @@ picture_want(struct page *p, struct node *n)
 	n->pic = e->pic;
 	n->pic_failed = e->failed;
 	free(url);
+	if (p->world_on)
+		page_wait(p, n, e);
 }
 
 static void
@@ -428,6 +479,83 @@ refresh_read(struct page *p, const char *v)
 	p->refresh_at = now_ms() + (int64_t)(wait * 1000);
 }
 
+static void
+svg_in(struct page *p, struct node *n)
+{
+	if (n->text == NULL)
+		return;
+	svg_other(p, n);
+	n->pic = svg_read(n->text, n->text_len, NULL, NULL);
+	n->pic_own = n->pic != NULL;
+}
+
+/* The page's own style sheets, or those that it links to */
+static void
+link_in(struct page *p, struct node *n)
+{
+	struct span all, one;
+	bool sheet = false, other = false, early = false;
+	const char *v = node_attr(n, "rel"), *t = node_attr(n, "href");
+	struct entry *e;
+	char *url;
+	int s;
+
+	if (v == NULL || t == NULL || node_attr(n, "disabled") != NULL)
+		return;
+	all = (struct span){ v, strlen(v) };
+	while (span_next(&all, &one, ' ')) {
+		sheet = sheet || span_is(one, "stylesheet");
+		other = other || span_is(one, "alternate");
+		early = early || span_is(one, "preload") || span_is(one,
+		    "modulepreload");
+	}
+	if (early && !sheet && p->world_on) {
+		/* Get it already. Some have a script that waits for it. */
+		v = node_attr(n, "as");
+		if (v == NULL || same(v, "script") || same(v, "style")) {
+			url = url_join(p->doc->base, t);
+			if (url != NULL && page_may(p, url))
+				page_wait(p, n, entry_use(p, url, true));
+			free(url);
+		}
+		return;
+	}
+	if (!sheet || other || p->nslots >= 400)
+		return;
+	url = url_join(p->doc->base, t);
+	v = node_attr(n, "media");
+	/* "print" first and all with a script: a trick to load it later */
+	if (v != NULL && node_attr(n, "onload") != NULL && same(v, "print") &&
+	    !p->world_on)
+		v = NULL;
+	if (url != NULL && may(p->url, url)) {
+		e = entry_use(p, url, true);
+		s = slot_add(p, e, v, -1);
+		p->slot[s].node = n;
+		if (e->text != NULL)
+			slot_fill(p, s, e->text, e->len, e->base);
+		if (p->world_on)
+			page_wait(p, n, e);
+	}
+	free(url);
+}
+
+static void
+style_in(struct page *p, struct node *n)
+{
+	struct buf css = { 0 };
+	int s;
+
+	if (p->nslots >= 400)
+		return;
+	buf_add(&css, "", 0);
+	node_text(n, &css);
+	s = slot_add(p, NULL, node_attr(n, "media"), -1);
+	p->slot[s].node = n;
+	slot_fill(p, s, css.p, css.n, p->doc->base);
+	buf_free(&css);
+}
+
 /* Is there next to nothing to see, but a lot of script? */
 static bool
 needs_scripts(struct doc *d)
@@ -460,7 +588,7 @@ static void
 doc_set(struct page *p, char *text, size_t len, bool plain)
 {
 	struct node *n;
-	const char *v, *t;
+	const char *t;
 	struct buf b = { 0 };
 	size_t i;
 
@@ -483,7 +611,11 @@ doc_set(struct page *p, char *text, size_t len, bool plain)
 	}
 	p->text = text;
 	p->plain = plain;
-	p->doc = html_parse(text, len, p->url);
+	p->world_on = !plain && !about.no_scripts && !starts(p->url, "about:")
+	    && (find_in(text, "<script") != NULL || find_in(text,
+	    "javascript:") != NULL || find_in(text, " onclick=") != NULL ||
+	    find_in(text, " onload=") != NULL);
+	p->doc = html_parse(text, len, p->url, p->world_on);
 	p->since = now_ms();
 	p->need_style = p->need_layout = true;
 	p->later = 0;
@@ -494,54 +626,12 @@ doc_set(struct page *p, char *text, size_t len, bool plain)
 		if (n->type != NODE_ELEMENT)
 			continue;
 		switch (n->tag) {
-		case TAG_link: {
-			struct span all, one;
-			bool sheet = false, other = false;
-			char *url;
-
-			v = node_attr(n, "rel");
-			t = node_attr(n, "href");
-			if (v == NULL || t == NULL || node_attr(n, "disabled")
-			    != NULL)
-				break;
-			all = (struct span){ v, strlen(v) };
-			while (span_next(&all, &one, ' ')) {
-				sheet = sheet || span_is(one, "stylesheet");
-				other = other || span_is(one, "alternate");
-			}
-			if (!sheet || other || p->nslots >= 200)
-				break;
-			url = url_join(p->doc->base, t);
-			v = node_attr(n, "media");
-			/* "print" first and all with a script: a trick to
-			 * load it later */
-			if (v != NULL && node_attr(n, "onload") != NULL &&
-			    same(v, "print"))
-				v = NULL;
-			if (url != NULL && may(p->url, url)) {
-				struct entry *e = entry_use(p, url, true);
-				int s = slot_add(p, e, v, -1);
-
-				if (e->text != NULL)
-					slot_fill(p, s, e->text, e->len,
-					    e->base);
-			}
-			free(url);
+		case TAG_link:
+			link_in(p, n);
 			break;
-		}
-		case TAG_style: {
-			struct buf css = { 0 };
-			int s;
-
-			if (p->nslots >= 200)
-				break;
-			buf_add(&css, "", 0);
-			node_text(n, &css);
-			s = slot_add(p, NULL, node_attr(n, "media"), -1);
-			slot_fill(p, s, css.p, css.n, p->doc->base);
-			buf_free(&css);
+		case TAG_style:
+			style_in(p, n);
 			break;
-		}
 		case TAG_img:
 			picture_want(p, n);
 			break;
@@ -550,12 +640,7 @@ doc_set(struct page *p, char *text, size_t len, bool plain)
 				picture_want(p, n);
 			break;
 		case TAG_svg:
-			if (n->text != NULL) {
-				svg_other(p, n);
-				n->pic = svg_read(n->text, n->text_len, NULL,
-				    NULL);
-				n->pic_own = n->pic != NULL;
-			}
+			svg_in(p, n);
 			break;
 		case TAG_details:
 			n->open = node_attr(n, "open") != NULL;
@@ -566,8 +651,11 @@ doc_set(struct page *p, char *text, size_t len, bool plain)
 	}
 	if (p->doc->refresh != NULL)
 		refresh_read(p, p->doc->refresh);
-	p->scripts = !starts(p->url, "about:") && needs_scripts(p->doc);
+	p->scripts = !starts(p->url, "about:") && !p->world_on &&
+	    needs_scripts(p->doc);
 	entries_trim();
+	if (p->world_on)
+		p->world = world_new(p);
 }
 
 /* ---- Where it's been ---- */
@@ -578,6 +666,7 @@ past_free(struct past *q)
 	free(q->url);
 	free(q->title);
 	free(q->text);
+	free(q->state);
 	memset(q, 0, sizeof(*q));
 }
 
@@ -624,6 +713,7 @@ past_add(struct page *p, const char *text, size_t len, bool plain,
 	q->plain = plain;
 	q->posted = posted;
 	q->secure = p->secure;
+	q->doc_id = p->doc_id;
 	for (i = p->npast - 1; i >= 0; i--) {
 		if (p->past[i].text != NULL)
 			all += p->past[i].len;
@@ -649,10 +739,18 @@ page_new(void)
 void
 page_free(struct page *p)
 {
+	struct store *s;
 	int i;
 
 	page_stop(p);
 	doc_drop(p);
+	while ((s = p->session) != NULL) {
+		p->session = s->next;
+		free(s->origin);
+		free(s->key);
+		free(s->value);
+		free(s);
+	}
 	for (i = 0; i < p->npast; i++)
 		past_free(&p->past[i]);
 	free(p->past);
@@ -698,6 +796,7 @@ show(struct page *p, const char *url, char *text, size_t len, bool plain,
 		}
 	}
 	doc_set(p, text, len, plain);
+	p->past[p->at].doc_id = p->doc_id;
 	if (!starts(p->url, "about:")) {
 		visit(p->url);
 		if (about.visited != NULL && !posted)
@@ -746,7 +845,7 @@ page_stop(struct page *p)
 	free(p->going);
 	p->going = NULL;
 	p->step = 0;
-	p->again = false;
+	p->again = p->replace = false;
 	p->refresh_at = 0;
 }
 
@@ -825,8 +924,13 @@ page_go(struct page *p, const char *to, char *body, size_t len,
 			p->past[p->at].text = NULL;
 		}
 		free(t);
+		free(p->doc->url);
+		p->doc->url = xstrdup(p->url);
+		p->need_style = true;		/* :target */
 		page_to(p, h + 1);
 		visit(p->url);
+		if (p->world != NULL)
+			world_popped(p->world, NULL, NULL);
 		free(url);
 		return;
 	}
@@ -858,6 +962,22 @@ page_step(struct page *p, int by)
 	page_stop(p);
 	past_leave(p);
 	q = &p->past[to];
+	if (q->doc_id == p->doc_id && p->doc != NULL && q->doc_id != 0) {
+		/* Another place in the same document */
+		char *was = p->url;
+
+		p->at = to;
+		p->url = xstrdup(q->url);
+		free(p->doc->url);
+		p->doc->url = xstrdup(q->url);
+		p->need_style = true;
+		if (p->world != NULL)
+			world_popped(p->world, q->state != NULL ? q->state :
+			    "", was);
+		page_scroll(p, p->past[p->at].x, p->past[p->at].y);
+		free(was);
+		return;
+	}
 	if (starts(q->url, "about:")) {
 		char *t = about.make != NULL ? about.make(q->url) : NULL;
 
@@ -907,23 +1027,29 @@ page_reload(struct page *p)
 }
 
 bool
-page_busy(const struct page *p)
+page_files(const struct page *p)
 {
 	int i;
 
-	if (p->loading != NULL)
-		return true;
 	for (i = 0; i < p->nused; i++)
 		if (p->used[i]->loading)
 			return true;
 	return false;
 }
 
+bool
+page_busy(const struct page *p)
+{
+	if (p->loading != NULL || page_files(p))
+		return true;
+	return p->world != NULL && world_loading(p->world);
+}
+
 /* The page itself came. */
 static void
 got_page(struct page *p, struct request *r)
 {
-	bool new = p->step == 0 && !p->again;
+	bool new = p->step == 0 && !p->again && !p->replace;
 	const char *type = r->type != NULL ? r->type : "";
 	const char *url = r->final != NULL ? r->final : r->url;
 	float x = p->x, y = p->y;
@@ -941,7 +1067,7 @@ got_page(struct page *p, struct request *r)
 		again = true;
 		p->step = 0;
 	}
-	p->again = false;
+	p->again = p->replace = false;
 	if (r->error != NULL && r->data.n == 0) {
 		say_error(p, url, r->error, new);
 		return;
@@ -1037,6 +1163,8 @@ got_entry(struct entry *e, struct request *r, struct page *const *all, int n)
 				    NULL)
 					slot_fill(p, k, e->text, e->len,
 					    e->base);
+			if (p->world != NULL)
+				world_entry(p->world, e);
 			for (d = p->doc->root; d != NULL; d = node_next(d,
 			    NULL))
 				if (d->pic_other != NULL && strcmp(
@@ -1074,6 +1202,8 @@ page_got(struct request *r, struct page *const *all, int n)
 {
 	if (r->who == NULL)
 		;				/* nobody waits any more */
+	else if (r->what == WHAT_ASK)
+		world_fetched(r);
 	else if (r->what == WHAT_PAGE)
 		got_page(r->who, r);
 	else
@@ -1082,11 +1212,40 @@ page_got(struct request *r, struct page *const *all, int n)
 
 /* ---- Style and layout ---- */
 
+/* Where the sheets are in the page now */
+static void
+sheets_sort(struct page *p)
+{
+	struct node *n;
+	int i, k = 0;
+
+	for (i = 0; i < p->nslots; i++)
+		p->slot[i].order = i;
+	for (n = p->doc->root; n != NULL && p->world != NULL; n = node_next(n,
+	    NULL))
+		if (n->tag == TAG_style || n->tag == TAG_link)
+			for (i = 0; i < p->nslots; i++)
+				if (p->slot[i].node == n && p->slot[i].parent
+				    == -1)
+					p->slot[i].order = k++;
+}
+
 static void
 sheets_in_order(const struct page *p, int parent, struct sheet **out, int *n)
 {
-	int i;
+	int i, k;
 
+	if (parent == -1) {
+		for (k = 0; k < p->nslots; k++)
+			for (i = 0; i < p->nslots; i++)
+				if (p->slot[i].parent == -1 &&
+				    p->slot[i].order == k) {
+					sheets_in_order(p, i, out, n);
+					if (p->slot[i].sheet != NULL)
+						out[(*n)++] = p->slot[i].sheet;
+				}
+		return;
+	}
 	for (i = 0; i < p->nslots; i++)
 		if (p->slot[i].parent == parent) {
 			sheets_in_order(p, i, out, n);
@@ -1121,6 +1280,7 @@ style(struct page *p)
 	layout_free(p->layout);
 	p->layout = NULL;
 	arena_free(&p->styles);
+	sheets_sort(p);
 	sheets_in_order(p, -1, s, &k);
 	p->around = (struct surround){ p->w, p->h, p->zoom, about.dark };
 	css_style(p->doc, s, k, &p->around, &p->styles, page_was);
@@ -1143,6 +1303,8 @@ style(struct page *p)
 struct sight
 page_sight(struct page *p)
 {
+	if (p->stale)
+		page_flush(p, true);
 	return (struct sight){ .l = p->layout, .d = p->doc, .x = p->x, .y =
 	    p->y, .focus = p->focus, .dark = p->dark, .accent = about.accent,
 	    .zoom = p->zoom, .now = now_ms(), .picture = picture_for };
@@ -1163,7 +1325,7 @@ page_scroll(struct page *p, float x, float y)
 		return;
 	p->x = x;
 	p->y = y;
-	p->need_draw = true;
+	p->need_draw = p->laid = p->scrolled = true;
 }
 
 void
@@ -1195,12 +1357,42 @@ page_to(struct page *p, const char *frag)
 	free(name);
 }
 
+/* Without waiting for anything */
+void
+page_flush(struct page *p, bool layout)
+{
+	if (p->doc == NULL || (!p->need_style && !p->need_layout && p->layout !=
+	    NULL))
+		return;
+	if (p->need_style || p->layout == NULL) {
+		style(p);
+		p->need_style = false;
+		p->need_layout = p->stale = true;
+	}
+	if (!layout || !p->need_layout)
+		return;
+	layout_free(p->layout);
+	thing_zoom = p->zoom;
+	layout_all = p->world != NULL;
+	p->layout = layout_make(p->doc, p->w, p->h, p->zoom, thing_size);
+	p->need_layout = p->stale = false;
+	p->need_draw = p->laid = true;
+	p->selected = false;
+	free(p->found);
+	p->found = NULL;
+	p->nfound = 0;
+}
+
 bool
 page_ready(struct page *p, int64_t now)
 {
 	int i;
-	bool waits = false, drawn = p->need_draw;
+	bool waits = false, drawn;
 
+	if (p->world != NULL)
+		world_work(p->world, now);
+	now = now_ms();
+	drawn = p->need_draw;
 	if (p->refresh_at != 0 && now >= p->refresh_at && p->loading ==
 	    NULL) {
 		char *url = p->refresh_url;
@@ -1226,21 +1418,16 @@ page_ready(struct page *p, int64_t now)
 		p->later = p->since + CSS_WAIT;
 		return drawn;
 	}
-	/* Pictures come one after the other: not a new layout for each */
-	if (p->shown && p->later > now)
+	/* Pictures come one after the other: not a new layout for each. What
+	 * scripts do is wanted at once. */
+	if (p->shown && p->later > now && (!p->soon || p->cost > 100))
 		return drawn;
-	if (p->need_style)
-		style(p);
-	layout_free(p->layout);
-	thing_zoom = p->zoom;
-	p->layout = layout_make(p->doc, p->w, p->h, p->zoom, thing_size);
-	p->need_style = p->need_layout = false;
-	p->selected = false;
+	now = now_ms();
+	page_flush(p, true);
+	p->cost = (int)(now_ms() - now);
+	p->soon = false;
 	p->shown = true;
 	p->later = now + (now_ms() - now) * 4 + 100;
-	free(p->found);
-	p->found = NULL;
-	p->nfound = 0;
 	i = (int)p->y;
 	p->x = fminf(p->x, fmaxf(p->layout->w - p->w, 0));
 	p->y = fminf(p->y, fmaxf(p->layout->h - p->h, 0));
@@ -1262,11 +1449,18 @@ page_when(const struct page *p)
 	int64_t t = 0;
 
 	if (p->doc != NULL && (p->need_style || p->need_layout))
-		t = p->later > 0 ? p->later : 1;
+		t = p->later > 0 && !(p->soon && p->shown && p->cost <= 100) ?
+		    p->later : 1;
 	if (p->next > 0 && (t == 0 || p->next < t))
 		t = p->next;
 	if (p->refresh_at > 0 && (t == 0 || p->refresh_at < t))
 		t = p->refresh_at;
+	if (p->world != NULL) {
+		int64_t s = world_when(p->world);
+
+		if (s > 0 && (t == 0 || s < t))
+			t = s;
+	}
 	return t;
 }
 
@@ -1278,7 +1472,7 @@ page_size(struct page *p, float w, float h, float zoom)
 
 	if (p->w == w && p->h == h && p->zoom == zoom)
 		return;
-	p->need_style = true;		/* media queries, and vw */
+	p->need_style = p->resized = true;	/* media queries, and vw */
 	p->w = w;
 	p->h = h;
 	if (zoom != p->zoom || at > 0) {
@@ -1500,4 +1694,498 @@ page_send(struct page *p, struct node *form, struct node *button, char **url,
 	}
 	buf_free(&data);
 	return true;
+}
+
+/* ---- For the page's scripts ---- */
+
+bool
+page_may(const struct page *p, const char *url)
+{
+	/* Scripts from an open connection could be anybody's. */
+	if (starts(p->url, "https:") && starts(url, "http:"))
+		return false;
+	return may(p->url, url);
+}
+
+struct entry *
+page_text(struct page *p, const char *url)
+{
+	return entry_use(p, url, true);
+}
+
+const struct style *
+page_style(struct page *p, struct node *n)
+{
+	page_flush(p, false);
+	return n->style;
+}
+
+bool
+page_where(const struct page *p, const struct node *n, float *x, float *y)
+{
+	bool fixed;
+
+	if (p->layout == NULL || !layout_seen(n, x, y, &fixed))
+		return false;
+	if (!fixed) {
+		*x -= p->x;
+		*y -= p->y;
+	}
+	return true;
+}
+
+void
+page_scroll_in(struct page *p, struct node *n, float x, float y)
+{
+	const struct box *b = n->box;
+
+	if (b == NULL || p->layout == NULL || (b->style->overflow_x ==
+	    W_visible && b->style->overflow_y == W_visible))
+		return;
+	x = roundf(fminf(fmaxf(x, 0), fmaxf(b->full_w - b->w, 0)));
+	y = roundf(fminf(fmaxf(y, 0), fmaxf(b->full_h - b->h, 0)));
+	if (x == n->scroll_x && y == n->scroll_y)
+		return;
+	n->scroll_x = x;
+	n->scroll_y = y;
+	p->laid = true;
+	layout_items(p->layout, p->w, p->h);
+	p->need_draw = true;
+	p->scrolled_in = n;
+}
+
+static int
+slot_of(const struct page *p, const struct node *n)
+{
+	int i;
+
+	for (i = 0; i < p->nslots; i++)
+		if (p->slot[i].node == n && p->slot[i].parent == -1)
+			return i;
+	return -1;
+}
+
+static bool
+in_page(const struct page *p, const struct node *n)
+{
+	while (n->parent != NULL || n->host != NULL)
+		n = n->parent != NULL ? n->parent : n->host;
+	return n == p->doc->root;
+}
+
+void
+page_sheet(struct page *p, struct node *n)
+{
+	int i = slot_of(p, n);
+
+	if (i >= 0)
+		slot_drop(p, i);
+	if (n->space != SPACE_HTML || !in_page(p, n))
+		return;
+	if (n->tag == TAG_link)
+		link_in(p, n);
+	else
+		style_in(p, n);
+}
+
+/* Scripts can say what's in a sheet without changing its text. */
+void
+page_sheet_text(struct page *p, struct node *n, const char *text)
+{
+	int i = slot_of(p, n), k;
+
+	if (i < 0)
+		return;
+	for (k = 0; k < p->nslots; k++)
+		if (p->slot[k].parent == i)
+			slot_drop(p, k);
+	css_free(p->slot[i].sheet);
+	p->slot[i].sheet = NULL;
+	free(p->slot[i].own);
+	p->slot[i].own = xstrdup(text);
+	slot_fill(p, i, text, strlen(text), p->slot[i].entry != NULL &&
+	    p->slot[i].entry->base != NULL ? p->slot[i].entry->base :
+	    p->doc->base);
+}
+
+const char *
+page_sheet_said(const struct page *p, const struct node *n)
+{
+	int i = slot_of(p, n);
+
+	if (i < 0)
+		return NULL;
+	return p->slot[i].own != NULL ? p->slot[i].own : p->slot[i].entry !=
+	    NULL ? p->slot[i].entry->text : NULL;
+}
+
+/* An <svg> is drawn from its text: write it down again. */
+void
+page_svg(struct page *p, struct node *n)
+{
+	struct buf b = { 0 };
+
+	html_write(n, &b, false);
+	n->text = arena_text(&p->doc->arena, b.p, b.n);
+	n->text_len = b.n;
+	buf_free(&b);
+	if (n->pic_own)
+		picture_free(n->pic);
+	n->pic = NULL;
+	n->pic_own = false;
+	n->pic_said = NULL;
+	n->pic_other = NULL;
+	svg_in(p, n);
+	p->need_style = true;
+}
+
+static void
+node_in(struct page *p, struct node *n)
+{
+	if (n->type != NODE_ELEMENT)
+		return;
+	if (n->tag == TAG_img && n->pic_url == NULL && !n->pic_failed)
+		picture_want(p, n);
+	else if (n->tag == TAG_svg && !n->pic_own)
+		svg_in(p, n);
+	else if (n->tag == TAG_details)
+		n->open = node_attr(n, "open") != NULL;
+	else if (n->tag == TAG_input && n->pic_url == NULL && field_kind(n) ==
+	    FIELD_IMAGE)
+		picture_want(p, n);
+}
+
+void
+page_nodes(struct page *p, struct node *in)
+{
+	struct node *n;
+
+	for (n = in; n != NULL; n = node_next(n, in))
+		node_in(p, n);
+}
+
+void
+page_gone(struct page *p, struct node *n)
+{
+	int i;
+
+	if (n == p->focus) {
+		p->focus = NULL;
+		n->focused = false;
+	}
+	if (n == p->hover)
+		p->hover = NULL;
+	if (n == p->pressed)
+		p->pressed = NULL;
+	if ((n->tag == TAG_style || n->tag == TAG_link) && (i = slot_of(p,
+	    n)) >= 0)
+		slot_drop(p, i);
+}
+
+void
+page_retitle(struct page *p)
+{
+	struct node *n = node_find(p->doc->root, TAG_title);
+	struct buf b = { 0 };
+	size_t i, k = 0;
+
+	free(p->title);
+	p->title = NULL;
+	if (n == NULL)
+		return;
+	buf_add(&b, "", 0);
+	node_text(n, &b);
+	for (i = 0; i < b.n; i++)
+		if (!is_space(b.p[i]))
+			b.p[k++] = b.p[i];
+		else if (k > 0 && b.p[k - 1] != ' ')
+			b.p[k++] = ' ';
+	while (k > 0 && b.p[k - 1] == ' ')
+		k--;
+	b.p[k] = '\0';
+	if (k > 0)
+		p->title = b.p;
+	else
+		buf_free(&b);
+}
+
+/* What's in a <textarea> or <select> is different. */
+void
+page_field(struct page *p, struct node *n)
+{
+	struct node *s = n->tag == TAG_textarea ? n : node_up(n, TAG_select),
+	    *o;
+	struct field *f;
+
+	if (s == NULL || s->field == NULL)
+		return;
+	f = s->field;
+	if (s->tag == TAG_textarea) {
+		if (!f->changed)
+			field_free(s);
+		return;
+	}
+	for (o = option_next(s, NULL); o != NULL && o != f->option; o =
+	    option_next(s, o))
+		;
+	if (o == NULL)
+		field_free(s);
+	(void)p;
+}
+
+void
+page_attr(struct page *p, struct node *n, const char *name, const char *was)
+{
+	const char *v = node_attr(n, name);
+	struct node *s;
+
+	(void)was;
+	if (n->space != SPACE_HTML)
+		return;
+	switch (n->tag) {
+	case TAG_img:
+		if (strcmp(name, "src") == 0 || strcmp(name, "srcset") == 0) {
+			n->pic = NULL;
+			n->pic_url = NULL;
+			n->pic_failed = false;
+			if (v != NULL)
+				picture_want(p, n);
+		}
+		break;
+	case TAG_link:
+		if (strcmp(name, "href") == 0 || strcmp(name, "rel") == 0 ||
+		    strcmp(name, "media") == 0 || strcmp(name, "disabled") ==
+		    0)
+			page_sheet(p, n);
+		break;
+	case TAG_style:
+		if (strcmp(name, "media") == 0)
+			page_sheet(p, n);
+		break;
+	case TAG_details:
+		if (strcmp(name, "open") == 0)
+			n->open = v != NULL;
+		break;
+	case TAG_input:
+		if (strcmp(name, "type") == 0 && n->field != NULL) {
+			char *text = xstrdup(n->field->edit.text.p != NULL ?
+			    n->field->edit.text.p : "");
+
+			field_free(n);
+			if (field_kind(n) == FIELD_TEXT)
+				edit_set(&field_get(n)->edit, text);
+			free(text);
+		} else if (n->field != NULL && !n->field->changed && strcmp(
+		    name, "value") == 0 && field_kind(n) != FIELD_FILE)
+			edit_set(&n->field->edit, v != NULL ? v : "");
+		else if (n->field != NULL && strcmp(name, "checked") == 0)
+			n->field->checked = v != NULL;
+		break;
+	case TAG_option:
+		s = node_up(n, TAG_select);
+		if (s != NULL && s->field != NULL && strcmp(name, "selected") ==
+		    0) {
+			if (v != NULL)
+				s->field->option = n;
+			else if (s->field->option == n)
+				field_free(s);
+		}
+		break;
+	default:
+		break;
+	}
+}
+
+struct entry *
+page_picture(const struct page *p, const struct node *n)
+{
+	(void)p;
+	return n->pic_url != NULL ? entry_get(n->pic_url, false) : NULL;
+}
+
+void
+page_wait(struct page *p, struct node *n, struct entry *e)
+{
+	int i;
+
+	for (i = 0; i < p->nwaits; i++)
+		if (p->waits[i].node == n) {
+			p->waits[i].entry = e;
+			return;
+		}
+	if (p->nwaits == p->waits_room) {
+		p->waits_room = p->waits_room > 0 ? p->waits_room * 2 : 16;
+		p->waits = xrealloc(p->waits, sizeof(*p->waits) *
+		    (size_t)p->waits_room);
+	}
+	p->waits[p->nwaits++] = (struct waiting){ n, e };
+}
+
+struct node *
+page_came(struct page *p, bool *failed)
+{
+	int i;
+
+	for (i = 0; i < p->nwaits; i++) {
+		struct waiting w = p->waits[i];
+
+		if (w.entry->loading)
+			continue;
+		memmove(p->waits + i, p->waits + i + 1, sizeof(*p->waits) *
+		    (size_t)(p->nwaits - i - 1));
+		p->nwaits--;
+		*failed = w.entry->failed;
+		if (!w.entry->css) {
+			if (w.node->pic == NULL && w.entry->pic != NULL)
+				p->need_layout = true;
+			w.node->pic = w.entry->pic;
+			w.node->pic_failed = w.entry->failed;
+		}
+		return w.node;
+	}
+	return NULL;
+}
+
+bool
+page_rushed(const struct page *p)
+{
+	int i;
+
+	for (i = 0; i < p->nslots; i++)
+		if (p->slot[i].entry != NULL && p->slot[i].entry->loading &&
+		    p->slot[i].sheet == NULL)
+			return now_ms() - p->since < CSS_WAIT;
+	return false;
+}
+
+void
+page_push(struct page *p, const char *url, const char *state, bool replace)
+{
+	struct past *q;
+
+	if (p->npast == 0)
+		return;
+	past_leave(p);
+	q = &p->past[p->at];
+	free(p->url);
+	p->url = xstrdup(url);
+	free(p->doc->url);
+	p->doc->url = xstrdup(url);
+	if (!replace) {
+		/* The same page's text again could be another page, going by
+		 * the address: ask for it if it's needed. */
+		past_add(p, "", 0, p->plain, false);
+		q = &p->past[p->at];
+		free(q->text);
+		q->text = NULL;
+	} else {
+		free(q->url);
+		q->url = xstrdup(url);
+	}
+	free(q->state);
+	q->state = xstrdup(state);
+	p->need_style = true;
+	visit(url);
+}
+
+void
+page_focus(struct page *p, struct node *n)
+{
+	struct node *was = p->focus;
+	struct happening h = { 0 };
+
+	if (was == n)
+		return;
+	p->focus = n;
+	p->need_draw = true;
+	if (was != NULL)
+		was->focused = false;
+	if (n != NULL)
+		n->focused = true;
+	if (p->focus_rules)
+		p->need_style = p->soon = true;
+	if (p->world == NULL)
+		return;
+	if (was != NULL) {
+		h.at = was;
+		h.other = n;
+		if (was->field != NULL && was->field->typed) {
+			was->field->typed = false;
+			h.type = "change";
+			world_event(p->world, &h);
+		}
+		h.type = "blur";
+		world_event(p->world, &h);
+	}
+	if (n != NULL && p->focus == n) {
+		h.at = n;
+		h.other = was;
+		h.type = "focus";
+		world_event(p->world, &h);
+	}
+}
+
+struct wish *
+page_wish(struct page *p, int what, const char *url)
+{
+	struct wish *w = xcalloc(1, sizeof(*w)), **at;
+
+	w->what = what;
+	w->url = url != NULL ? xstrdup(url) : NULL;
+	for (at = &p->wish; *at != NULL; at = &(*at)->next)
+		;
+	*at = w;
+	return w;
+}
+
+void
+page_wishes(struct page *p)
+{
+	struct wish *w, *all = p->wish;
+	int id = p->doc_id;
+
+	p->wish = NULL;
+	while ((w = all) != NULL) {
+		all = w->next;
+		w->next = NULL;
+		/* After one that leaves the page, the others are void. */
+		if (p->doc_id == id && about.wish != NULL)
+			about.wish(p, w);
+		wish_free(w);
+	}
+}
+
+static void
+mark_up(struct node *n, bool on, bool press)
+{
+	for (; n != NULL; n = n->parent != NULL ? n->parent : n->host) {
+		if (press)
+			n->pressed = on;
+		else
+			n->hovered = on;
+	}
+}
+
+void
+page_over(struct page *p, struct node *n)
+{
+	if (p->hover == n)
+		return;
+	mark_up(p->hover, false, false);
+	mark_up(n, true, false);
+	p->hover = n;
+	if (p->over_rules)
+		p->need_style = p->soon = true;
+}
+
+void
+page_press(struct page *p, struct node *n)
+{
+	if (p->pressed == n)
+		return;
+	mark_up(p->pressed, false, true);
+	mark_up(n, true, true);
+	p->pressed = n;
+	if (p->down_rules)
+		p->need_style = p->soon = true;
 }

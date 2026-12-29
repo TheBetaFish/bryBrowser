@@ -116,7 +116,9 @@ name_read(const char **at, const char *end, bool small)
 enum test_kind {
 	T_NEVER, T_ATTR, T_ROOT, T_EMPTY, T_NTH, T_NTH_LAST, T_NTH_TYPE,
 	T_NTH_LAST_TYPE, T_ONLY, T_ONLY_TYPE, T_NOT, T_IS, T_HAS, T_LINK,
-	T_VISITED, T_CHECKED, T_DISABLED, T_ENABLED, T_OPEN, T_LANG,
+	T_VISITED, T_CHECKED, T_DISABLED, T_ENABLED, T_OPEN, T_LANG, T_HOVER,
+	T_ACTIVE, T_FOCUS, T_FOCUS_WITHIN, T_REQUIRED, T_OPTIONAL, T_READ_ONLY,
+	T_READ_WRITE, T_EMPTY_FIELD, T_TARGET, T_ALWAYS, T_SCOPE, T_MIXED,
 };
 
 struct test {
@@ -178,6 +180,7 @@ struct sheet {
 	int depth;
 	struct known_var *vars;
 	int nvars;
+	bool odd;		/* there was a selector that makes no sense */
 };
 
 static struct selector *selectors_read(struct sheet *s, const char *p,
@@ -233,6 +236,31 @@ pseudo_read(struct sheet *s, const char *p, const char *end,
 		{ "checked", T_CHECKED, 0, 0 },
 		{ "disabled", T_DISABLED, 0, 0 },
 		{ "enabled", T_ENABLED, 0, 0 }, { "open", T_OPEN, 0, 0 },
+		{ "hover", T_HOVER, 0, 0 }, { "active", T_ACTIVE, 0, 0 },
+		{ "focus", T_FOCUS, 0, 0 },
+		{ "focus-visible", T_FOCUS, 0, 0 },
+		{ "-moz-focusring", T_FOCUS, 0, 0 },
+		{ "focus-within", T_FOCUS_WITHIN, 0, 0 },
+		{ "required", T_REQUIRED, 0, 0 },
+		{ "optional", T_OPTIONAL, 0, 0 },
+		{ "read-only", T_READ_ONLY, 0, 0 },
+		{ "read-write", T_READ_WRITE, 0, 0 },
+		{ "placeholder-shown", T_EMPTY_FIELD, 0, 0 },
+		{ "target", T_TARGET, 0, 0 }, { "defined", T_ALWAYS, 0, 0 },
+		{ "scope", T_SCOPE, 0, 0 },
+		{ "indeterminate", T_MIXED, 0, 0 },
+		/* These never fit, but they aren't mistakes either. */
+		{ "valid", T_NEVER, 0, 0 }, { "invalid", T_NEVER, 0, 0 },
+		{ "user-valid", T_NEVER, 0, 0 },
+		{ "user-invalid", T_NEVER, 0, 0 },
+		{ "in-range", T_NEVER, 0, 0 },
+		{ "out-of-range", T_NEVER, 0, 0 },
+		{ "default", T_NEVER, 0, 0 }, { "host", T_NEVER, 0, 0 },
+		{ "fullscreen", T_NEVER, 0, 0 },
+		{ "modal", T_NEVER, 0, 0 },
+		{ "popover-open", T_NEVER, 0, 0 },
+		{ "autofill", T_NEVER, 0, 0 },
+		{ "playing", T_NEVER, 0, 0 }, { "paused", T_NEVER, 0, 0 },
 	};
 	const char *name, *arg = NULL, *arg_end = NULL;
 	struct test *t;
@@ -258,6 +286,17 @@ pseudo_read(struct sheet *s, const char *p, const char *end,
 	}
 	if (element || strcmp(name, "first-line") == 0 ||
 	    strcmp(name, "first-letter") == 0) {
+		static const char *const known[] = { "first-line",
+		    "first-letter", "marker", "placeholder", "selection",
+		    "backdrop", "cue", "file-selector-button", "part",
+		    "slotted", "highlight", "details-content" };
+
+		for (i = 0; i < COUNT(known) && strcmp(name, known[i]) != 0;
+		    i++)
+			;
+		if (i == COUNT(known) && name[0] != '-' && !starts(name,
+		    "view-transition"))
+			s->odd = true;
 		sel->pseudo = 'x';
 		return p;
 	}
@@ -273,8 +312,10 @@ pseudo_read(struct sheet *s, const char *p, const char *end,
 			t->b = simple[i].b;
 			return p;
 		}
-	if (arg == NULL)
-		return p;		/* like :hover: never */
+	if (arg == NULL) {
+		s->odd = s->odd || name[0] != '-';
+		return p;
+	}
 	if (strcmp(name, "nth-child") == 0 ||
 	    strcmp(name, "nth-last-child") == 0 ||
 	    strcmp(name, "nth-of-type") == 0 ||
@@ -303,7 +344,9 @@ pseudo_read(struct sheet *s, const char *p, const char *end,
 		arg = blanks(arg, arg_end);
 		t->value = arena_text(&s->arena, arg,
 		    (size_t)(arg_end - arg));
-	}
+	} else if (strcmp(name, "dir") != 0 && strcmp(name, "host") != 0 &&
+	    strcmp(name, "state") != 0)
+		s->odd = true;
 	return p;
 }
 
@@ -436,6 +479,9 @@ selectors_read(struct sheet *s, const char *p, const char *end, int *count,
 				bad = part->tag == NULL;
 			}
 		}
+		if (bad || empty) {
+			s->odd = true;
+		}
 		if (bad || (empty && k == 0)) {
 			memset(sel, 0, sizeof(*sel));
 			continue;
@@ -456,6 +502,7 @@ selectors_read(struct sheet *s, const char *p, const char *end, int *count,
 struct match {
 	bool (*visited)(const char *);
 	const struct doc *d;
+	const struct node *scope;
 };
 
 static bool fits(const struct match *m, const struct selector *sel, int i,
@@ -594,8 +641,13 @@ test_fits(const struct match *m, const struct test *t, const struct node *n)
 	case T_ROOT:
 		return n->tag == TAG_html;
 	case T_EMPTY:
-		return n->first == NULL;
+		for (k = n->first; k != NULL && k->type == NODE_COMMENT; k =
+		    k->next)
+			;
+		return k == NULL;
 	case T_NTH:
+		if (n->parent != NULL && !n->parent->counted)
+			node_count(n->parent);
 		return nth(t->a, t->b, n->index);
 	case T_NTH_LAST:
 		for (k = after(n); k != NULL; k = after(k))
@@ -612,7 +664,8 @@ test_fits(const struct match *m, const struct test *t, const struct node *n)
 	case T_ONLY:
 		return before(n) == NULL && after(n) == NULL;
 	case T_ONLY_TYPE:
-		for (k = n->parent->first; k != NULL; k = k->next)
+		for (k = n->parent != NULL ? n->parent->first : NULL; k !=
+		    NULL; k = k->next)
 			if (k != n && k->name == n->name)
 				return false;
 		return true;
@@ -637,8 +690,47 @@ test_fits(const struct match *m, const struct test *t, const struct node *n)
 			return r;
 		}
 	case T_CHECKED:
-		return node_attr(n, "checked") != NULL ||
-		    node_attr(n, "selected") != NULL;
+		if (n->tag == TAG_option) {
+			k = node_up((struct node *)n, TAG_select);
+			return k != NULL && k->field != NULL ?
+			    css_picked(k) == n : node_attr(n, "selected") !=
+			    NULL;
+		}
+		return n->field != NULL ? css_checked(n) : node_attr(n,
+		    "checked") != NULL;
+	case T_HOVER:
+		return n->hovered;
+	case T_ACTIVE:
+		return n->pressed;
+	case T_FOCUS:
+		return n->focused;
+	case T_FOCUS_WITHIN:
+		for (k = n; k != NULL; k = node_next(k, n))
+			if (k->focused)
+				return true;
+		return false;
+	case T_REQUIRED:
+	case T_OPTIONAL:
+		return (n->tag == TAG_input || n->tag == TAG_select ||
+		    n->tag == TAG_textarea) && (node_attr(n, "required") !=
+		    NULL) == (t->kind == T_REQUIRED);
+	case T_READ_ONLY:
+	case T_READ_WRITE:
+		return ((n->tag == TAG_input || n->tag == TAG_textarea) &&
+		    node_attr(n, "readonly") == NULL && node_attr(n,
+		    "disabled") == NULL) == (t->kind == T_READ_WRITE);
+	case T_EMPTY_FIELD:
+		return node_attr(n, "placeholder") != NULL && css_empty(n);
+	case T_TARGET:
+		v = m->d->url != NULL ? strchr(m->d->url, '#') : NULL;
+		return v != NULL && n->id != NULL && strcmp(v + 1, n->id) == 0;
+	case T_ALWAYS:
+		return true;
+	case T_SCOPE:
+		return m->scope != NULL && m->scope->type == NODE_ELEMENT ? n ==
+		    m->scope : n->tag == TAG_html;
+	case T_MIXED:
+		return false;
 	case T_DISABLED:
 		return can_disable(n->tag) && node_attr(n, "disabled") != NULL;
 	case T_ENABLED:
@@ -703,6 +795,48 @@ fits(const struct match *m, const struct selector *sel, int i,
 				return true;
 		return false;
 	}
+}
+
+/* ---- Looking for elements ---- */
+
+struct query {
+	struct sheet s;			/* only for its memory */
+	struct selector *sel;
+	int n;
+};
+
+struct query *
+css_query(const char *text, size_t n)
+{
+	struct query *q = xcalloc(1, sizeof(*q));
+	const char *copy = arena_text(&q->s.arena, text, n);
+
+	q->sel = selectors_read(&q->s, copy, copy + n, &q->n, 0);
+	if (q->s.odd || q->n == 0) {
+		css_query_free(q);
+		return NULL;
+	}
+	return q;
+}
+
+void
+css_query_free(struct query *q)
+{
+	arena_free(&q->s.arena);
+	free(q);
+}
+
+bool
+css_query_fits(const struct query *q, const struct doc *d,
+    const struct node *n, const struct node *scope)
+{
+	struct match m = { NULL, d, scope };
+	int i;
+
+	for (i = 0; i < q->n; i++)
+		if (q->sel[i].pseudo == 0 && fits(&m, &q->sel[i], 0, n))
+			return true;
+	return false;
 }
 
 /* ---- Questions about the screen ---- */
@@ -1487,7 +1621,7 @@ finder_find(const struct finder *f, const struct doc *d,
     bool (*visited)(const char *), const struct node *n, struct found *out,
     int room)
 {
-	struct match m = { visited, d };
+	struct match m = { visited, d, NULL };
 	int count = 0, i;
 
 	look(f, &m, f->rest, NULL, n, out, &count, room);

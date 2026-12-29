@@ -582,6 +582,47 @@ field_label(struct node *n, struct arena *a)
 }
 
 bool
+css_checked(const struct node *n)
+{
+	return n->field != NULL && n->field->checked;
+}
+
+bool
+css_empty(const struct node *n)
+{
+	const char *v = node_attr(n, "value");
+
+	return n->field != NULL ? n->field->edit.text.n == 0 : n->tag ==
+	    TAG_textarea ? n->first == NULL : v == NULL || *v == '\0';
+}
+
+const struct node *
+css_picked(const struct node *select)
+{
+	return select->field != NULL ? select->field->option : NULL;
+}
+
+/* The form that it belongs to, also if it's said with form="" */
+struct node *
+field_form(const struct node *n)
+{
+	const char *id = node_attr(n, "form");
+	struct node *k;
+
+	if (id != NULL) {
+		for (k = (struct node *)n; k->parent != NULL; k = k->parent)
+			;
+		for (; k != NULL; k = node_next(k, NULL))
+			if (k->tag == TAG_form && k->id != NULL && strcmp(
+			    k->id, id) == 0)
+				return k;
+		return NULL;
+	}
+	k = node_up((struct node *)n, TAG_form);
+	return k != NULL ? k : n->form;
+}
+
+bool
 field_off(struct node *n)
 {
 	for (; n != NULL; n = n->parent)
@@ -594,16 +635,7 @@ field_off(struct node *n)
 static bool
 belongs(struct node *n, struct node *form)
 {
-	const char *v;
-
-	if (field_kind(n) == FIELD_NONE)
-		return false;
-	v = node_attr(n, "form");
-	if (v != NULL)
-		return form != NULL && form->id != NULL && strcmp(v,
-		    form->id) == 0;
-	return n->form == form || (n->form == NULL && form != NULL &&
-	    node_up(n, TAG_form) == form);
+	return field_kind(n) != FIELD_NONE && field_form(n) == form;
 }
 
 void
@@ -624,7 +656,7 @@ field_radio(struct node *n, struct doc *d)
 
 	for (k = d->root; name != NULL && k != NULL; k = node_next(k, NULL))
 		if (k != n && field_kind(k) == FIELD_RADIO && belongs(k,
-		    n->form) && (other = node_attr(k, "name")) != NULL &&
+		    field_form(n)) && (other = node_attr(k, "name")) != NULL &&
 		    strcmp(name, other) == 0)
 			field_get(k)->checked = false;
 	field_get(n)->checked = true;

@@ -9,7 +9,10 @@
 
 #include "entities.h"
 
-enum { DEEP = 400 };		/* no deeper than this */
+enum {
+	DEEP = 400,		/* no deeper than this */
+	NODES = 600000,
+};
 
 static const char *const tag_names[] = {
 	"",
@@ -29,6 +32,7 @@ struct parser {
 	int nformat;
 	struct node *form;
 	bool in_head;		/* nothing of the body has come yet */
+	bool part;		/* it's for the inside of an element */
 	bool skip_newline;
 };
 
@@ -50,6 +54,17 @@ node_next(const struct node *n, const struct node *within)
 {
 	if (n->first != NULL)
 		return n->first;
+	while (n != within && n != NULL) {
+		if (n->next != NULL)
+			return n->next;
+		n = n->parent;
+	}
+	return NULL;
+}
+
+struct node *
+node_after(const struct node *n, const struct node *within)
+{
 	while (n != within && n != NULL) {
 		if (n->next != NULL)
 			return n->next;
@@ -355,6 +370,20 @@ body_begin(struct parser *s)
 	push(s, d->body);
 }
 
+/* Is it a template that parts of a table would go into? */
+static bool
+in_template(struct parser *s)
+{
+	int i;
+
+	for (i = s->nopen - 1; i > 0; i--)
+		if (s->open[i]->tag == TAG_table)
+			return false;
+		else if (s->open[i]->tag == TAG_template)
+			return true;
+	return false;
+}
+
 /* In a table, but not in a cell */
 static bool
 between_cells(struct parser *s)
@@ -615,7 +644,8 @@ attributes(struct parser *s, const char *p, struct node *n, bool *closed)
 		if (i < COUNT(list)) {
 			int k;
 
-			list[i].name = intern_lower(name, len);
+			list[i].name = n->space != SPACE_HTML ? intern(name,
+			    len) : intern_lower(name, len);
 			for (k = 0; k < i; k++)
 				if (list[k].name == list[i].name) {
 					i = COUNT(list);	/* it's there */
@@ -816,6 +846,21 @@ table_part(struct parser *s, enum tag t)
 {
 	int i, table;
 
+	if (in_template(s)) {
+		while (now(s)->tag != TAG_template) {
+			enum tag o = now(s)->tag;
+
+			if (((t == TAG_td || t == TAG_th) && o == TAG_tr) ||
+			    (t == TAG_tr && (o == TAG_tbody || o ==
+			    TAG_thead || o == TAG_tfoot)) || (t == TAG_col &&
+			    o == TAG_colgroup))
+				break;
+			pop(s);
+			if (o == TAG_td || o == TAG_th || o == TAG_caption)
+				format_unwall(s);
+		}
+		return true;
+	}
 	for (table = s->nopen - 1; table > 0 && s->open[table]->tag !=
 	    TAG_table; table--)
 		;
@@ -874,6 +919,8 @@ start_tag(struct parser *s, struct node *n, bool closed)
 	enum tag t = n->tag;
 	int i;
 
+	if (s->part && (t == TAG_html || t == TAG_head || t == TAG_body))
+		return;
 	if (t == TAG_html) {
 		merge(s, s->d->html, n);
 		return;
@@ -888,8 +935,9 @@ start_tag(struct parser *s, struct node *n, bool closed)
 	}
 	if (s->in_head) {
 		if (is_head(t) || t == TAG_noscript) {
-			if (t == TAG_noscript)
-				return;	/* there's no script: read it all */
+			/* Without scripts, all of it counts. */
+			if (t == TAG_noscript && !s->d->scripts)
+				return;
 			append(s->d->head, n);
 			if (!is_void(t))
 				push(s, n);
@@ -1035,6 +1083,94 @@ svg_end(struct parser *s, const char *p)
 	return s->end;
 }
 
+/* What's in it, as a tree for scripts: it has no rules but its own. */
+static void
+foreign(struct parser *s, struct node *top, const char *p, const char *end)
+{
+	const char *was_end = s->end;
+	struct node *at = top;
+	int deep = 0;
+
+	s->end = end;
+	while (p < end) {
+		const char *q = memchr(p, '<', (size_t)(end - p));
+		struct node *n;
+		bool closed;
+		size_t len;
+
+		if (q == NULL)
+			q = end;
+		if (q > p) {
+			n = node_new(s->d, NODE_TEXT);
+			n->text = decoded(s, p, q, &n->text_len, false);
+			append(at, n);
+		}
+		p = q;
+		if (p >= end)
+			break;
+		if (starts(p, "<!--")) {
+			for (q = p + 4; q < end && !starts(q, "-->"); q++)
+				;
+			n = node_new(s->d, NODE_COMMENT);
+			n->text = arena_text(&s->d->arena, p + 4, n->text_len =
+			    (size_t)(q - p - 4));
+			append(at, n);
+			p = q + 3;
+			continue;
+		}
+		if (p + 1 < end && p[1] == '/') {
+			if (at != top) {
+				at = at->parent;
+				deep--;
+			}
+			while (p < end && *p != '>')
+				p++;
+			p++;
+			continue;
+		}
+		if (p + 1 >= end || !is_alpha(p[1])) {
+			while (p < end && *p != '>')
+				p++;
+			p++;
+			continue;
+		}
+		for (q = ++p; p < end && !is_space(*p) && *p != '/' && *p !=
+		    '>'; p++)
+			;
+		len = (size_t)(p - q);
+		n = node_new(s->d, NODE_ELEMENT);
+		n->name = intern(q, len);
+		n->space = top->space;
+		p = attributes(s, p, n, &closed);
+		append(at, n);
+		if (!closed && deep < DEEP) {
+			at = n;
+			deep++;
+		}
+	}
+	s->end = was_end;
+}
+
+/* What's in a template isn't in the page. */
+static void
+template_move(struct doc *d, struct node *t)
+{
+	struct node *f = node_new(d, NODE_FRAGMENT), *n;
+
+	f->first = t->first;
+	f->last = t->last;
+	f->counted = t->counted;
+	for (n = f->first; n != NULL; n = n->next)
+		n->parent = f;
+	t->first = t->last = NULL;
+	t->inside = f;
+	for (n = f->first; n != NULL; n = node_next(n, NULL)) {
+		node_count(n);
+		if (n->tag == TAG_template)
+			template_move(d, n);
+	}
+}
+
 static void
 finish(struct parser *s)
 {
@@ -1042,7 +1178,6 @@ finish(struct parser *s)
 	struct buf b = { 0 };
 	struct node *n;
 	const char *v;
-	int index;
 
 	if (d->body == NULL)
 		body_begin(s);
@@ -1076,40 +1211,23 @@ finish(struct parser *s)
 			free(base);
 	}
 	for (n = d->root; n != NULL; n = node_next(n, NULL)) {
-		struct node *k;
-
 		if (n->tag == TAG_meta && (v = node_attr(n, "http-equiv")) !=
 		    NULL && same(v, "refresh") && d->refresh == NULL)
 			d->refresh = node_attr(n, "content");
-		index = 0;
-		for (k = n->first; k != NULL; k = k->next)
-			if (k->type == NODE_ELEMENT)
-				k->index = ++index;
+		node_count(n);
+		if (n->tag == TAG_template && d->scripts)
+			template_move(d, n);
 	}
 }
 
-struct doc *
-html_parse(const char *text, size_t len, const char *url)
+static void
+parse(struct parser *s, const char *p, const char *end)
 {
-	struct doc *d = xcalloc(1, sizeof(*d));
-	struct parser *s = xcalloc(1, sizeof(*s));
-	const char *p = text, *q, *end = text + len;
+	struct doc *d = s->d;
+	const char *q;
 
-	tag_of("");
-	d->url = xstrdup(url);
-	d->quirks = true;
-	s->d = d;
 	s->end = end;
-	s->in_head = true;
-	d->root = arena_get(&d->arena, sizeof(*d->root));
-	d->root->type = NODE_ROOT;
-	d->html = element(s, TAG_html, tag_words[TAG_html]);
-	append(d->root, d->html);
-	d->head = element(s, TAG_head, tag_words[TAG_head]);
-	append(d->html, d->head);
-	push(s, d->root);
-	push(s, d->html);
-	while (p < end && d->nodes < 400000) {
+	while (p < end && d->nodes < NODES) {
 		const char *name, *word;
 		struct node *n;
 		enum tag t;
@@ -1131,11 +1249,22 @@ html_parse(const char *text, size_t len, const char *url)
 			break;
 		if (p[1] == '!' && end - p >= 4 && p[2] == '-' &&
 		    p[3] == '-') {
+			const char *from = p + 4;
+
 			for (p += 4; p < end; p++)
 				if (*p == '>' && ((p[-1] == '-' && p[-2] ==
 				    '-') || (p[-1] == '!' && p[-2] == '-' &&
 				    p[-3] == '-')))
 					break;
+			if (d->scripts && !s->in_head) {
+				n = node_new(d, NODE_COMMENT);
+				q = p < end ? p - (p[-1] == '!' ? 3 : 2) : p;
+				n->text_len = q > from ? (size_t)(q - from) :
+				    0;
+				n->text = arena_text(&d->arena, from,
+				    n->text_len);
+				append(now(s), n);
+			}
 			p++;
 			continue;
 		}
@@ -1179,6 +1308,10 @@ html_parse(const char *text, size_t len, const char *url)
 			word = tag_words[t];
 		}
 		n = element(s, t, word);
+		if (t == TAG_svg)
+			n->space = SPACE_SVG;
+		else if (strcmp(word, "math") == 0)
+			n->space = SPACE_MATH;
 		p = attributes(s, p, n, &closed);
 		if (t == TAG_svg) {
 			q = closed ? p : svg_end(s, p);
@@ -1188,20 +1321,31 @@ html_parse(const char *text, size_t len, const char *url)
 			place(s, n);
 			n->text = name - 1;
 			n->text_len = (size_t)(q - (name - 1));
+			if (s->part)
+				n->text = arena_text(&d->arena, n->text,
+				    n->text_len);
+			if (d->scripts && !closed) {
+				const char *last = q;
+
+				while (last > p && *last != '<')
+					last--;
+				foreign(s, n, p, last);
+			}
 			p = q;
 			continue;
 		}
 		start_tag(s, n, closed);
 		if (t == TAG_script || t == TAG_style || t == TAG_title ||
 		    t == TAG_textarea || t == TAG_xmp || t == TAG_iframe ||
-		    t == TAG_noembed || t == TAG_noframes) {
+		    t == TAG_noembed || t == TAG_noframes || (d->scripts &&
+		    t == TAG_noscript)) {
 			/* Text up to the end tag, whatever it looks like */
 			q = raw_end(s, p, word);
 			if (now(s) == n) {
 				bool head = s->in_head;
 
 				s->in_head = false;
-				if (t != TAG_script)
+				if (t != TAG_script || d->scripts)
 					text_add(s, p, q, t != TAG_title &&
 					    t != TAG_textarea);
 				s->in_head = head;
@@ -1213,9 +1357,379 @@ html_parse(const char *text, size_t len, const char *url)
 			p = q + 1;
 		}
 	}
+}
+
+static void
+parse_all(struct doc *d, const char *text, size_t len)
+{
+	struct parser *s = xcalloc(1, sizeof(*s));
+
+	d->quirks = true;
+	s->d = d;
+	s->in_head = true;
+	d->root = arena_get(&d->arena, sizeof(*d->root));
+	d->root->type = NODE_ROOT;
+	d->html = element(s, TAG_html, tag_words[TAG_html]);
+	append(d->root, d->html);
+	d->head = element(s, TAG_head, tag_words[TAG_head]);
+	append(d->html, d->head);
+	push(s, d->root);
+	push(s, d->html);
+	parse(s, text, text + len);
 	finish(s);
 	free(s);
+}
+
+struct doc *
+html_parse(const char *text, size_t len, const char *url, bool scripts)
+{
+	struct doc *d = xcalloc(1, sizeof(*d));
+
+	tag_of("");
+	d->url = xstrdup(url);
+	d->scripts = scripts;
+	parse_all(d, text, len);
 	return d;
+}
+
+struct node *
+html_other(struct doc *d, const char *text, size_t len)
+{
+	struct doc o = { .arena = d->arena, .url = d->url, .scripts = true,
+	    .nodes = d->nodes };
+
+	parse_all(&o, arena_text(&o.arena, text, len), len);
+	free(o.base);
+	d->arena = o.arena;
+	d->nodes = o.nodes;
+	return o.root;
+}
+
+struct node *
+html_part(struct doc *d, const struct node *in, const char *text, size_t len)
+{
+	struct parser *s = xcalloc(1, sizeof(*s));
+	struct node *f = node_new(d, NODE_FRAGMENT), *n;
+	enum tag t = in != NULL ? in->tag : TAG_div;
+	struct node *to;
+
+	s->d = d;
+	s->part = true;
+	push(s, node_new(d, NODE_FRAGMENT));
+	/* What has to be around it, so that a cell can be a cell */
+	if (t == TAG_tr || t == TAG_tbody || t == TAG_thead || t == TAG_tfoot)
+		push(s, element(s, TAG_table, tag_words[TAG_table]));
+	if (t == TAG_tr)
+		push(s, element(s, TAG_tbody, tag_words[TAG_tbody]));
+	if (in == NULL || in->type != NODE_ELEMENT)
+		t = TAG_template;
+	to = element(s, t, tag_words[t]);
+	push(s, to);
+	for (n = (struct node *)in; n != NULL && s->form == NULL; n =
+	    n->parent)
+		if (n->tag == TAG_form)
+			s->form = n;
+	if (in != NULL && in->space != SPACE_HTML) {
+		to->space = in->space;
+		s->end = text + len;
+		foreign(s, to, text, text + len);
+	} else if (t == TAG_script || t == TAG_style || t == TAG_title ||
+	    t == TAG_textarea || t == TAG_xmp || t == TAG_noscript) {
+		if (len > 0)
+			text_add(s, text, text + len, t != TAG_title && t !=
+			    TAG_textarea);
+	} else
+		parse(s, text, text + len);
+	f->first = to->first;
+	f->last = to->last;
+	for (n = f->first; n != NULL; n = n->next)
+		n->parent = f;
+	node_count(f);
+	for (n = f->first; n != NULL; n = node_next(n, NULL)) {
+		node_count(n);
+		if (n->tag == TAG_template)
+			template_move(d, n);
+	}
+	free(s);
+	return f;
+}
+
+/* ---- Changes by scripts ---- */
+
+struct node *
+node_new(struct doc *d, enum node_type type)
+{
+	struct node *n = arena_get(&d->arena, sizeof(*n));
+
+	n->type = type;
+	n->counted = true;
+	d->nodes++;
+	return n;
+}
+
+struct node *
+node_element(struct doc *d, const char *name, int space)
+{
+	struct node *n = node_new(d, NODE_ELEMENT);
+
+	n->name = name;
+	n->space = (uint8_t)space;
+	n->tag = space == SPACE_HTML || strcmp(name, "svg") == 0 ?
+	    tag_of(name) : TAG_OTHER;
+	return n;
+}
+
+void
+node_count(struct node *n)
+{
+	struct node *k;
+	int i = 0;
+
+	for (k = n->first; k != NULL; k = k->next)
+		if (k->type == NODE_ELEMENT)
+			k->index = ++i;
+	n->counted = true;
+}
+
+void
+node_put(struct node *to, struct node *n, struct node *before)
+{
+	struct node *k;
+
+	if (before != NULL) {
+		insert_before(before, n);
+		to->counted = false;
+		return;
+	}
+	append(to, n);
+	if (to->counted && n->type == NODE_ELEMENT) {
+		for (k = n->prev; k != NULL && k->type != NODE_ELEMENT; k =
+		    k->prev)
+			;
+		n->index = k != NULL ? k->index + 1 : 1;
+	}
+}
+
+void
+node_take(struct node *n)
+{
+	struct node *p = n->parent;
+
+	if (p == NULL)
+		return;
+	if (n->next != NULL)
+		p->counted = false;
+	if (n->prev != NULL)
+		n->prev->next = n->next;
+	else
+		p->first = n->next;
+	if (n->next != NULL)
+		n->next->prev = n->prev;
+	else
+		p->last = n->prev;
+	n->parent = n->next = n->prev = NULL;
+}
+
+void
+node_set(struct doc *d, struct node *n, const char *name, const char *value)
+{
+	struct parser s = { .d = d };
+	struct attr *all;
+	int i;
+
+	for (i = 0; i < n->nattrs && strcmp(n->attrs[i].name, name) != 0; i++)
+		;
+	if (value == NULL) {
+		if (i == n->nattrs)
+			return;
+		/* A copy of the element may have the same list. */
+		all = arena_get(&d->arena, sizeof(*all) * (size_t)n->nattrs);
+		memcpy(all, n->attrs, sizeof(*all) * (size_t)i);
+		memcpy(all + i, n->attrs + i + 1, sizeof(*all) *
+		    (size_t)(n->nattrs - i - 1));
+		n->attrs = all;
+		n->nattrs--;
+	} else if (i < n->nattrs && n->own_attrs)
+		n->attrs[i].value = value;
+	else {
+		all = arena_get(&d->arena, sizeof(*all) *
+		    (size_t)(n->nattrs + 1));
+		if (n->nattrs > 0)
+			memcpy(all, n->attrs, sizeof(*all) *
+			    (size_t)n->nattrs);
+		n->attrs = all;
+		n->own_attrs = true;
+		if (i == n->nattrs)
+			n->nattrs++;
+		all[i].name = name;
+		all[i].value = value;
+	}
+	if (strcmp(name, "id") == 0)
+		n->id = value != NULL && *value != '\0' ? intern(value,
+		    strlen(value)) : NULL;
+	else if (strcmp(name, "class") == 0) {
+		n->nclasses = 0;
+		if (value != NULL)
+			split_classes(&s, n, value);
+	}
+}
+
+struct node *
+node_copy(struct doc *d, const struct node *n, bool all)
+{
+	struct node *c = node_new(d, n->type), *at = c;
+	const struct node *k = n;
+
+	for (;;) {
+		at->tag = k->tag;
+		at->name = k->name;
+		at->space = k->space;
+		at->attrs = k->attrs;
+		at->nattrs = k->nattrs;
+		at->id = k->id;
+		at->classes = k->classes;
+		at->nclasses = k->nclasses;
+		at->text = k->text;
+		at->text_len = k->text_len;
+		at->open = k->open;
+		at->ran = k->ran;
+		/* Now the list is shared. */
+		at->own_attrs = false;
+		((struct node *)k)->own_attrs = false;
+		if (all && k->inside != NULL)
+			at->inside = node_copy(d, k->inside, true);
+		if (!all)
+			return c;
+		if (k->first != NULL) {
+			struct node *m = node_new(d, k->first->type);
+
+			k = k->first;
+			append(at, m);
+			at->counted = false;
+			at = m;
+			continue;
+		}
+		while (k != n && k->next == NULL) {
+			k = k->parent;
+			at = at->parent;
+		}
+		if (k == n)
+			return c;
+		k = k->next;
+		append(at->parent, node_new(d, k->type));
+		at = at->next;
+	}
+}
+
+static void
+write_text(struct buf *b, const char *s, size_t n, bool attr)
+{
+	const char *end = s + n;
+
+	for (; s < end; s++)
+		if (*s == '&')
+			buf_str(b, "&amp;");
+		else if (attr && *s == '"')
+			buf_str(b, "&quot;");
+		else if (*s == '<')
+			buf_str(b, "&lt;");
+		else if (*s == '>')
+			buf_str(b, "&gt;");
+		else if (*s == '\xc2' && s + 1 < end && s[1] == '\xa0') {
+			buf_str(b, "&nbsp;");
+			s++;
+		} else
+			buf_char(b, *s);
+}
+
+static bool
+is_raw(const struct node *n)
+{
+	return n != NULL && n->type == NODE_ELEMENT && (n->tag == TAG_script ||
+	    n->tag == TAG_style || n->tag == TAG_xmp || n->tag == TAG_iframe ||
+	    n->tag == TAG_noembed || n->tag == TAG_noframes || n->tag ==
+	    TAG_noscript || n->tag == TAG_plaintext);
+}
+
+static void
+write_begin(const struct node *n, struct buf *b)
+{
+	int i;
+
+	switch (n->type) {
+	case NODE_TEXT:
+		if (is_raw(n->parent))
+			buf_add(b, n->text, n->text_len);
+		else
+			write_text(b, n->text, n->text_len, false);
+		break;
+	case NODE_COMMENT:
+		buf_str(b, "<!--");
+		buf_add(b, n->text, n->text_len);
+		buf_str(b, "-->");
+		break;
+	case NODE_ELEMENT:
+		buf_char(b, '<');
+		buf_str(b, n->name);
+		for (i = 0; i < n->nattrs; i++) {
+			buf_char(b, ' ');
+			buf_str(b, n->attrs[i].name);
+			buf_str(b, "=\"");
+			write_text(b, n->attrs[i].value, strlen(
+			    n->attrs[i].value), true);
+			buf_char(b, '"');
+		}
+		buf_char(b, '>');
+		if (n->inside != NULL)
+			html_write(n->inside, b, true);
+		break;
+	default:
+		break;
+	}
+}
+
+static void
+write_end(const struct node *n, struct buf *b)
+{
+	if (n->type != NODE_ELEMENT || is_void(n->tag))
+		return;
+	buf_str(b, "</");
+	buf_str(b, n->name);
+	buf_char(b, '>');
+}
+
+void
+html_write(const struct node *n, struct buf *b, bool only_inside)
+{
+	const struct node *k = n;
+
+	buf_add(b, "", 0);
+	if (only_inside && n->inside != NULL) {
+		html_write(n->inside, b, true);
+		return;
+	}
+	if (!only_inside)
+		write_begin(n, b);
+	for (;;) {
+		if (k->first != NULL) {
+			k = k->first;
+			write_begin(k, b);
+			continue;
+		}
+		if (k != n)
+			write_end(k, b);
+		while (k != n && k->next == NULL) {
+			k = k->parent;
+			if (k != n)
+				write_end(k, b);
+		}
+		if (k == n)
+			break;
+		k = k->next;
+		write_begin(k, b);
+	}
+	if (!only_inside)
+		write_end(n, b);
 }
 
 void

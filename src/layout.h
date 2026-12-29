@@ -96,6 +96,10 @@ void layout_items(struct layout *l, float window_w, float window_h);
 /* iv, d, 12 and so on: up to 40 bytes */
 void number_text(enum word type, int v, char *out, size_t room);
 bool layout_where(const struct node *n, float *x, float *y);
+/* The same, but scrolled along with what it's in. Fixed: it's in the window */
+bool layout_seen(const struct node *n, float *x, float *y, bool *fixed);
 void layout_free(struct layout *l);
+/* Items for all elements, not only for those that there's something to see of */
+extern bool layout_all;
 
 #endif

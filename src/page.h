@@ -22,14 +22,23 @@ struct entry {
 	struct entry *next;
 };
 
-enum { WHAT_PAGE, WHAT_CSS, WHAT_PICTURE };
+enum { WHAT_PAGE, WHAT_CSS, WHAT_PICTURE, WHAT_ASK = 50 };
 
 struct slot {			/* a place where a style sheet goes */
 	struct entry *entry;	/* or NULL for a <style> */
 	struct sheet *sheet;
 	char *media;
-	int parent;		/* the one that imports it, or -1 */
+	int parent;		/* the one that imports it, or -1; -2: unused */
 	int deep;
+	struct node *node;	/* the <style> or <link> */
+	int order;
+	char *own;		/* what scripts say is in it, or NULL */
+};
+
+/* A picture, sheet or script that somebody waits to hear of */
+struct waiting {
+	struct node *node;
+	struct entry *entry;
 };
 
 /* What to go back to */
@@ -40,6 +49,24 @@ struct past {
 	bool plain;		/* it's only text */
 	bool secure, posted;
 	float x, y;
+	int doc_id;		/* the document that it's a place in */
+	char *state;		/* from history.pushState() */
+};
+
+/* What a script asked for, done when none is running */
+struct wish {
+	struct wish *next;
+	enum { WISH_GO, WISH_TAB, WISH_FORM, WISH_STEP, WISH_RELOAD,
+	    WISH_SHUT, WISH_USE } what;
+	char *url, *body, *type;
+	size_t len;
+	int by;
+	bool replace;
+	struct node *node, *button;
+};
+struct store {			/* localStorage and sessionStorage */
+	struct store *next;
+	char *origin, *key, *value;
 };
 
 struct page {
@@ -61,6 +88,23 @@ struct page {
 	bool shown;		/* it was laid out before */
 	bool dark;
 	bool scripts;		/* it's empty without JavaScript */
+	struct world *world;	/* its scripts, or NULL */
+	bool world_on;		/* there are some */
+	bool soon;		/* the change shouldn't wait */
+	bool stale;		/* the layout's styles aren't there any more */
+	bool resized, lit;	/* scripts have to hear of it */
+	bool told;		/* that the scripts were stopped */
+	bool over_rules, down_rules, focus_rules;	/* :hover and so on */
+	int cost;		/* ms, the last time */
+	int64_t turn;		/* of its scripts, while it isn't seen */
+	bool laid;		/* things may be elsewhere: for scripts */
+	bool scrolled;		/* and they weren't told yet */
+	struct node *scrolled_in;
+	struct waiting *waits;
+	int nwaits, waits_room;
+	struct wish *wish;	/* where a script wants to go */
+	struct store *session;	/* sessionStorage */
+	int doc_id;		/* goes up with each new document */
 	int64_t since, later;	/* when it came; when to lay it out */
 	int64_t refresh_at;
 	char *refresh_url;
@@ -70,10 +114,11 @@ struct page {
 	char *going;		/* where to, while it's loading */
 	int step;		/* 0, or how far back or on it goes */
 	bool again;		/* a reload */
+	bool replace;		/* the page that's there won't be in the past */
 
 	float zoom, w, h, x, y;	/* the window's part, and where it's at */
 	char *want;		/* the #part to go to */
-	struct node *focus, *hover;
+	struct node *focus, *hover, *pressed;
 	struct spot sel_a, sel_b;	/* where it began and where it is */
 	bool selected;
 	struct range *found;	/* what's searched for */
@@ -90,6 +135,13 @@ struct about {			/* for the browser's own pages */
 	struct request *given;	/* the file that the browser was started with */
 	bool dark;
 	uint32_t accent;
+	bool no_scripts;		/* the user doesn't want any */
+	/* alert(), confirm() and prompt(): what was typed, or NULL */
+	char *(*ask)(struct page *p, int kind, const char *text,
+	    const char *with);
+	void (*copy)(const char *text);
+	/* The page has scripts, and they did or want something. */
+	void (*wish)(struct page *p, struct wish *w);
 };
 extern struct about about;
 /* Read a file while that's still allowed. */
@@ -123,5 +175,43 @@ bool page_send(struct page *p, struct node *form, struct node *button,
 char *page_link(const struct page *p, const struct node *n);	/* or NULL */
 const char *page_title(const struct page *p);
 bool page_was(const char *url);			/* visited */
+/* Put the focus there, or nowhere, and tell the scripts. */
+void page_focus(struct page *p, struct node *n);
+/* The mouse is over this one; it's pressed, or not. For :hover and :active */
+void page_over(struct page *p, struct node *n);
+void page_press(struct page *p, struct node *n);
+/* Do what scripts asked for. */
+void page_wishes(struct page *p);
+struct wish *page_wish(struct page *p, int what, const char *url);
+
+/* ---- For the page's scripts ---- */
+bool page_may(const struct page *p, const char *url);
+/* A file with text that belongs to the page */
+struct entry *page_text(struct page *p, const char *url);
+/* Style it now, and lay it out, too. */
+void page_flush(struct page *p, bool layout);
+const struct style *page_style(struct page *p, struct node *n);
+bool page_where(const struct page *p, const struct node *n, float *x,
+    float *y);				/* in the window */
+void page_scroll_in(struct page *p, struct node *n, float x, float y);
+void page_attr(struct page *p, struct node *n, const char *name,
+    const char *was);			/* an attribute is different */
+void page_nodes(struct page *p, struct node *in);	/* new from HTML */
+void page_sheet(struct page *p, struct node *n);	/* <style>, <link> */
+void page_sheet_text(struct page *p, struct node *n, const char *text);
+const char *page_sheet_said(const struct page *p, const struct node *n);
+void page_svg(struct page *p, struct node *n);
+void page_gone(struct page *p, struct node *n);
+void page_retitle(struct page *p);
+void page_field(struct page *p, struct node *n);
+struct entry *page_picture(const struct page *p, const struct node *n);
+void page_wait(struct page *p, struct node *n, struct entry *e);
+/* The next one that has come, or NULL */
+struct node *page_came(struct page *p, bool *failed);
+bool page_files(const struct page *p);	/* some are still to come */
+bool page_rushed(const struct page *p);	/* style sheets are on their way */
+/* history.pushState() */
+void page_push(struct page *p, const char *url, const char *state,
+    bool replace);
 
 #endif

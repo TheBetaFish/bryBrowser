@@ -2690,9 +2690,6 @@ global_get(js *J, jsv name, struct js_cache *c, bool type_only)
 		o = J->global;
 		slot = js_find(J, o, name);
 		if (slot < 0) {
-			if (J->global_get != NULL && (v = J->global_get(J,
-			    name)) != JS_HOLE)
-				return v;
 			if (js_has(J, o, name))
 				return js_get(J, js_from_obj(o), name);
 			if (type_only)

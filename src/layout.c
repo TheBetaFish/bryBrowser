@@ -864,6 +864,8 @@ late_layout(struct place *p, struct box *b, struct box *root)
 
 /* ---- The order of drawing ---- */
 
+bool layout_all;
+
 struct view {
 	float x, y;			/* where the box around begins */
 	float late_x, late_y;		/* the one that late ones go by */
@@ -1085,7 +1087,8 @@ draw_box(struct walk *w, struct box *b, struct view v, struct pile *outer)
 	if (n != NULL && n->tag == TAG_a)
 		v.link = true;
 	scrolls = st->overflow_x != W_visible || st->overflow_y != W_visible;
-	if (seen && b != w->l->canvas_box && (has_look(st) || v.link ||
+	if (seen && b != w->l->canvas_box && ((layout_all && n != NULL) ||
+	    has_look(st) || v.link ||
 	    scrolls || (n != NULL && (n->tag == TAG_button || n->tag ==
 	    TAG_summary || n->tag == TAG_label || n->id != NULL))))
 		item_add(w, ITEM_BOX, b, &v, v.x, v.y, b->w, b->h);
@@ -1196,6 +1199,31 @@ layout_where(const struct node *n, float *x, float *y)
 		return false;
 	box_where(n->box, x, y);
 	return true;
+}
+
+bool
+layout_seen(const struct node *n, float *x, float *y, bool *fixed)
+{
+	const struct box *b = n->box, *was = NULL;
+	float dx, dy;
+
+	*x = *y = 0;
+	*fixed = false;
+	for (; b != NULL; was = b, b = b->from) {
+		if (was != NULL && b->node != NULL && !b->made_up &&
+		    (b->style->overflow_x != W_visible || b->style->overflow_y
+		    != W_visible) && b->node->tag != TAG_html) {
+			*x -= b->node->scroll_x;
+			*y -= b->node->scroll_y;
+		}
+		box_shift(b, &dx, &dy);
+		*x += b->x + dx;
+		*y += b->y + dy;
+		if (b->from == NULL && b->style != NULL && b->style->position ==
+		    W_fixed)
+			*fixed = true;
+	}
+	return n->box != NULL;
 }
 
 void

@@ -426,7 +426,6 @@ struct js {
 	/* What the page does for it. All of them can be NULL. */
 	void (*log)(js *J, int level, const char *text);
 	void (*report)(js *J, jsv error);	/* nobody has caught it */
-	jsv (*global_get)(js *J, jsv key);	/* or JS_HOLE */
 	/* Get the module's text. Calls js_module_text() at some time. */
 	void (*module_want)(js *J, struct js_module *m);
 	char *(*module_url)(js *J, const char *base, const char *name);

@@ -41,7 +41,12 @@ struct style;
 struct box;
 struct picture;
 
-enum node_type { NODE_ROOT, NODE_ELEMENT, NODE_TEXT };
+enum node_type {
+	NODE_ROOT, NODE_ELEMENT, NODE_TEXT,
+	/* Only with scripts */
+	NODE_COMMENT, NODE_FRAGMENT,
+};
+enum { SPACE_HTML, SPACE_SVG, SPACE_MATH };
 
 struct node {
 	enum node_type type;
@@ -52,7 +57,7 @@ struct node {
 	const char *id;			/* interned, or NULL */
 	const char **classes;		/* interned */
 	int nclasses;
-	const char *text;		/* of NODE_TEXT */
+	const char *text;		/* of texts, comments and <svg> */
 	size_t text_len;
 	struct node *parent, *first, *last, *next, *prev;
 	struct style *style, *before, *after;
@@ -70,6 +75,18 @@ struct node {
 	const char *pic_said;		/* its colors, from the style */
 	bool pic_own;			/* the picture is an <svg> here */
 	int index;			/* its place among elements around it */
+	/* For scripts */
+	void *js;			/* what they see of it */
+	struct node *inside;		/* of a <template> */
+	struct node *shadow, *host;	/* a tree shown instead of what's in
+					 * it, and back from there */
+	uint8_t space;			/* SPACE_SVG and so on */
+	bool own_attrs;			/* no other has the same list */
+	bool counted;			/* the index of what's in it is right */
+	bool ran;			/* a <script> that has begun */
+	bool in_order;			/* a <script> that waits its turn */
+	bool custom;			/* scripts want to know about it */
+	bool hovered, pressed, focused;	/* for :hover and the like */
 };
 
 struct doc {
@@ -79,20 +96,43 @@ struct doc {
 	const char *title;
 	const char *refresh;		/* of <meta http-equiv=refresh> */
 	bool quirks;
+	bool scripts;			/* they'll run: keep all of it */
 	int nodes;
 };
 
 /* The text has to be UTF-8, and stay for as long as the document does. */
-struct doc *html_parse(const char *text, size_t n, const char *url);
+struct doc *html_parse(const char *text, size_t n, const char *url,
+    bool scripts);
+/* The same for a part of a page, as it would be read inside of that element.
+ * It comes in a NODE_FRAGMENT, and the text needn't stay. */
+struct node *html_part(struct doc *d, const struct node *in, const char *text,
+    size_t n);
+/* A whole page of its own, but in the same memory. Returns its root. */
+struct node *html_other(struct doc *d, const char *text, size_t n);
+/* Back to text */
+void html_write(const struct node *n, struct buf *out, bool only_inside);
 void doc_free(struct doc *d);
 /* What it's written in, going by the header, a mark or a <meta>, as UTF-8 */
 char *html_utf8(const char *data, size_t n, const char *charset, size_t *len);
 
 const char *node_attr(const struct node *n, const char *name);	/* or NULL */
 struct node *node_next(const struct node *n, const struct node *within);
+struct node *node_after(const struct node *n, const struct node *within);
+					/* the next that isn't inside of n */
 struct node *node_find(struct node *within, enum tag tag);
 struct node *node_up(struct node *n, enum tag tag);	/* n or one around it */
 void node_text(const struct node *n, struct buf *out);
 bool node_is_block(enum tag t);
+/* All of these are in the document's memory. */
+struct node *node_new(struct doc *d, enum node_type type);
+struct node *node_element(struct doc *d, const char *name, int space);
+struct node *node_copy(struct doc *d, const struct node *n, bool all);
+/* Put it in front of another one, or with NULL at the end. */
+void node_put(struct node *to, struct node *n, struct node *before);
+void node_take(struct node *n);			/* out of the tree */
+/* The value has to stay; NULL takes it away. The name is interned. */
+void node_set(struct doc *d, struct node *n, const char *name,
+    const char *value);
+void node_count(struct node *n);		/* make the indexes right */
 
 #endif

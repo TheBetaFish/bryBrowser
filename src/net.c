@@ -397,6 +397,7 @@ struct cookie {
 	char *name, *value, *domain, *path;
 	bool exact;		/* only for this very host */
 	bool secure;
+	bool hidden;		/* from scripts */
 	time_t until;		/* 0 is until the browser ends */
 };
 
@@ -492,7 +493,7 @@ is_public(const char *domain)
 }
 
 static void
-cookie_set(const struct url *u, const char *line)
+cookie_set(const struct url *u, const char *line, bool script)
 {
 	const char *p = line + strcspn(line, ";"), *eq;
 	struct cookie *c, **at, *old;
@@ -525,6 +526,8 @@ cookie_set(const struct url *u, const char *line)
 		    xstrndup(value + 1, (size_t)(p - value - 1));
 		if (same_n(name, n, "secure"))
 			c->secure = true;
+		else if (same_n(name, n, "httponly"))
+			c->hidden = true;
 		else if (same_n(name, n, "path") && v[0] == '/') {
 			free(c->path);
 			c->path = xstrdup(v);
@@ -565,7 +568,8 @@ cookie_set(const struct url *u, const char *line)
 			n--;
 		c->path = n > 1 ? xstrndup(u->path, n - 1) : xstrdup("/");
 	}
-	if (c->secure && strcmp(u->scheme, "https") != 0)
+	if ((c->secure && strcmp(u->scheme, "https") != 0) || (script &&
+	    c->hidden))
 		refused = true;
 	pthread_mutex_lock(&lock);
 	for (at = &cookies; !refused && *at != NULL; at = &(*at)->next)
@@ -573,6 +577,10 @@ cookie_set(const struct url *u, const char *line)
 		    strcmp((*at)->domain, c->domain) == 0 &&
 		    strcmp((*at)->path, c->path) == 0) {
 			old = *at;
+			if (script && old->hidden) {
+				refused = true;
+				break;
+			}
 			*at = old->next;
 			free(old->name);
 			free(old->value);
@@ -614,6 +622,48 @@ site_of(const char *host)
 	return last;
 }
 
+static bool
+cookie_fits(const struct cookie *c, const struct url *u, time_t now)
+{
+	return (c->until == 0 || c->until > now) && (!c->secure ||
+	    strcmp(u->scheme, "https") == 0) && (c->exact ?
+	    strcmp(c->domain, u->host) == 0 : domain_fits(u->host,
+	    c->domain)) && path_fits(u->path, u->path_len, c->path);
+}
+
+char *
+net_cookies(const char *url)
+{
+	time_t now = time(NULL);
+	struct buf b = { 0 };
+	struct cookie *c;
+	struct url u;
+
+	buf_add(&b, "", 0);
+	if (!url_split(url, &u) || !starts(url, "http"))
+		return b.p;
+	pthread_mutex_lock(&lock);
+	for (c = cookies; c != NULL; c = c->next)
+		if (!c->hidden && cookie_fits(c, &u, now))
+			buf_printf(&b, "%s%s=%s", b.n > 0 ? "; " : "", c->name,
+			    c->value);
+	pthread_mutex_unlock(&lock);
+	return b.p;
+}
+
+void
+net_cookie_set(const char *url, const char *line)
+{
+	struct url u;
+	const char *p;
+
+	for (p = line; *p != '\0'; p++)
+		if ((uint8_t)*p < 32 || *p == 127)
+			return;
+	if (url_split(url, &u) && starts(url, "http"))
+		cookie_set(&u, line, true);
+}
+
 static void
 cookies_add(struct buf *ask, const struct url *u, const char *referrer)
 {
@@ -628,11 +678,7 @@ cookies_add(struct buf *ask, const struct url *u, const char *referrer)
 		return;
 	pthread_mutex_lock(&lock);
 	for (c = cookies; c != NULL; c = c->next) {
-		if ((c->until != 0 && c->until <= now) || (c->secure &&
-		    strcmp(u->scheme, "https") != 0) || (c->exact ?
-		    strcmp(c->domain, u->host) != 0 :
-		    !domain_fits(u->host, c->domain)) ||
-		    !path_fits(u->path, u->path_len, c->path))
+		if (!cookie_fits(c, u, now))
 			continue;
 		buf_printf(ask, "%s%s=%s", any ? "; " : "Cookie: ", c->name,
 		    c->value);
@@ -745,7 +791,7 @@ static enum result
 ask_once(struct request *r, const char *url, bool post, bool fresh,
     char **redirect)
 {
-	struct buf ask = { 0 }, line = { 0 };
+	struct buf ask = { 0 }, line = { 0 }, heads = { 0 };
 	char key[300], *location = NULL, *packed = NULL;
 	size_t most = HEAD_MOST, length = SIZE_MAX;
 	bool chunked = false, keep = true, ok, secure;
@@ -765,7 +811,8 @@ ask_once(struct request *r, const char *url, bool post, bool fresh,
 	if (c == NULL)
 		return FAILED;
 
-	buf_printf(&ask, "%s ", post ? "POST" : "GET");
+	buf_printf(&ask, "%s ", r->method != NULL ? r->method : post ? "POST" :
+	    "GET");
 	if (!secure && proxy_for(&u, &proxy))
 		buf_printf(&ask, "http://%s:%d", u.host, u.port);
 	if (u.path_len == 0 || u.path[0] != '/')
@@ -775,15 +822,18 @@ ask_once(struct request *r, const char *url, bool post, bool fresh,
 	buf_printf(&ask, strchr(u.host, ':') != NULL ? "[%s]" : "%s", u.host);
 	if (u.port != (secure ? 443 : 80))
 		buf_printf(&ask, ":%d", u.port);
-	buf_str(&ask, "\r\nUser-Agent: Mozilla/5.0 (bryairBSD; amd64) bryBrowser/"
-	    VERSION "\r\nAccept: ");
-	buf_str(&ask, r->picture ? "image/webp,image/png,image/jpeg,"
+	buf_str(&ask, "\r\nUser-Agent: " NET_AGENT "\r\nAccept: ");
+	buf_str(&ask, r->method != NULL ? "*/*" : r->picture ? "image/webp,image/png,image/jpeg,"
 	    "image/gif,image/svg+xml,*/*;q=0.1" : r->what != 0 ?
 	    "text/css,*/*;q=0.5" :
 	    "text/html,application/xhtml+xml,*/*;q=0.8");
 	buf_str(&ask, "\r\nAccept-Language: en;q=0.9,*;q=0.5\r\n"
 	    "Accept-Encoding: gzip, deflate\r\nConnection: keep-alive\r\n");
-	cookies_add(&ask, &u, r->picture || r->what != 0 ? r->referrer : NULL);
+	if (!r->blind)
+		cookies_add(&ask, &u, r->picture || r->what != 0 ?
+		    r->referrer : NULL);
+	if (r->headers != NULL)
+		buf_str(&ask, r->headers);
 	if (r->referrer != NULL) {
 		struct url from;
 
@@ -798,9 +848,13 @@ ask_once(struct request *r, const char *url, bool post, bool fresh,
 			buf_str(&ask, "/\r\n");
 		}
 	}
-	if (post)
-		buf_printf(&ask, "Content-Type: %s\r\nContent-Length: %zu\r\n",
-		    r->body_type, r->body_len);
+	if (post && r->body_type != NULL)
+		buf_printf(&ask, "Content-Type: %s\r\n", r->body_type);
+	if (post || (r->method != NULL && strcmp(r->method, "GET") != 0 &&
+	    strcmp(r->method, "HEAD") != 0 && strcmp(r->method, "OPTIONS") !=
+	    0))
+		buf_printf(&ask, "Content-Length: %zu\r\n", post ?
+		    r->body_len : 0);
 	buf_str(&ask, "\r\n");
 	ok = conn_write(c, ask.p, ask.n, r) && (!post ||
 	    conn_write(c, r->body, r->body_len, r));
@@ -827,6 +881,10 @@ ask_once(struct request *r, const char *url, bool post, bool fresh,
 				continue;
 			n = (size_t)(colon - line.p);
 			v = trimmed(colon + 1, strlen(colon + 1));
+			if (r->method != NULL && !same_n(line.p, n,
+			    "set-cookie"))
+				buf_printf(&heads, "%.*s: %s\n", (int)n,
+				    line.p, v);
 			if (same_n(line.p, n, "content-length"))
 				length = strtoull(v, NULL, 10);
 			else if (same_n(line.p, n, "transfer-encoding"))
@@ -844,8 +902,10 @@ ask_once(struct request *r, const char *url, bool post, bool fresh,
 			} else if (same_n(line.p, n, "refresh")) {
 				free(r->refresh);
 				r->refresh = xstrdup(v);
-			} else if (same_n(line.p, n, "set-cookie"))
-				cookie_set(&u, v);
+			} else if (same_n(line.p, n, "set-cookie")) {
+				if (!r->blind)
+					cookie_set(&u, v, false);
+			}
 			else if (same_n(line.p, n, "content-disposition") &&
 			    starts(v, "attachment")) {
 				r->save = true;
@@ -855,9 +915,12 @@ ask_once(struct request *r, const char *url, bool post, bool fresh,
 			free(v);
 		}
 	} while (ok && r->status >= 100 && r->status < 200);
-	if (r->status == 204 || r->status == 304)
+	if (r->status == 204 || r->status == 304 || (r->method != NULL &&
+	    strcmp(r->method, "HEAD") == 0)) {
 		length = 0;
-	else if (chunked) {
+		chunked = false;
+	}
+	if (chunked) {
 		for (;;) {
 			char *end;
 			size_t n;
@@ -923,6 +986,8 @@ ask_once(struct request *r, const char *url, bool post, bool fresh,
 	}
 	result = DONE;
 out:
+	free(r->heads);
+	r->heads = heads.p;
 	conn_free(c);
 	free(location);
 	free(packed);
@@ -973,8 +1038,24 @@ get_http(struct request *r)
 			next = NULL;
 			break;
 		}
-		if (r->status != 307 && r->status != 308)
+		if (r->status != 307 && r->status != 308) {
 			post = false;
+			if (r->method != NULL && strcmp(r->method, "HEAD") !=
+			    0) {
+				free(r->method);
+				r->method = xstrdup("GET");
+			}
+		}
+		if (r->method != NULL) {
+			struct url a, b;
+
+			/* What was for one site isn't for another. */
+			if (!url_split(url, &a) || !url_split(next, &b) ||
+			    strcmp(a.host, b.host) != 0) {
+				free(r->headers);
+				r->headers = NULL;
+			}
+		}
 		clean(r);
 		if (strchr(next, '#') != NULL)
 			frag = NULL;
@@ -1057,8 +1138,11 @@ get_data(struct request *r)
 		return;
 	type = xstrndup(head, (size_t)(comma - head));
 	raw = url_unescape(comma + 1, strcspn(comma + 1, "#"), &n);
-	type_set(r, type[0] == '\0' || type[0] == ';' ? "text/plain" : type);
 	p = find_in(type, ";base64");
+	r->heads = xprintf("Content-Type: %s%.*s\r\n", type[0] == '\0' ?
+	    "text/plain;charset=US-ASCII" : type[0] == ';' ? "text/plain" : "",
+	    (int)(p != NULL ? (size_t)(p - type) : strlen(type)), type);
+	type_set(r, type[0] == '\0' || type[0] == ';' ? "text/plain" : type);
 	if (p != NULL) {
 		uint32_t hold = 0;
 		int bits = 0;
@@ -1219,6 +1303,9 @@ net_free(struct request *r)
 	free(r->referrer);
 	free(r->body);
 	free(r->body_type);
+	free(r->method);
+	free(r->headers);
+	free(r->heads);
 	free(r->final);
 	free(r->error);
 	free(r);

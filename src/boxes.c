@@ -461,7 +461,7 @@ children(struct maker *m, struct node *n, struct box *b)
 			continue;
 		if (k->type == NODE_TEXT)
 			text_box(m, k, n->style, k->text, k->text_len, b);
-		else
+		else if (k->type == NODE_ELEMENT)
 			make(m, k, b);
 	}
 	if (n->after != NULL)

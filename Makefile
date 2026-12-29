@@ -17,11 +17,13 @@ OBJS	= src/base.o src/url.o src/inflate.o src/net.o src/tls.o src/cert.o \
 	  src/hash.o src/cipher.o src/public.o src/picture.o src/jpeg.o \
 	  src/webp.o src/shape.o src/svg.o src/html.o src/css.o src/style.o src/boxes.o \
 	  src/layout.o src/lines.o src/flex.o src/grid.o src/table.o src/font.o \
-	  src/edit.o src/paint.o src/page.o src/keeper.o $(JS)
+	  src/edit.o src/paint.o src/page.o src/jsdom.o src/world.o \
+	  src/keeper.o $(JS)
 HDRS	= src/base.h src/cert.h src/colors.h src/crypto.h src/css.h src/cssint.h \
 	  src/curves.h src/dom.h src/edit.h src/entities.h src/font.h src/keeper.h src/layout.h src/layoutint.h \
 	  src/net.h src/page.h src/paint.h src/picture.h src/roots.h src/shape.h \
-	  src/js.h src/jsint.h src/tls.h src/unicode.h src/usual.h src/webptab.h
+	  src/js.h src/jsint.h src/tls.h src/unicode.h src/usual.h src/webptab.h \
+	  src/jsdom.h src/web.h src/world.h
 
 all: bryBrowser
 
@@ -33,6 +35,13 @@ bryBrowser: $(OBJS) src/main.o $(BDELIB)
 	$(CC) $(FLAGS) -c -o $@ $<
 
 $(OBJS) src/main.o: $(HDRS)
+
+# A script as a piece of text in C, without the space in front of its lines
+src/web.h: src/web.js
+	{ echo 'static const char web_js[] ='; sed -e 's/^[	]*//' \
+	    -e '/^\/\//d' -e '/^$$/d' -e 's/\\/\\\\/g' -e 's/"/\\"/g' \
+	    -e 's/??/?\\?/g' \
+	    -e 's/^/"/' -e 's/$$/\\n"/' src/web.js; echo ';'; } > $@
 
 # Python 3 and the openssl program are only needed for the tests.
 check: bryBrowser tests/try tests/js
@@ -70,6 +79,6 @@ install: bryBrowser
 	    $(DESTDIR)$(PREFIX)/share/bde/apps/
 
 clean:
-	rm -f bryBrowser $(OBJS) src/main.o
+	rm -f bryBrowser $(OBJS) src/main.o src/web.h
 
 .PHONY: all check install clean

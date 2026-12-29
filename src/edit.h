@@ -37,7 +37,9 @@ struct field {
 	struct edit edit;
 	bool checked;
 	struct node *option;	/* of a <select> */
-	bool changed;
+	bool changed;		/* by the user or a script, so that value="" is
+				 * no longer what counts */
+	bool typed;		/* since it has the focus */
 };
 
 enum field_kind {
@@ -53,6 +55,7 @@ const char *field_label(struct node *n, struct arena *a);	/* of a button */
 /* The text of an option of a <select> */
 char *option_text(const struct node *n);
 struct node *option_next(struct node *select, struct node *after);
+struct node *field_form(const struct node *n);	/* or NULL */
 bool field_off(struct node *n);		/* disabled */
 void field_reset(struct node *form, struct doc *d);
 /* Check a radio button, and none of the others with its name. */

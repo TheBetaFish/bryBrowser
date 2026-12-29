@@ -150,7 +150,11 @@ constant(struct cg *c, jsv v)
 	unsigned h, i;
 
 	if (c->nconsts * 2 >= c->hash_size) {
-		c->hash_size = c->hash_size > 0 ? c->hash_size * 2 : 32;
+		/* Others were added that aren't in here. */
+		do
+			c->hash_size = c->hash_size > 0 ? c->hash_size * 2 :
+			    32;
+		while (c->nconsts * 2 >= c->hash_size);
 		free(c->hash);
 		c->hash = xcalloc((size_t)c->hash_size, sizeof(*c->hash));
 		for (i = 0; i < (unsigned)c->nconsts; i++) {

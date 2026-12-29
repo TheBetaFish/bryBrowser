@@ -199,6 +199,23 @@ bool css_length(const struct style *st, struct span s, struct len *l);
 char *css_string(struct span s);	/* "text", without the quotes */
 char *css_url(struct span s);		/* url(...), or NULL */
 
+/* A selector to look for elements with, or NULL if it makes no sense */
+struct query;
+struct query *css_query(const char *text, size_t n);
+void css_query_free(struct query *q);
+/* Scope: what :scope is, or NULL */
+bool css_query_fits(const struct query *q, const struct doc *d,
+    const struct node *n, const struct node *scope);
+/* Is there such a property? */
+bool css_known(const char *name);
+/* The style's value for a property, as text. False if there's nothing. */
+bool css_value(const struct style *st, const char *name, float zoom,
+    struct buf *out);
+/* From edit.c: what fields are like now */
+bool css_checked(const struct node *n);
+bool css_empty(const struct node *n);
+const struct node *css_picked(const struct node *select);
+
 struct gradient {
 	bool radial;
 	float angle;			/* in degrees, 0 is up */
