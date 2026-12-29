@@ -121,6 +121,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
         elif p == '/slow':
             time.sleep(1)
             self.answer('slow works')
+        elif p == '/late':
+            self.answer('<title>Late</title><style>body{margin:0}img{display:'
+                        'block;width:100px;height:auto}</style>'
+                        '<img src="/late.svg" width=200 height=100 alt="Not '
+                        'here yet">')
+        elif p == '/late.svg':
+            time.sleep(1)
+            self.answer('<svg xmlns="http://www.w3.org/2000/svg" width="200" '
+                        'height="100"><rect width="200" height="100"/></svg>',
+                        'image/svg+xml')
         elif p == '/sneaky':
             self.answer('<title>S</title><img src="file:///etc/passwd">'
                         '<link rel=stylesheet href="file:///etc/passwd">'

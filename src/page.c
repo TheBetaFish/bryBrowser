@@ -1050,15 +1050,20 @@ got_entry(struct entry *e, struct request *r, struct page *const *all, int n)
 		p->need_draw = true;
 		for (d = p->doc->root; d != NULL; d = node_next(d, NULL)) {
 			const struct style *st = d->style;
+			const char *alt;
 
 			if (d->pic_url == NULL || strcmp(d->pic_url, e->url) !=
 			    0)
 				continue;
 			d->pic = e->pic;
 			d->pic_failed = e->failed;
-			/* Nothing moves if its size was known. */
+			alt = node_attr(d, "alt");
+			/* Nothing moves if its size was known. But unless both
+			 * sides were given, its text has stood in for it, and
+			 * has to go. */
 			if (st == NULL || !len_is(st->width) || (!len_is(
-			    st->height) && st->ratio == 0) || e->failed)
+			    st->height) && (st->ratio == 0 || (alt != NULL &&
+			    *alt != '\0'))) || e->failed)
 				p->need_layout = true;
 		}
 	}

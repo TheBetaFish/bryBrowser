@@ -34,6 +34,12 @@ try /cut "only a part"
 try /slow "slow works"
 try /sneaky "sneaky"
 try /nothing "Nothing here"
+# A picture's text has to go when the picture comes, even if nothing moves.
+got=$("$prog" -t "http://127.0.0.1:$port/late" 2>&1)
+n=$((n + 1))
+case $got in
+*"Not here yet"*) echo "not ok: /late: the text stayed"; bad=$((bad + 1));;
+esac
 got=$("$prog" -t "http://127.0.0.1:1/" 2>&1)
 n=$((n + 1))
 case $got in *"can't be shown"*) ;; *) echo "not ok: $got"; bad=$((bad + 1));; esac
