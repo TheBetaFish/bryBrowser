@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<!-- SPDX-License-Identifier: 0BSD -->
+<title>All sorts of things</title>
+<pre id=o></pre>
+<script>
+'use strict';
+let n = 0;
+const say = (...v) => { o.textContent += ++n + ' ' + v.map(x => typeof x ===
+	'string' ? x : JSON.stringify(x)).join(' ') + '\n'; };
+const wait = ms => new Promise(ok => setTimeout(ok, ms));
+const name = async f => {
+	try {
+		return await f();
+	} catch (e) {
+		return e.name;
+	}
+};
+(async () => {
+	// Locks
+	const order = [], hold = (k, how) => navigator.locks.request('a', how,
+		async l => {
+		order.push(k + ' ' + l.mode);
+		await wait(20);
+		order.push(k + ' ends');
+		return k;
+	});
+	const all = [hold(1, {}), hold(2, { mode: 'shared' }), hold(3, { mode:
+		'shared' }), hold(4, {})];
+	say(await navigator.locks.request('a', { ifAvailable: true }, l => l),
+		await navigator.locks.request('b', { ifAvailable: true }, l =>
+		l.name));
+	const q = await navigator.locks.query();
+	say(q.held.map(l => l.name), q.pending.length);
+	say(await Promise.all(all), order);
+	const stop = new AbortController(), first = hold(5, {});
+	const late = name(() => navigator.locks.request('a', { signal: stop
+		.signal }, () => 'never'));
+	stop.abort();
+	say(await late, await first, await hold(6, {}));
+	say(await name(() => navigator.locks.request('a', () => { throw new
+		RangeError(); })));
+
+	// Packing
+	const text = 'Some text, '.repeat(10000);
+	for (const k of ['gzip', 'deflate', 'deflate-raw']) {
+		const s = new Blob([text]).stream().pipeThrough(new
+			CompressionStream(k)).pipeThrough(new DecompressionStream(
+			k));
+		say(k, await new Response(s).text() === text);
+	}
+	const gz = Uint8Array.fromBase64(
+		'H4sIAAAAAAACA8tIzcnJVyjPL8pJAQCFEUoNCwAAAA==');
+	say(await new Response(new Blob([gz]).stream().pipeThrough(new
+		DecompressionStream('gzip'))).text());
+	say(await name(() => new Response(new Blob(['no']).stream().pipeThrough(
+		new DecompressionStream('gzip'))).text()), await name(() => new
+		CompressionStream('zip')));
+
+	// Bytes as text
+	const b = Uint8Array.of(0, 1, 250, 255, 62);
+	say(b.toBase64(), b.toBase64({ alphabet: 'base64url', omitPadding: true }),
+		b.toHex(), [...Uint8Array.fromHex('00ff')], [...Uint8Array
+		.fromBase64('__8', { alphabet: 'base64url' })], await name(() =>
+		Uint8Array.fromHex('0')));
+	say(await Array.fromAsync((async function* () { yield 1; yield 2; })(), x =>
+		x * 2), await Array.fromAsync([Promise.resolve(3)]));
+
+	// The clipboard
+	const item = new ClipboardItem({ 'text/plain': Promise.resolve('x'),
+		'text/html': new Blob(['<b>x</b>'], { type: 'text/html' }) });
+	say(item.types, await (await item.getType('text/plain')).text(), await name(
+		() => item.getType('a/b')));
+	const d = new DataTransfer();
+	d.setData('text', 'a');
+	d.items.add('<b>', 'text/html');
+	d.items.add(new File(['x'], 'x.txt'));
+	say(d.types, d.files.length, d.items.length, d.items[0].kind, d.items[2]
+		.getAsFile().name, d.getData('text/html'), d.files[0].name);
+	d.items[0].getAsString(s => say('as a string', s));
+	await wait(10);
+
+	say(Notification.permission, await Notification.requestPermission());
+	say(await scheduler.postTask(() => 5), await scheduler.yield() ?? 'yielded');
+	say(navigator.userActivation.isActive, await navigator.storage.persisted(),
+		await document.hasStorageAccess());
+	const drop = Symbol.dispose;
+	say(String(drop), { [drop]() { return 1; } }[drop]());
+})().catch(e => say('wrong:', e.name, e.message, e.stack));
+</script>

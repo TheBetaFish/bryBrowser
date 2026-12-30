@@ -1269,6 +1269,27 @@ FN(fn_copy)
 	return JS_UNDEF;
 }
 
+/* inflate(bytes, one of INFLATE_...): a buffer, or null */
+FN(fn_inflate)
+{
+	const struct js_typed *x = js_is(ARG(0), OBJ_TYPED) ? js_ptr(ARG(0)) :
+	    NULL;
+	struct buf out = { 0 };
+	struct js_bytes *b;
+
+	(void)self;
+	if (x == NULL || !inflate(x->buf->p + x->at, x->n, (int)js_to_num(J,
+	    ARG(1)), &out, (size_t)256 << 20)) {
+		buf_free(&out);
+		return JS_NULL;
+	}
+	b = js_buffer(J, out.n);
+	if (out.n > 0)
+		memcpy(b->p, out.p, out.n);
+	buf_free(&out);
+	return js_from_obj(b);
+}
+
 /* Which of two pieces of bytes comes first: -1, 0, 1 */
 FN(fn_order)
 {
@@ -1500,6 +1521,7 @@ begin(js *J, void *with)
 		{ "blob", fn_blob, 3, 0, 0 }, { "ask", fn_ask, 3, 0, 0 },
 		{ "copy", fn_copy, 1, 0, 0 },
 		{ "random", fn_random, 1, 0, 0 }, { "order", fn_order, 2, 0, 0 },
+		{ "inflate", fn_inflate, 2, 0, 0 },
 		{ "encode", fn_encode, 1, 0, 0 },
 		{ "decode", fn_decode, 4, 0, 0 },
 		{ "media", fn_media, 1, 0, 0 },

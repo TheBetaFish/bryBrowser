@@ -10,7 +10,8 @@
 
 /* For FROM_KEEP: a number for the answer, a lock's number, a, b, and a list */
 enum {
-	KEEP_LOCK,		/* a: to write; b: for who's in the way; what's
+	KEEP_LOCK,		/* a: 1 to write, 2 only if it's free now, or
+				 * else it's answered with 2; b: for who's in the way; what's
 				 * locked. Answered once it is; the lock has the
 				 * answer's number */
 	KEEP_GET,		/* a: KEEP_...; b: how many; from, to. Answered

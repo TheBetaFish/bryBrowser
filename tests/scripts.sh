@@ -6,7 +6,7 @@ b=$1; d=$(dirname "$0"); n=0
 all="scripts moving paths canvas letters edit idb extra"
 t=$(mktemp -d)
 one() {
-	"$b" -w 2500 -t "$d/$1.html" 2>/dev/null | sed -n '/^1 /,$p' > "$t/$1"
+	"$b" -w 2500 -t "$d/$1.html" 2>/dev/null | sed -n '/^1 [^ ]* /,$p' > "$t/$1"
 	# What's after it on the page doesn't matter.
 	case $(cat "$t/$1") in
 	"$(cat "$d/$1.txt")"*) ;;

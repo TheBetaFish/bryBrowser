@@ -499,8 +499,8 @@ vault_of(const char *jar)
 
 /* False if it can't have one */
 static bool
-lock_new(struct tab *t, struct vault *v, int id, bool write, int note, int n,
-    struct reader *r)
+lock_new(struct tab *t, struct vault *v, int id, bool write, bool now, int note,
+    int n, struct reader *r)
 {
 	struct lock *l, **at, *k;
 	int i, mine = 0;
@@ -530,6 +530,11 @@ lock_new(struct tab *t, struct vault *v, int id, bool write, int note, int n,
 		all_read(v);
 	*at = l;
 	turns(v);
+	if (!l->mine && now) {
+		say(t, id, 2);
+		lock_free(v, l);
+		return true;
+	}
 	for (k = v->locks; k != l && !l->mine; k = k->next)
 		if (k->mine && k->t->live && in_the_way(k, l)) {
 			answer(k->t, k->id, KEPT_WANTED, note, 0);
@@ -651,8 +656,8 @@ vault_hear(struct tab *t, struct reader *r)
 		v = NULL;
 	else
 		v = vault_of(t->jar);
-	if (what == KEEP_LOCK && (v == NULL || !lock_new(t, v, id, a != 0, most,
-	    n, r)))
+	if (what == KEEP_LOCK && (v == NULL || !lock_new(t, v, id, a & 1, a & 2,
+	    most, n, r)))
 		say(t, id, 1);
 	if (v == NULL || what == KEEP_LOCK)
 		return;

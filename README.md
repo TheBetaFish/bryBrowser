@@ -84,7 +84,8 @@ for your bank.
 ## What it remembers
 
 Bookmarks, where you were, the tabs that were open, cookies, and what sites keep
-with `localStorage`: so you stay signed in, and find everything as you left it.
+with `localStorage` and IndexedDB: so you stay signed in, and find everything as
+you left it.
 It's all in `~/.config/bryBrowser`, which only you can read, but it isn't
 encrypted. Pictures and other files of sites are only kept until it's closed.
 
@@ -110,4 +111,5 @@ that.
   ones take their time.
 - CSS: turning in 3D, blend modes, round corners for what's in a box that cuts
   things off, and right-to-left text
-- For what sites keep: IndexedDB, and private windows
+- Private windows
+- In what pages let you edit: input methods for other scripts, and dragging text

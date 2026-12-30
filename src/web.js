@@ -62,6 +62,15 @@ function closed(key) {
 	if (key !== TRUSTED)
 		throw new TypeError('Illegal constructor');
 }
+// Something that's made when it's needed for the first time
+const onceMade = make => {
+	let v;
+	return () => v ??= make();
+};
+const giveAll = (o, all) => {
+	for (const k in all)
+		hidden(o, k, all[k]);
+};
 function lazy(o, name, make) {
 	get(o, name, function () {
 		const v = make.call(this);
@@ -3698,9 +3707,11 @@ function ruleList(all, sheet) {
 	l.item = i => l[i] ?? null;
 	return l;
 }
-class CSSStyleSheet {
+class StyleSheet {}
+class CSSStyleSheet extends StyleSheet {
 	#rules = null; #from; #users = new Set();
 	constructor(how) {
+		super();
 		const el = how instanceof Element ? how : null;
 		hidden(this, 'ownerNode', el);
 		this.#from = el ? $.sheetText(el) : '';
@@ -4019,7 +4030,10 @@ class Document extends Node {
 			this.body?.appendChild(f);
 	}
 	writeln(...all) { this.write(...all, '\n'); }
-	hasStorageAccess() { return Promise.resolve(false); }
+	hasStorageAccess() { return Promise.resolve(window.top === window); }
+	requestStorageAccess() {
+		return window.top === window ? Promise.resolve() : refused();
+	}
 	startViewTransition(f) {
 		const r = Promise.resolve(typeof f === 'function' ? f() :
 			f?.update?.());
@@ -7334,6 +7348,68 @@ class TextDecoderStream extends TransformStream {
 	get fatal() { return this.#d.fatal; }
 	get ignoreBOM() { return this.#d.ignoreBOM; }
 }
+// Packing is allowed to not make anything smaller, and here it doesn't.
+const packs = { 'deflate-raw': 0, deflate: 1, gzip: 2 };
+const packKind = k => own(packs, k) ? packs[k] : (() => { throw new TypeError(
+	`Unsupported compression format: '${k}'`); })();
+const crcs = onceMade(() => Uint32Array.from({ length: 256 }, (v, i) => {
+	for (let k = 0; k < 8; k++)
+		i = i & 1 ? i >>> 1 ^ 0xedb88320 : i >>> 1;
+	return i;
+}));
+class CompressionStream extends TransformStream {
+	constructor(name) {
+		const how = packKind(text(name)), all = crcs();
+		let crc = -1, a = 1, b = 0, size = 0;
+		super({ start(c) {
+			if (how)
+				c.enqueue(Uint8Array.from(how === 1 ? [0x78, 1] : [31,
+					139, 8, 0, 0, 0, 0, 0, 0, 255]));
+		}, transform(v, c) {
+			v = bytes(v);
+			if (!v)
+				throw new TypeError('That is no BufferSource.');
+			size += v.length;
+			for (const x of how === 2 ? v : [])
+				crc = crc >>> 8 ^ all[(crc ^ x) & 255];
+			for (const x of how === 1 ? v : []) {
+				a = (a + x) % 65521;
+				b = (b + a) % 65521;
+			}
+			for (let i = 0; i < v.length; i += 65535) {
+				const part = v.slice(i, i + 65535), n = part.length;
+				c.enqueue(Uint8Array.of(0, n & 255, n >> 8, ~n & 255,
+					~n >> 8 & 255));
+				c.enqueue(part);
+			}
+		}, flush(c) {
+			const low = n => [n & 255, n >> 8 & 255, n >> 16 & 255, n >>>
+				24];
+			c.enqueue(Uint8Array.from([1, 0, 0, 255, 255, ...how === 2 ?
+				[...low(~crc), ...low(size)] : how ? [b >> 8, b &
+				255, a >> 8, a & 255] : []]));
+		} });
+	}
+}
+class DecompressionStream extends TransformStream {
+	constructor(name) {
+		const how = packKind(text(name)), all = [];
+		super({ transform(v) {
+			v = bytes(v);
+			if (!v)
+				throw new TypeError('That is no BufferSource.');
+			all.push(v.slice());
+		}, flush(c) {
+			const b = $.inflate(new Uint8Array(bytesOf(new Blob(all))),
+				how);
+			if (!b)
+				throw new TypeError('The compressed data was not ' +
+					'valid.');
+			if (b.byteLength)
+				c.enqueue(new Uint8Array(b));
+		} });
+	}
+}
 class TextEncoderStream extends TransformStream {
 	constructor() {
 		let half = '';		// of a pair that was cut in two
@@ -9940,6 +10016,75 @@ function vaultSays(what, id, code, all) {
 	f?.({ code, list: all });
 }
 
+// Locks for scripts: the same ones, with other names. Each one is open as long as
+// what was asked for takes.
+class Lock {
+	constructor(key, name, mode) {
+		closed(key);
+		hidden(this, KEEP, { name, mode });
+	}
+	get name() { return this[KEEP].name; }
+	get mode() { return this[KEEP].mode; }
+}
+const locksHeld = new Set(), locksWanted = new Set();
+class LockManager {
+	constructor(key) { closed(key); }
+	async request(name, how, f) {
+		if (f === undefined)
+			[how, f] = [{}, how];
+		name = text(name);
+		if (typeof f !== 'function')
+			throw new TypeError('The callback is not a function.');
+		const mode = how?.mode ?? 'exclusive', signal = how?.signal;
+		if (mode !== 'exclusive' && mode !== 'shared')
+			throw new TypeError(`'${mode}' is not a valid LockMode.`);
+		if (name[0] === '-' || how?.steal)
+			fail('NotSupportedError', 'Such locks are not supported.');
+		signal?.throwIfAborted();
+		mayKeep();
+		const got = askVault(KEEP_LOCK, 0, (mode === 'shared' ? 0 : 1) | (
+			how?.ifAvailable ? 2 : 0), 0, [joined(utf8('L'), keyBytes(
+			name))]), lock = asks;
+		const free = () => { askVault(KEEP_END, lock, 1, 0, []); };
+		const me = new Lock(TRUSTED, name, mode);
+		locksWanted.add(me);
+		try {
+			const { code } = await (signal ? Promise.race([got, new
+				Promise((ok, no) => signal.addEventListener(
+				'abort', () => no(signal.reason), { once: true }))
+				]) : got);
+			if (code === 1)
+				fail('SecurityError', 'This page may not have ' +
+					'locks.');
+			if (code)
+				return await f(null);
+		} catch (e) {
+			free();
+			throw e;
+		} finally {
+			locksWanted.delete(me);
+		}
+		locksHeld.add(me);
+		try {
+			return await f(me);
+		} finally {
+			locksHeld.delete(me);
+			free();
+		}
+	}
+	async query() {
+		const all = s => [...s].map(({ name, mode }) => ({ name, mode,
+			clientId: '' }));
+		return { held: all(locksHeld), pending: all(locksWanted) };
+	}
+}
+class StorageManager {
+	constructor(key) { closed(key); }
+	estimate() { return Promise.resolve({ quota: 80 * 2 ** 20, usage: 0 }); }
+	persist() { return Promise.resolve(false); }
+	persisted() { return Promise.resolve(false); }
+}
+
 // What the window says of all these
 function told(what, who, id, name2, a, b, c) {
 	switch (what) {
@@ -10166,6 +10311,79 @@ class Performance extends EventTarget {
 }
 const performance = new Performance(TRUSTED);
 
+class Scheduler {
+	postTask(f, how) {
+		return new Promise((ok, no) => {
+			how?.signal?.throwIfAborted();
+			const t = window.setTimeout(() => {
+				try {
+					ok(f());
+				} catch (e) {
+					no(e);
+				}
+			}, +how?.delay || 0);
+			how?.signal?.addEventListener('abort', () => {
+				window.clearTimeout(t);
+				no(how.signal.reason);
+			});
+		});
+	}
+	yield() { return new Promise(later); }
+}
+// Newer parts of the language
+giveAll(Array, { async fromAsync(all, f, self) {
+	const out = [];
+	let i = 0;
+	if (all[Symbol.asyncIterator] || all[Symbol.iterator])
+		for await (const v of all)
+			out.push(f ? await f.call(self, v, i++) : v);
+	else
+		for (; i < all.length; i++)
+			out.push(f ? await f.call(self, await all[i], i) : await
+				all[i]);
+	return out;
+} });
+const plain64 = (s, how) => how?.alphabet === 'base64url' ? s.replace(/-/g, '+')
+	.replace(/_/g, '/') : s;
+giveAll(Uint8Array, {
+	fromBase64(s, how) {
+		if (typeof s !== 'string')
+			throw new TypeError('That is no string.');
+		if (how?.alphabet === 'base64url' && /[+/]/.test(s))
+			throw new SyntaxError('That is no base64url.');
+		try {
+			return Uint8Array.from(window.atob(plain64(s, how)), c => c
+				.charCodeAt(0));
+		} catch {
+			throw new SyntaxError('That is no base64.');
+		}
+	},
+	fromHex(s) {
+		if (typeof s !== 'string')
+			throw new TypeError('That is no string.');
+		if (s.length % 2 || /[^\da-f]/i.test(s))
+			throw new SyntaxError('That is no hexadecimal string.');
+		return Uint8Array.from(s.match(/../g) ?? [], x => parseInt(x, 16));
+	},
+});
+giveAll(Uint8Array.prototype, {
+	toBase64(how) {
+		let s = '';
+		for (let i = 0; i < this.length; i += 999)
+			s += window.btoa(String.fromCharCode(...this.subarray(i, i +
+				999)));
+		if (how?.alphabet === 'base64url')
+			s = s.replace(/\+/g, '-').replace(/\//g, '_');
+		return how?.omitPadding ? s.replace(/=+$/, '') : s;
+	},
+	toHex() {
+		return AP.map.call(this, c => c.toString(16).padStart(2, '0')).join(
+			'');
+	},
+});
+for (const k of ['dispose', 'asyncDispose'])
+	defineProperty(Symbol, k, { value: Symbol('Symbol.' + k) });
+
 class Navigator {
 	constructor(key) { closed(key); }
 	get userAgent() { return $.agent; }
@@ -10194,6 +10412,9 @@ class Navigator {
 	get plugins() { return none; }
 	get mimeTypes() { return none; }
 	get clipboard() { return clipboard; }
+	get locks() { return locks; }
+	get storage() { return storageOf; }
+	get userActivation() { return activation; }
 	get permissions() { return permissions; }
 	javaEnabled() { return false; }
 	sendBeacon(url, data = null) {
@@ -10209,9 +10430,64 @@ const none = freeze({ length: 0, item: () => null, namedItem: () => null,
 	refresh: nothing, [Symbol.iterator]: () => [].values() });
 const refused = () => Promise.reject(new DOMException('Not allowed.',
 	'NotAllowedError'));
-const clipboard = {
-	writeText(s) { $.copy(text(s)); return Promise.resolve(); },
-	readText: refused, read: refused, write: refused };
+class ClipboardItem {
+	constructor(all, how) {
+		hidden(this, KEEP, { ...all });
+		hidden(this, 'presentationStyle', how?.presentationStyle ??
+			'unspecified');
+		if (!this.types.length)
+			throw new TypeError('Empty dictionary argument');
+	}
+	get types() { return freeze(Object.keys(this[KEEP])); }
+	async getType(k) {
+		if (!own(this[KEEP], k))
+			fail('NotFoundError', `The type '${k}' was not found`);
+		const v = await this[KEEP][k];
+		return v instanceof Blob ? v : new Blob([v], { type: k });
+	}
+	static supports(k) { return k === 'text/plain'; }
+}
+class Clipboard extends EventTarget {
+	constructor(key) {
+		super();
+		closed(key);
+	}
+	async writeText(s) { $.copy(text(s)); }
+	async write(all) {
+		for (const x of all)
+			if (x.types.includes('text/plain'))
+				return $.copy(await (await x.getType('text/plain'))
+					.text());
+		fail('NotAllowedError', 'Only text can be copied here.');
+	}
+	readText() { return refused(); }
+	read() { return refused(); }
+}
+const clipboard = new Clipboard(TRUSTED), locks = new LockManager(TRUSTED),
+	storageOf = new StorageManager(TRUSTED);
+// When the user did something here the last time
+let lastDone = -Infinity;
+class UserActivation {
+	constructor(key) { closed(key); }
+	get hasBeenActive() { return lastDone > 0; }
+	get isActive() { return performance.now() - lastDone < 5000; }
+}
+const activation = new UserActivation(TRUSTED);
+class Notification extends EventTarget {
+	constructor(title) {
+		super();
+		assign(this, { title: text(title), body: '' });
+		later(() => dispatch(this, new Event('error'), true));
+	}
+	static get permission() { return 'denied'; }
+	static requestPermission(f) {
+		f?.('denied');
+		return Promise.resolve('denied');
+	}
+	static get maxActions() { return 0; }
+	close() {}
+}
+handlers(Notification.prototype, ['click', 'close', 'error', 'show']);
 const permissions = { query: how => Promise.resolve({ name: how?.name, state:
 	'denied', onchange: null, addEventListener: nothing,
 	removeEventListener: nothing }) };
@@ -10301,7 +10577,9 @@ give(Node, CharacterData, Text, CDATASection, Comment, Attr, NamedNodeMap,
 	WritableStreamDefaultController, TransformStream,
 	TransformStreamDefaultController, CountQueuingStrategy,
 	ByteLengthQueuingStrategy, EventSource,
-	TextDecoderStream, TextEncoderStream, FormData, Headers, Request,
+	TextDecoderStream, TextEncoderStream, CompressionStream,
+	DecompressionStream, Lock, LockManager, StorageManager, Clipboard,
+	ClipboardItem, StyleSheet, UserActivation, Notification, FormData, Headers, Request,
 	Response, XMLHttpRequestEventTarget, XMLHttpRequestUpload,
 	XMLHttpRequest, WebSocket, MessagePort, MessageChannel,
 	BroadcastChannel, Worker, Storage, MediaQueryList, Crypto, SubtleCrypto,
@@ -10325,7 +10603,7 @@ const plainly = { document, navigator, history, customElements: new
 	Screen(TRUSTED), locationbar: new BarProp(), menubar: new BarProp(),
 	personalbar: new BarProp(), scrollbars: new BarProp(), statusbar: new
 	BarProp(), toolbar: new BarProp(), clientInformation: navigator,
-	external: {}, indexedDB: new IDBFactory(TRUSTED), isSecureContext: /^https:|^file:/.test(kin.own ? $.url(
+	external: {}, scheduler: new Scheduler(), indexedDB: new IDBFactory(TRUSTED), isSecureContext: /^https:|^file:/.test(kin.own ? $.url(
 	false) : origin), origin, crossOriginIsolated: false, frameElement:
 	null, opener: kin.opener ? otherWindow(OPENER, 0) : null, status: '',
 	closed: false };
@@ -10718,7 +10996,8 @@ if (working) {
 		TransformStreamDefaultController CountQueuingStrategy
 		ByteLengthQueuingStrategy WritableStream TransformStream
 		TextDecoderStream
-		TextEncoderStream FormData Headers Request Response
+		TextEncoderStream CompressionStream DecompressionStream Lock
+		LockManager StorageManager FormData Headers Request Response
 		XMLHttpRequestEventTarget XMLHttpRequestUpload XMLHttpRequest
 		IDBFactory IDBKeyRange IDBRequest IDBOpenDBRequest IDBDatabase
 		IDBTransaction IDBObjectStore IDBIndex IDBCursor
@@ -10808,6 +11087,7 @@ function fire(type, target, other, x, y, button, buttons, detail, m, key, code,
 		send(new PointerEvent('pointerup', { ...mouse, ...pointer }));
 		return send(new MouseEvent(type, mouse));
 	case 'click':
+		lastDone = performance.now();
 		return press(target ?? document.documentElement, new
 			PointerEvent(type, { ...mouse, ...pointer }), true,
 			true);
@@ -10819,6 +11099,7 @@ function fire(type, target, other, x, y, button, buttons, detail, m, key, code,
 		return send(new WheelEvent(type, { ...mouse, deltaX: dx, deltaY:
 			dy }));
 	case 'keydown': case 'keyup': case 'keypress': {
+		lastDone = performance.now();
 		const c = key.length !== 1 ? key : /[a-z]/i.test(key) ? 'Key' +
 			key.toUpperCase() : /\d/.test(key) ? 'Digit' + key :
 			key === ' ' ? 'Space' : ({ '-': 'Minus', '=': 'Equal',

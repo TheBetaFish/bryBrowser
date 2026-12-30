@@ -1,0 +1,19 @@
+1 null b
+2 ["a"] 3
+3 [1,2,3,4] ["1 exclusive","1 ends","2 shared","3 shared","2 ends","3 ends","4 exclusive","4 ends"]
+4 AbortError 5 6
+5 RangeError
+6 gzip true
+7 deflate true
+8 deflate-raw true
+9 hello world
+10 TypeError TypeError
+11 AAH6/z4= AAH6_z4 0001faff3e [0,255] [255,255] SyntaxError
+12 [2,4] [3]
+13 ["text/plain","text/html"] x NotFoundError
+14 ["text/plain","text/html","Files"] 1 3 string x.txt <b> x.txt
+15 as a string a
+16 denied denied
+17 5 yielded
+18 false false true
+19 Symbol(Symbol.dispose) 1
