@@ -483,7 +483,7 @@ tab_stop_loading(struct tab *t)
 	free(t->going);
 	t->going = NULL;
 	t->step = 0;
-	t->again = t->replace = false;
+	t->again = t->replace = t->renew = false;
 	tabs.changed = true;
 }
 
@@ -723,7 +723,7 @@ tab_reload(struct tab *t)
 	else if (starts(t->url, "about:"))
 		own_show(t, t->url, false);
 	else {
-		t->again = true;
+		t->again = t->renew = true;
 		tab_load(t, t->url, NULL, 0, NULL, NULL);
 	}
 }
@@ -879,6 +879,8 @@ tab_got(struct tab *t, struct request *r)
 	t->at += t->step;
 	t->step = 0;
 	t->again = t->replace = false;
+	t->newer = t->renew ? now_ms() : 0;
+	t->renew = false;
 	if (new || t->npast == 0)
 		q = past_add(t, final);
 	else {
@@ -1052,6 +1054,7 @@ hear_want(struct tab *t, struct reader *m, bool script)
 	w->id = id;
 	w->r = r;
 	w->f = f;
+	r->newer = script ? 0 : tab_top(t)->newer;
 	w->next = wanted;
 	wanted = w;
 	r->who = w;

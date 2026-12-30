@@ -3,6 +3,7 @@
 #include "cookies.h"
 #include "crypto.h"
 #include "keeper.h"
+#include "net.h"
 #include "vault.h"
 
 #include <pthread.h>
@@ -580,6 +581,7 @@ sites_forget(const char *host)
 	}
 	cookies_forget(host);
 	vault_forget(host);
+	net_forget(host);
 	for (i = 0; i < nsites; i++)
 		if (host == NULL || (url_split(site[i].origin, &u) && strcmp(
 		    site_of(u.host), site_of(host)) == 0))

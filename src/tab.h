@@ -72,6 +72,9 @@ struct tab {
 	char *going;		/* where to, while it's loading */
 	int step;		/* 0, or how far back or on it goes */
 	bool again;		/* a reload */
+	bool renew;		/* because the user wants that */
+	int64_t newer;		/* when it was, if this page came from one:
+				 * what it loads has to be newer */
 	bool replace;		/* the page that's there won't be in the past */
 	int refreshed;		/* times that it went on by itself */
 	bool asleep;		/* it was open the last time, but isn't yet */

@@ -109,7 +109,7 @@ fetch_file(const char *page, struct reader *m, int *id, char **why)
 		/* The other site has to agree. */
 		r->method = xstrdup("GET");
 		r->headers = xprintf("Origin: %s\r\n", origin);
-		r->blind = true;
+		r->blind = r->lasts = true;
 		free(origin);
 	}
 	return r;

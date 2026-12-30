@@ -6,7 +6,7 @@ no conditions. It's an app for BDE, bryairBSD's desktop.
 
 It isn't built on WebKit, Chromium or Firefox. All of this is its own code:
 
-- HTTP, cookies, compressed answers, and addresses
+- HTTP, the older 1.1 and HTTP/2, cookies, compressed answers, and addresses
 - reading HTML the way the standard says, broken pages included
 - JavaScript: the language itself, and what scripts can do with a page: change
   it, listen to the mouse and keys, load more, keep things, draw on a
@@ -51,7 +51,7 @@ tells the site you're at that this is Firefox, until you uncheck it there.
 
 `make check` runs the tests, and `make fuzz` builds a program that gives broken
 pages and pictures to it. `make fuzztls` does the same for certificates and
-encryption, and `make fuzztab` pits hostile pages' processes against the
+encryption, `make fuzzh2` for HTTP/2, and `make fuzztab` pits hostile pages' processes against the
 window. Python 3 and the `openssl` program are needed for the tests, but not for
 the browser.
 
@@ -71,8 +71,9 @@ goes for frames and workers, too: each has a process of its own, and the window
 passes on what they say to each other.
 
 Apps on bryairBSD run as root for now, so the browser gives that up before it
-loads anything, and goes on as `nobody`. A small helper stays behind, which only
-keeps the files below and opens new ones in `~/Downloads`.
+loads anything, and goes on as `nobody`. Two small helpers stay behind: one only
+keeps the files below and opens new ones in `~/Downloads`, the other only looks
+after `~/.cache/bryBrowser`.
 
 Encryption is TLS 1.3, or 1.2 with only the ciphers that are still safe. Servers
 have to prove who they are with a certificate that the system's own list
@@ -88,7 +89,14 @@ Bookmarks, where you were, the tabs that were open, cookies, and what sites keep
 with `localStorage` and IndexedDB: so you stay signed in, and find everything as
 you left it.
 It's all in `~/.config/bryBrowser`, which only you can read, but it isn't
-encrypted. Pictures and other files of sites are only kept until it's closed.
+encrypted.
+
+Pictures, fonts, style sheets and scripts are in `~/.cache/bryBrowser`, so that
+sites are there sooner the next time. That's only for what came encrypted and for
+as long as the site said; after that, the browser asks whether it's still the
+same. Each site has its own, so none can find out where else you've been. It takes
+up to 256 MB, what wasn't used for the longest time goes first, and you can delete
+the folder whenever you like.
 
 Cookies aren't sent along when a page loads something from another site, so those
 can't follow you around. Another site's frame gets cookies and `localStorage`
@@ -104,7 +112,7 @@ that.
   WOFF2 files that use more of Brotli's word list than `src/brotli.c` has (about
   one in twenty). Variable fonts only have their usual weight. Text in those, and
   where pages ask for a font of the computer, is in BDE's typeface.
-- Video, sound, AVIF and BMP, and HTTP/2
+- Video, sound, AVIF and BMP, and HTTP/3
 - Frames can talk to each other, but not reach into each other, even if they're
   from the same site. *Back* doesn't go back in a frame, only in the whole page.
 - For scripts: WebGL, WebAssembly, and service workers. A `var` that's new in an

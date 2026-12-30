@@ -5,10 +5,12 @@
 #include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <sys/time.h>
 #include <sys/un.h>
 #include <sys/wait.h>
 
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <grp.h>
@@ -27,7 +29,8 @@ enum { FILE_MOST = 200 * 1024 * 1024, NAME_MOST = 200, URL_MOST = 1 << 20,
 struct ask {
 	char what;		/* 'd' a download; 'r' read, 'w' write, 'n'
 				 * write without an answer, 'a' add to the end
-				 * without one, 'x' remove */
+				 * without one, 'x' remove. On the shelf: 'o'
+				 * open, 'n' the same, 'f' forget */
 	char name[NAME_MOST + 1];
 	uint32_t n;		/* how many bytes follow */
 };
@@ -38,7 +41,7 @@ struct answer {
 	uint32_t n;
 };
 
-static int link_fd = -1, visit_fd = -1;
+static int link_fd = -1, visit_fd = -1, shelf_fd = -1;
 
 char *
 keeper_name(const char *name)
@@ -317,6 +320,199 @@ keep(int fd, int listener, int visits, const char *folder,
 	_exit(0);
 }
 
+/* ---- The shelf ---- */
+
+#define SHELF_MOST ((off_t)256 << 20)
+
+struct book { off_t n; time_t used; char name[50]; };
+
+static bool
+shelf_name(const char *name, bool whole)
+{
+	size_t n = strlen(name), i;
+
+	for (i = 0; i < n; i++)
+		if (i == 16 ? name[i] != '-' : strchr("0123456789abcdef",
+		    name[i]) == NULL)
+			return false;
+	return whole ? n == 49 : n == 0 || n == 17;
+}
+
+static int
+by_use(const void *a, const void *b)
+{
+	const struct book *x = a, *y = b;
+
+	return x->used < y->used ? -1 : x->used > y->used;
+}
+
+/* What's there, in bytes. If it's too much, the oldest ones go. */
+static off_t
+shelf_tidy(int folder, const char *forget)
+{
+	int fd = openat(folder, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	DIR *d = fd >= 0 ? fdopendir(fd) : NULL;
+	struct book *all = NULL;
+	struct dirent *e;
+	struct stat st;
+	off_t sum = 0;
+	int n = 0, room = 0, i;
+
+	if (d == NULL) {
+		if (fd >= 0)
+			close(fd);
+		return 0;
+	}
+	while ((e = readdir(d)) != NULL) {
+		if (strcmp(e->d_name, "new") == 0) {	/* a half one */
+			unlinkat(folder, "new", 0);
+			continue;
+		}
+		if (!shelf_name(e->d_name, true) || fstatat(folder, e->d_name,
+		    &st, AT_SYMLINK_NOFOLLOW) != 0)
+			continue;
+		if (forget != NULL && strncmp(e->d_name, forget, strlen(
+		    forget)) == 0) {
+			unlinkat(folder, e->d_name, 0);
+			continue;
+		}
+		if (n == room) {
+			room = room > 0 ? room * 2 : 256;
+			all = xrealloc(all, sizeof(*all) * (size_t)room);
+		}
+		all[n].n = st.st_size;
+		all[n].used = st.st_mtime;
+		snprintf(all[n++].name, sizeof(all->name), "%s", e->d_name);
+		sum += st.st_size;
+	}
+	closedir(d);
+	if (sum > SHELF_MOST) {
+		qsort(all, (size_t)n, sizeof(*all), by_use);
+		for (i = 0; i < n && sum > SHELF_MOST / 4 * 3; i++)
+			if (unlinkat(folder, all[i].name, 0) == 0)
+				sum -= all[i].n;
+	}
+	free(all);
+	return sum;
+}
+
+static bool
+shelf_write(int folder, const char *name, const char *data, size_t n)
+{
+	struct statvfs v;
+	int fd;
+	bool ok;
+
+	/* Others need the room more. */
+	if (fstatvfs(folder, &v) != 0 || (uint64_t)v.f_bavail * v.f_frsize <
+	    ((uint64_t)512 << 20) + n)
+		return false;
+	unlinkat(folder, "new", 0);
+	fd = openat(folder, "new", O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW |
+	    O_CLOEXEC, 0600);
+	if (fd < 0)
+		return false;
+	ok = write_all(fd, data, n);
+	ok = close(fd) == 0 && ok && renameat(folder, "new", folder, name) ==
+	    0;
+	if (!ok)
+		unlinkat(folder, "new", 0);
+	return ok;
+}
+
+static void
+keep_shelf(int fd, int folder)
+{
+	off_t sum = shelf_tidy(folder, NULL);
+	struct ask q;
+	struct stat st;
+
+	while (read_all(fd, &q, sizeof(q))) {
+		q.name[NAME_MOST] = '\0';
+		if (!shelf_name(q.name, q.what != 'f') || q.n > FILE_MOST)
+			_exit(1);
+		if (q.what == 'o') {
+			struct answer a = { 0 };
+			int file = openat(folder, q.name, O_RDONLY | O_CLOEXEC |
+			    O_NOFOLLOW);
+
+			if (file < 0)
+				a.error = errno;
+			else
+				futimens(file, NULL);	/* it's in use */
+			answer(fd, &a, file);
+			if (file >= 0)
+				close(file);
+		} else if (q.what == 'n') {
+			char *data = xmalloc((size_t)q.n + 1);
+
+			if (!read_all(fd, data, q.n))
+				_exit(0);
+			if (fstatat(folder, q.name, &st, AT_SYMLINK_NOFOLLOW) !=
+			    0)
+				st.st_size = 0;
+			if (shelf_write(folder, q.name, data, q.n))
+				sum += (off_t)q.n - st.st_size;
+			free(data);
+			if (sum > SHELF_MOST)
+				sum = shelf_tidy(folder, NULL);
+		} else
+			sum = shelf_tidy(folder, q.name);
+	}
+	_exit(0);
+}
+
+/* It needs nothing but these. */
+static void
+close_others(const int *keep, int n)
+{
+	int i, k, most = (int)sysconf(_SC_OPEN_MAX);
+
+	for (i = 0; i < (most > 0 && most < 4096 ? most : 4096); i++) {
+		for (k = 0; k < n && keep[k] != i; k++)
+			;
+		if (k == n && i != 2)
+			close(i);
+	}
+}
+
+static void
+shelf_start(const char *home)
+{
+	const char *cache = getenv("XDG_CACHE_HOME");
+	char *path = cache != NULL && *cache == '/' ? xstrdup(cache) : xprintf(
+	    "%s/.cache", home), *in;
+	int fd[2], folder;
+	pid_t pid;
+
+	mkdir(path, 0700);
+	in = xprintf("%s/bryBrowser", path);
+	mkdir(in, 0700);
+	folder = open(in, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+	free(in);
+	free(path);
+	if (folder < 0)
+		return;
+	if (socketpair(AF_UNIX, SOCK_STREAM, 0, fd) == 0) {
+		fcntl(fd[0], F_SETFD, FD_CLOEXEC);
+		fcntl(fd[1], F_SETFD, FD_CLOEXEC);
+		pid = fork();
+		if (pid == 0) {
+			close_others((int[]){ fd[1], folder }, 2);
+			signal(SIGINT, SIG_IGN);
+			signal(SIGTERM, SIG_IGN);	/* with the browser */
+			signal(SIGHUP, SIG_IGN);
+			keep_shelf(fd[1], folder);
+		}
+		close(fd[1]);
+		if (pid < 0)
+			close(fd[0]);
+		else
+			shelf_fd = fd[0];
+	}
+	close(folder);
+}
+
 void
 keeper_nobody(void)
 {
@@ -439,14 +635,8 @@ keeper_start(const char *url, const void *data, size_t n)
 		fcntl(fd[1], F_SETFD, FD_CLOEXEC);
 		pid = fork();
 		if (pid == 0) {
-			int i, most = (int)sysconf(_SC_OPEN_MAX);
-
-			/* It needs nothing but its end of the lines. */
-			for (i = 0; i < (most > 0 && most < 4096 ? most :
-			    4096); i++)
-				if (i != fd[1] && i != 2 && i != lock && i !=
-				    listener && i != visits[1])
-					close(i);
+			close_others((int[]){ fd[1], lock, listener,
+			    visits[1] }, 4);
 			signal(SIGINT, SIG_IGN);
 			signal(SIGTERM, SIG_IGN);	/* with the browser */
 			signal(SIGHUP, SIG_IGN);
@@ -459,6 +649,8 @@ keeper_start(const char *url, const void *data, size_t n)
 		else
 			link_fd = fd[0];
 	}
+	if (alone)
+		shelf_start(home);
 	if (listener >= 0)
 		close(listener);
 	if (visits[1] >= 0)
@@ -501,8 +693,8 @@ keeper_visit(char **url, struct buf *data)
 }
 
 static bool
-ask(const struct ask *q, const void *more, size_t n, struct answer *a,
-    int *file)
+ask(int *to, const struct ask *q, const void *more, size_t n,
+    struct answer *a, int *file)
 {
 	struct iovec v = { a, sizeof(*a) };
 	union {
@@ -515,17 +707,17 @@ ask(const struct ask *q, const void *more, size_t n, struct answer *a,
 	ssize_t r;
 
 	*file = -1;
-	if (link_fd < 0 || !write_all(link_fd, q, sizeof(*q)) ||
-	    !write_all(link_fd, more, n)) {
+	if (*to < 0 || !write_all(*to, q, sizeof(*q)) || !write_all(*to, more,
+	    n)) {
 		errno = EPIPE;
 		return false;
 	}
-	while ((r = recvmsg(link_fd, &m, 0)) < 0 && errno == EINTR)
+	while ((r = recvmsg(*to, &m, MSG_CMSG_CLOEXEC)) < 0 && errno == EINTR)
 		;
-	if (r <= 0 || ((size_t)r < sizeof(*a) && !read_all(link_fd, (char *)a +
+	if (r <= 0 || ((size_t)r < sizeof(*a) && !read_all(*to, (char *)a +
 	    r, sizeof(*a) - (size_t)r))) {
-		close(link_fd);
-		link_fd = -1;
+		close(*to);
+		*to = -1;
 		errno = EPIPE;
 		return false;
 	}
@@ -554,7 +746,7 @@ file_ask(char what, const char *name, const void *data, size_t n,
 	if (what == 'n' || what == 'a' || what == 'x')
 		return link_fd >= 0 && write_all(link_fd, &q, sizeof(q)) &&
 		    write_all(link_fd, data, n);
-	return ask(&q, data, n, a, &file);
+	return ask(&link_fd, &q, data, n, a, &file);
 }
 
 char *
@@ -614,7 +806,7 @@ keeper_download(const char *name, const void *data, size_t n)
 	q.what = 'd';
 	snprintf(q.name, sizeof(q.name), "%s", clean);
 	free(clean);
-	if (!ask(&q, "", 0, &a, &file) || file < 0)
+	if (!ask(&link_fd, &q, "", 0, &a, &file) || file < 0)
 		return NULL;
 	if (!write_all(file, data, n))
 		e = errno;
@@ -626,4 +818,50 @@ keeper_download(const char *name, const void *data, size_t n)
 	}
 	a.name[NAME_MOST] = '\0';
 	return xstrdup(a.name);
+}
+
+int
+keeper_shelf_open(const char *name)
+{
+	struct ask q;
+	struct answer a;
+	int file;
+
+	if (shelf_fd < 0)
+		return -1;
+	memset(&q, 0, sizeof(q));
+	q.what = 'o';
+	snprintf(q.name, sizeof(q.name), "%s", name);
+	ask(&shelf_fd, &q, "", 0, &a, &file);
+	return file;
+}
+
+static void
+shelf_say(char what, const char *name, const void *data, size_t n)
+{
+	struct ask q;
+
+	if (shelf_fd < 0 || n > FILE_MOST)
+		return;
+	memset(&q, 0, sizeof(q));
+	q.what = what;
+	snprintf(q.name, sizeof(q.name), "%s", name);
+	q.n = (uint32_t)n;
+	if (!write_all(shelf_fd, &q, sizeof(q)) || !write_all(shelf_fd, data,
+	    n)) {
+		close(shelf_fd);
+		shelf_fd = -1;
+	}
+}
+
+void
+keeper_shelf_put(const char *name, const void *data, size_t n)
+{
+	shelf_say('n', name, data, n);
+}
+
+void
+keeper_shelf_forget(const char *start)
+{
+	shelf_say('f', start, "", 0);
 }

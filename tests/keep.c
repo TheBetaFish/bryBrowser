@@ -307,6 +307,10 @@ main(void)
 	}
 	snprintf(path, sizeof(path), "%s/.config", home);
 	rmdir(path);
+	snprintf(path, sizeof(path), "%s/.cache/bryBrowser", home);
+	rmdir(path);
+	snprintf(path, sizeof(path), "%s/.cache", home);
+	rmdir(path);
 	rmdir(home);
 	if (wrong == 0)
 		printf("what's remembered is fine\n");

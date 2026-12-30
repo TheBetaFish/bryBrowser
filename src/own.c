@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: 0BSD */
 #include "own.h"
+#include "net.h"
 #include "recall.h"
 
 #include <stdio.h>
@@ -288,6 +289,7 @@ forget_page(struct buf *b, const char *url)
 
 	if (past) {
 		been_forget();
+		net_forget(NULL);	/* It tells, too. */
 		if (own_forgot_past != NULL)
 			own_forgot_past();
 	}

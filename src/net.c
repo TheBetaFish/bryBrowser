@@ -23,6 +23,7 @@
 #include "netint.h"
 #include "picture.h"
 #include "recall.h"
+#include "shelf.h"
 #include "tls.h"
 
 enum {
@@ -711,13 +712,37 @@ keep_said(struct request *r, const char *v)
 {
 	const char *age = find_in(v, "max-age=");
 
+	r->never = r->never || find_in(v, "no-store") != NULL;
+	r->said = true;
 	if (find_in(v, "no-store") != NULL || find_in(v, "no-cache") != NULL) {
 		r->keeps = 0;
 		r->aged = true;
 	} else if (age != NULL && !r->aged) {
-		r->keeps = strtol(age + 8, NULL, 10);
+		r->keeps = strtoll(age + 8 + (age[8] == '"'), NULL, 10);
 		r->aged = true;
 	}
+}
+
+/* Is it only for those who asked in the same way? What's always the same here,
+ * or part of the key, doesn't matter. */
+static bool
+only_for_some(const char *v)
+{
+	static const char *const fine[] = { "accept", "accept-encoding",
+	    "accept-language", "origin", "referer", "user-agent" };
+	size_t n;
+	int i;
+
+	for (; *(v += strspn(v, " ,")) != '\0'; v += n) {
+		n = strcspn(v, " ,");
+		for (i = 0; i < COUNT(fine) && !same_n(v, n, fine[i]); i++)
+			;
+		/* "sec-..." and others that bryBrowser doesn't send */
+		if (i == COUNT(fine) && (same_n(v, n, "cookie") || same_n(v, n,
+		    "*")))
+			return true;
+	}
+	return false;
 }
 
 /* Undo what the server did to make it smaller. */
@@ -758,6 +783,7 @@ ask_once(struct request *r, const char *url, bool post, bool fresh,
 	struct buf ask = { 0 }, line = { 0 }, heads = { 0 };
 	char key[300], *location = NULL, *packed = NULL;
 	size_t most = HEAD_MOST, length = SIZE_MAX;
+	int64_t age = 0;
 	bool chunked = false, keep = true, ok, secure;
 	struct conn *c = NULL;
 	struct url u, proxy, outer;
@@ -806,6 +832,8 @@ ask_once(struct request *r, const char *url, bool post, bool fresh,
 		cookies_add(&ask, &u, cross, post, within);
 	if (r->headers != NULL)
 		buf_str(&ask, r->headers);
+	if (r->old != NULL)
+		shelf_ask(r->old, &ask);
 	if (r->referrer != NULL) {
 		struct url from;
 
@@ -880,8 +908,20 @@ ask_once(struct request *r, const char *url, bool post, bool fresh,
 					    within);
 			} else if (same_n(line.p, n, "cache-control"))
 				keep_said(r, v);
-			else if (same_n(line.p, n, "expires") && !r->aged)
+			else if (same_n(line.p, n, "expires") && !r->aged) {
 				r->keeps = date_read(v) - time(NULL);
+				r->said = true;
+			} else if (same_n(line.p, n, "age"))
+				age = strtoll(v, NULL, 10);
+			else if (same_n(line.p, n, "vary"))
+				r->never = r->never || only_for_some(v);
+			else if (same_n(line.p, n, "etag")) {
+				free(r->etag);
+				r->etag = xstrdup(v);
+			} else if (same_n(line.p, n, "last-modified")) {
+				free(r->changed);
+				r->changed = xstrdup(v);
+			}
 			else if (same_n(line.p, n, "content-disposition") &&
 			    starts(v, "attachment")) {
 				r->save = true;
@@ -891,6 +931,9 @@ ask_once(struct request *r, const char *url, bool post, bool fresh,
 			free(v);
 		}
 	} while (ok && r->status >= 100 && r->status < 200);
+	/* It was on its way, or somewhere in between, for so long. */
+	if (r->said && age > 0)
+		r->keeps -= age < r->keeps ? age : r->keeps;
 	if (r->status == 204 || r->status == 304 || (r->method != NULL &&
 	    strcmp(r->method, "HEAD") == 0)) {
 		length = 0;
@@ -999,11 +1042,14 @@ clean(struct request *r)
 	free(r->charset);
 	free(r->name);
 	free(r->refresh);
-	r->type = r->charset = r->name = r->refresh = NULL;
+	free(r->etag);
+	free(r->changed);
+	r->type = r->charset = r->name = r->refresh = r->etag = r->changed =
+	    NULL;
 	r->save = false;
 	r->status = 0;
 	r->keeps = 600;
-	r->aged = false;
+	r->aged = r->said = r->never = false;
 }
 
 static void
@@ -1053,6 +1099,8 @@ get_http(struct request *r)
 			}
 		}
 		clean(r);
+		shelf_free(r->old);	/* That was for the first address. */
+		r->old = NULL;
 		if (strchr(next, '#') != NULL)
 			frag = NULL;
 		free(url);
@@ -1166,6 +1214,54 @@ net_data(struct request *r)
 	free(type);
 }
 
+/* It's all there: whoever asked can have it. */
+static void
+finish(struct request *r)
+{
+	if (r->final == NULL)
+		r->final = xstrdup(r->url);
+	if (r->save && r->name == NULL)
+		r->name = name_of(r->final);
+	hand_over(r);
+}
+
+/* From the shelf, or the network, and then onto the shelf */
+static void
+get_kept(struct request *r)
+{
+	struct buf b = { 0 };
+	struct shelved *s = NULL;
+	bool fresh = false, asked = false, put;
+	unsigned turn = r->turn;
+	char *key;
+
+	s = shelf_get(r->key, &fresh);
+	if (s != NULL && fresh && r->newer == 0) {
+		shelf_use(s, r);
+		shelf_free(s);
+		finish(r);
+		return;
+	}
+	r->old = s;
+	get_http(r);
+	s = r->old;
+	r->old = NULL;
+	if (s != NULL && r->status == 304 && r->error == NULL) {
+		shelf_use(s, r);
+		asked = true;
+	}
+	shelf_free(s);
+	/* One that's asked about every time doesn't have to be written every
+	 * time. */
+	put = !(asked && r->keeps <= 0) && shelf_pack(r, &b);
+	key = xstrdup(r->key);
+	finish(r);	/* The one who waits for it comes first. */
+	if (put)
+		shelf_put(key, &b, turn);
+	free(key);
+	buf_free(&b);
+}
+
 static void *
 work(void *arg)
 {
@@ -1189,19 +1285,17 @@ work(void *arg)
 			get_file(r);
 		else if (starts(r->url, "data:"))
 			net_data(r);
-		else if (starts(r->url, "http:") || starts(r->url, "https:"))
+		else if (r->key != NULL) {
+			get_kept(r);
+			continue;
+		} else if (starts(r->url, "http:") || starts(r->url, "https:"))
 			get_http(r);
 		else
 			r->error = xprintf("bryBrowser doesn't know what to do with "
 			    "\"%.*s\" addresses.",
 			    (int)strcspn(r->url, ":") > 40 ? 40 :
 			    (int)strcspn(r->url, ":"), r->url);
-		if (r->final == NULL)
-			r->final = xstrdup(r->url);
-		if (r->save && r->name == NULL)
-			r->name = name_of(r->final);
-
-		hand_over(r);
+		finish(r);
 	}
 	pthread_mutex_lock(&lock);
 	extra--;
@@ -1239,10 +1333,10 @@ net_start(void)
 
 struct again {
 	struct again *next;
-	char *url, *site;
-	char *final, *type, *charset;
+	char *key;
+	char *final, *type, *charset, *heads;
 	struct buf data;
-	int64_t until, when;
+	int64_t until, when, came;
 	int status;
 	bool secure;
 };
@@ -1252,11 +1346,23 @@ enum { KEPT_MOST = 96 << 20, KEPT_ONE = 12 << 20 };
 static struct again *kept;
 static size_t kept_size;
 
-static bool
-keepable(const struct request *r)
+/* What it's kept under: the site that it's for, the address, and what else
+ * makes a difference. NULL if it isn't kept. */
+static char *
+key_of(const struct request *r)
 {
-	return r->what != 0 && r->method == NULL && r->body == NULL &&
-	    r->referrer != NULL && starts(r->url, "http");
+	/* What's kept for one site isn't used for another, not even in a
+	 * frame. */
+	const char *from = r->top != NULL ? r->top : r->referrer;
+	struct url u;
+
+	/* Fonts from other sites come with a line that says who may. */
+	if (r->what == 0 || (r->method != NULL && !r->lasts) ||
+	    r->body != NULL || from == NULL || !starts(r->url, "http") ||
+	    !url_split(from, &u))
+		return NULL;
+	return xprintf("%s\n%s\n%s%s", site_of(u.host), r->url, r->headers !=
+	    NULL ? r->headers : "", compat_for(from) ? "+" : "");
 }
 
 static char *
@@ -1269,35 +1375,24 @@ static void
 kept_free(struct again *k)
 {
 	kept_size -= k->data.n;
-	free(k->url);
-	free(k->site);
+	free(k->key);
 	free(k->final);
 	free(k->type);
+	free(k->heads);
 	free(k->charset);
 	buf_free(&k->data);
 	free(k);
 }
 
 static struct again **
-kept_find(const char *url, const char *from)
+kept_find(const char *key)
 {
-	struct url u;
 	struct again **at;
 
-	if (!url_split(from, &u))
-		return NULL;
 	for (at = &kept; *at != NULL; at = &(*at)->next)
-		if (strcmp((*at)->url, url) == 0 && strcmp((*at)->site,
-		    site_of(u.host)) == 0)
+		if (strcmp((*at)->key, key) == 0)
 			return at;
 	return NULL;
-}
-
-/* What's kept for one site isn't used for another, not even in a frame. */
-static const char *
-kept_for(const struct request *r)
-{
-	return r->top != NULL ? r->top : r->referrer;
 }
 
 /* Only the main thread does this. */
@@ -1305,27 +1400,25 @@ static void
 kept_add(const struct request *r)
 {
 	struct again *k, **at, **old;
-	struct url u;
 
-	if (!keepable(r) || r->status != 200 || r->error != NULL || r->stop ||
-	    r->keeps <= 0 || r->data.n > KEPT_ONE || r->data.n == 0 ||
-	    !url_split(kept_for(r), &u))
+	if (r->key == NULL || r->turn != shelf_turn() || r->status != 200 || r->error != NULL || r->stop ||
+	    r->keeps <= 0 || r->data.n > KEPT_ONE || r->data.n == 0)
 		return;
-	if ((at = kept_find(r->url, kept_for(r))) != NULL) {
+	if ((at = kept_find(r->key)) != NULL) {
 		k = *at;
 		*at = k->next;
 		kept_free(k);
 	}
 	k = xcalloc(1, sizeof(*k));
-	k->url = xstrdup(r->url);
-	k->site = xstrdup(site_of(u.host));
+	k->key = xstrdup(r->key);
 	k->final = text_or(r->final);
 	k->type = text_or(r->type);
 	k->charset = text_or(r->charset);
+	k->heads = text_or(r->heads);
 	buf_add(&k->data, r->data.p, r->data.n);
 	k->status = r->status;
 	k->secure = r->secure;
-	k->when = now_ms();
+	k->when = k->came = now_ms();
 	k->until = k->when + (r->keeps < 1000000 ? r->keeps : 1000000) * 1000;
 	k->next = kept;
 	kept = k;
@@ -1341,14 +1434,20 @@ kept_add(const struct request *r)
 }
 
 void
-net_forget(void)
+net_forget(const char *host)
 {
-	struct again *k;
+	const char *site = host != NULL ? site_of(host) : "";
+	size_t n = strlen(site);
+	struct again *k, **at;
 
-	while ((k = kept) != NULL) {
-		kept = k->next;
-		kept_free(k);
-	}
+	for (at = &kept; (k = *at) != NULL;)
+		if (host == NULL || (strncmp(k->key, site, n) == 0 &&
+		    k->key[n] == '\n')) {
+			*at = k->next;
+			kept_free(k);
+		} else
+			at = &k->next;
+	shelf_forget(host != NULL ? site : NULL);
 }
 
 static bool
@@ -1356,11 +1455,10 @@ kept_get(struct request *r)
 {
 	struct again **at, *k;
 
-	if (!keepable(r) || r->fresh || (at = kept_find(r->url, kept_for(r)))
-	    == NULL)
+	if (r->key == NULL || (at = kept_find(r->key)) == NULL)
 		return false;
 	k = *at;
-	if (k->until < now_ms()) {
+	if (k->until < now_ms() || k->came < r->newer) {
 		*at = k->next;
 		kept_free(k);
 		return false;
@@ -1369,6 +1467,7 @@ kept_get(struct request *r)
 	r->final = text_or(k->final);
 	r->type = text_or(k->type);
 	r->charset = text_or(k->charset);
+	r->heads = text_or(k->heads);
 	buf_add(&r->data, k->data.p, k->data.n);
 	r->status = k->status;
 	r->secure = k->secure;
@@ -1390,6 +1489,8 @@ net_ask(struct request *r)
 	r->since = now_ms();
 	r->next = NULL;
 	r->keeps = 600;
+	r->key = key_of(r);
+	r->turn = shelf_turn();
 	if (kept_get(r)) {
 		hand_over(r);
 		return;
@@ -1452,5 +1553,6 @@ net_free(struct request *r)
 	free(r->error);
 	free(r->top);
 	free(r->within);
+	free(r->key);
 	free(r);
 }

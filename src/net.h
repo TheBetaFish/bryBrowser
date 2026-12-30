@@ -21,7 +21,9 @@ struct request {
 	size_t body_len;
 	char *body_type;
 	bool picture;		/* that's what it should be */
-	bool fresh;		/* not one that was there before */
+	bool lasts;		/* it can be kept, in spite of its method */
+	int64_t newer;		/* if it was there before, then only since this
+				 * moment: the page was loaded again */
 	/* For fetch() */
 	char *method;		/* or NULL: GET, or POST with a body */
 	char *headers;		/* whole lines, or NULL */
@@ -53,8 +55,10 @@ struct request {
 	char *error;		/* for the user, or NULL */
 	bool secure;
 	bool cors;		/* for scripts: it's from another site */
-	long keeps;		/* seconds that it's good for */
-	bool aged;		/* that was said */
+	int64_t keeps;		/* seconds that it's good for */
+	bool aged, said;	/* that was said, and by whom */
+	bool never;		/* don't keep it at all */
+	char *etag, *changed;	/* to ask later if it's still the same */
 	/* Not the request itself, but a piece of what came for it: the first one
 	 * has all of the above, and others only data. What came last is in the
 	 * request then. */
@@ -64,6 +68,9 @@ struct request {
 	_Atomic size_t ahead;
 	/* For the network's threads */
 	struct flow *now;
+	char *key;		/* what it's kept under, or NULL */
+	unsigned turn;		/* see shelf_turn() */
+	struct shelved *old;	/* it's there, but may have changed */
 	_Atomic bool stop;
 	struct request *next;
 };
@@ -76,7 +83,8 @@ int net_fd(void);			/* can be read when one is done */
 struct request *net_done(void);		/* or NULL */
 void net_stop(struct request *r);	/* still comes back, but sooner */
 void net_free(struct request *r);
-void net_forget(void);			/* what was kept to use it again */
+/* What was kept to use it again, for this host's site or with NULL for all */
+void net_forget(const char *host);
 /* data:..., which needs no network */
 void net_data(struct request *r);
 

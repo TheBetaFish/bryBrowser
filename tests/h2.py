@@ -136,9 +136,6 @@ class Server:
         self.asked = []
         self.lock = threading.Lock()
         self.tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        with open(home + '/h2.chain', 'w') as f:
-            f.write(open(home + '/s-good.pem').read() +
-                    open(home + '/m-good.pem').read())
         self.tls.load_cert_chain(home + '/h2.chain', home + '/rsa3.key')
         self.tls.set_alpn_protocols(['h2', 'http/1.1'])
         self.s = socket.create_server(('127.0.0.1', 0))
@@ -318,6 +315,10 @@ class Talk:
 
 
 # ---- What comes out ----
+
+with open(home + '/h2.chain', 'w') as f:
+    f.write(open(home + '/s-good.pem').read() +
+            open(home + '/m-good.pem').read())
 
 def tried(way, want, path='/', check=None, wait=1500):
     s, began = Server(way), time.time()

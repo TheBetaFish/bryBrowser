@@ -35,4 +35,12 @@ char *keeper_download(const char *name, const void *data, size_t n);
 /* A name that can't do any harm: no folders, no dots in front */
 char *keeper_name(const char *name);
 
+/* What's only there to be quicker, in ~/.cache: another helper has that, which
+ * throws away what wasn't used for the longest time. The names are 16 digits,
+ * "-" and 32 digits. One thread at a time. */
+int keeper_shelf_open(const char *name);	/* to read it, or -1 */
+void keeper_shelf_put(const char *name, const void *data, size_t n);
+/* All whose names start with this */
+void keeper_shelf_forget(const char *start);
+
 #endif
