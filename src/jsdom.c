@@ -7,6 +7,7 @@
 #include <stdlib.h>
 
 #include "cssint.h"
+#include "inner.h"
 #include "layout.h"
 #include "letters.h"
 
@@ -212,6 +213,9 @@ came(struct world *w, struct node *top)
 			break;
 		case TAG_svg:
 			svg_touch(w, n);
+			break;
+		case TAG_iframe:
+			inner_node(w->p, n);
 			break;
 		case TAG_OTHER:
 			if (w->customs && strchr(n->name, '-') != NULL)

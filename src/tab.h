@@ -5,7 +5,9 @@
 #include "net.h"
 #include "wire.h"
 
-enum { TABS_MOST = 100 };
+struct pollfd;
+
+enum { TABS_MOST = 100, KIN_MOST = 600 };
 
 /* What to go back to */
 struct past {
@@ -13,6 +15,7 @@ struct past {
 	char *state;		/* from history.pushState(), or NULL */
 	struct buf data;	/* the page itself, if it's there */
 	char *type, *charset, *refresh;	/* what the server said, or NULL */
+	char *from, *base;	/* for a frame, as in struct tab */
 	bool there;
 	bool secure, posted, own;
 	float x, y;
@@ -25,8 +28,38 @@ struct room {			/* memory for two pictures of a page */
 	int number;
 };
 
+/* A tab, or what its page has inside: a frame or a worker, which are the same
+ * but for where they're shown. Each has a process of its own. */
 struct tab {
 	int id;
+	struct tab *up, *kids, *next;	/* a tree: what it's inside of, what's
+					 * inside, and its neighbor in there */
+	int kind;		/* KIN_... */
+	int inner;		/* what the page around it calls it */
+	unsigned box;		/* BOX_... */
+	char *name;		/* for links, or NULL */
+	/* Pages without an address of their own belong to another one. */
+	char *from;		/* whose rights it has, or NULL: its own */
+	char *base;		/* what its links start from, or NULL */
+	char *within;		/* as in struct request */
+	char *jar;		/* origin, and what it's within: for storage */
+	bool loaded, bare;	/* bare: without a scroll bar */
+	int px, py, pw, ph;	/* its place in the page around it */
+	float big;		/* how large it's drawn there: 1, mostly */
+	int cut[4];		/* the part of that which isn't cut off */
+	uint32_t back;		/* the color behind it */
+	bool seen, mouse;	/* mouse: it gets that */
+	struct live *lives;	/* its connections */
+	int opener, opened;	/* the page that opened it, and what that page
+				 * calls it; or 0 */
+	/* Only for the outermost */
+	struct tab *hover, *held, *keys;	/* where the mouse is, was
+				 * pressed, and what gets the keys; or NULL */
+	int at_x, at_y;		/* the mouse */
+	int64_t wheeled;	/* when the wheel was last turned there */
+	bool active;		/* it could have the keys itself */
+	struct tab *grave;	/* it's gone, and freed when no one uses it */
+
 	char *url, *title;
 	char *origin;
 	bool secure;
@@ -59,7 +92,8 @@ struct tab {
 	/* What it was told */
 	int w, h;
 	float zoom;
-	bool shown, in_use, focused;
+	int shown;		/* SHOW_... */
+	bool in_use, focused;
 
 	/* Its pictures */
 	struct room room, old;
@@ -104,6 +138,7 @@ extern struct tabs {
 	struct buf out;
 	int out_w, out_h;
 	bool out_done, out_there;
+	int64_t out_since;	/* waits for the frames' pictures, or 0 */
 } tabs;
 
 /* Read a file while that's still allowed. */
@@ -113,10 +148,11 @@ struct request *page_given_data(const char *url, const struct buf *data);
 void tabs_ready(void);
 bool tabs_read(void);		/* those of the last time; false for none */
 struct tab *tab_make(bool show);
-void tab_new(const char *url, bool show, const struct tab *from);
+struct tab *tab_new(const char *url, bool show, const struct tab *from);
 void tab_shut(int i);
 void tab_go(struct tab *t, const char *url, const char *body, size_t len,
-    const char *type, bool linked);
+    const char *type, const char *from);	/* the page that leads there,
+						 * or NULL */
 void tab_step(struct tab *t, int by);	/* back is -1 */
 void tab_reload(struct tab *t);
 void tab_stop(struct tab *t);
@@ -127,7 +163,7 @@ const char *tab_title(const struct tab *t);
 bool tab_busy(const struct tab *t);
 
 void tabs_look(void);		/* the colors are others */
-void tab_place(struct tab *t, int w, int h, bool shown, bool in_use,
+void tab_place(struct tab *t, int w, int h, int shown, bool in_use,
     bool focused);
 void tab_do(struct tab *t, int what);
 void tab_find(struct tab *t, const char *what, bool go);
@@ -140,6 +176,27 @@ void tab_dump(struct tab *t, bool now);
 /* What to show of it, or NULL; and it was */
 const uint32_t *tab_front(const struct tab *t);
 void tab_drawn(struct tab *t);
+
+/* ---- What's inside of it: kin.c ---- */
+struct tab *tab_top(struct tab *t);
+/* It and all that's inside, one after the other, up to NULL */
+struct tab *tab_next_in(const struct tab *top, struct tab *t);
+struct tab *tab_of_cell(int cell);
+struct tab *tab_says(struct tab *top);	/* the one that waits for alert() */
+bool tab_stuck(struct tab *top);
+struct tab *tab_keys(struct tab *top);	/* what gets the keys */
+const struct tab *tab_under(const struct tab *top);	/* the mouse */
+/* Something the mouse did, at a point of the outermost page */
+void tab_mouse(struct tab *top, int what, int x, int y, int button, int clicks,
+    unsigned mods, float wheel);
+/* The same for a picture of its page that's somewhere else. False if something
+ * inside isn't drawn yet. */
+bool tab_ready(const struct tab *top);
+void tab_finish(struct tab *top, uint32_t *px, int w, int h);
+/* Its picture with all that's inside. False if there's none. */
+bool tab_draw(struct tab *top, uint32_t *px, int w, int h, int stride);
+int tabs_wait(struct pollfd *f, int most);	/* what to wait for */
+void tabs_flush(void);
 
 int64_t tabs_work(void);
 void tabs_network(void);

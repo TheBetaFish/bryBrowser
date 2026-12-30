@@ -11,6 +11,9 @@ const { isArray, from: list } = Array;
 const AP = Array.prototype;
 const own = Function.prototype.call.bind(Object.prototype.hasOwnProperty);
 const text = v => `${v}`;
+// What JavaScript itself has, and what this page or worker is
+const plainNames = new Set(getOwnPropertyNames(window));
+const kin = $.kin(), working = kin.kind > 1;
 const nothing = () => {};
 
 const ON = Symbol('on'), LISTEN = Symbol('listen'), WATCH = Symbol('watch'),
@@ -211,7 +214,11 @@ function report(e) {
 			telling = false;
 		}
 	}
-	if (!said)
+	if (said)
+		return;
+	if (working)
+		$.failed(message);
+	else
 		$.log(2, 'Uncaught ' + show(e));
 }
 
@@ -2154,8 +2161,13 @@ boolean(Dialog, 'open');
 const later = f => window.setTimeout(f, 0);
 
 const Frame = element('HTMLIFrameElement', 'iframe', HTMLElement, {
-	get contentWindow() { return null; },
-	get contentDocument() { return null; },
+	get contentWindow() {
+		const id = $.frame(this);
+		return id ? otherWindow(INNER, id, this) : null;
+	},
+	get contentDocument() {
+		return $.frame(this) && isBlank(this) ? blankPage(this) : null;
+	},
 	getSVGDocument() { return null; },
 	get sandbox() { return tokens(this, 'sandbox'); },
 });
@@ -3823,6 +3835,7 @@ const CSS = {
 
 // ---- The document ----
 
+const headOnly = /^(script|style|link|meta|title|base|noscript|template)$/;
 class Document extends Node {
 	constructor() {
 		super(TRUSTED);
@@ -3851,9 +3864,9 @@ class Document extends Node {
 	get inputEncoding() { return 'UTF-8'; }
 	get contentType() { return 'text/html'; }
 	get doctype() { return this === document ? doctype : null; }
-	get domain() { return location.hostname; }
+	get domain() { return split(origin)?.hostname ?? location.hostname; }
 	set domain(v) {}
-	get referrer() { return ''; }
+	get referrer() { return kin.parent ? kin.parent + '/' : ''; }
 	get lastModified() {
 		return new Date().toLocaleString('en-US').replace(',', '');
 	}
@@ -3951,7 +3964,7 @@ class Document extends Node {
 	queryCommandSupported(name) { return name === 'copy'; }
 	queryCommandEnabled(name) { return name === 'copy'; }
 	queryCommandState() { return false; }
-	open() { return this; }
+	open(...a) { return a.length > 2 ? openWindow(...a) : this; }
 	close() {}
 	write(...all) {
 		const html = all.join('');
@@ -3965,7 +3978,31 @@ class Document extends Node {
 			this.documentElement.innerHTML = html;
 			return;
 		}
-		const f = $.part(s?.parentElement ?? this.body, html, true);
+		const inHead = this.body && s?.parentNode === this.head;
+		const f = $.part((inHead ? null : s?.parentElement) ?? this.body,
+			html, true);
+		if (inHead) {
+			// Whatever can't be in the head begins the page itself.
+			const at2 = kept(this, 'begun', () => ({ last: null }));
+			let n = f.firstChild;
+			while (n && !at2.last && (n.nodeType === 8 || (n.nodeType
+				=== 3 ? !n.data.trim() : headOnly.test(
+				n.localName))))
+				n = n.nextSibling;
+			if (n) {
+				const page = this.createDocumentFragment();
+				while (n) {
+					const next = n.nextSibling;
+					page.appendChild(n);
+					n = next;
+				}
+				const last = page.lastChild;
+				this.body.insertBefore(page, at2.last ?
+					at2.last.nextSibling : this.body
+					.firstChild);
+				at2.last = last;
+			}
+		}
 		if (s?.parentNode) {
 			const after = kept(s, 'written', () => ({ last: s }));
 			const last = f.lastChild, next = after.last.parentNode
@@ -5304,7 +5341,7 @@ class URL {
 		}
 	}
 	static createObjectURL(b) {
-		const url = `blob:${location.origin}/${uuid()}`;
+		const url = `blob:${origin}/${uuid()}`;
 		$.blob(url, b.type || 'application/octet-stream',
 			bytesOf(b).slice().buffer);
 		blobs.set(url, b);
@@ -5523,7 +5560,7 @@ class Location {
 	replace(v) { go(v, true); }
 	reload() { $.step(0); }
 	toString() { return this.href; }
-	get ancestorOrigins() { return []; }
+	get ancestorOrigins() { return kin.parent ? [kin.parent] : []; }
 	get origin() { return split($.url(false))?.origin ?? 'null'; }
 }
 for (const k of ['protocol', 'host', 'hostname', 'port', 'pathname', 'search',
@@ -5549,6 +5586,8 @@ function go(v, replace = false) {
 	$.go(u, replace || $.ready() < 2, false);
 }
 const location = new Location(TRUSTED);
+// Whose rights the page has: it's not always at its address.
+const origin = kin.own ? location.origin : kin.origin ?? 'null';
 
 class History {
 	#state = null; #said = null;
@@ -6566,140 +6605,328 @@ handlers(XMLHttpRequest.prototype, ['readystatechange']);
 numbers(XMLHttpRequest, { UNSENT: 0, OPENED: 1, HEADERS_RECEIVED: 2,
 	LOADING: 3, DONE: 4 });
 
-// There's nothing behind these: they say so as if the network was down.
-class WebSocket extends EventTarget {
-	#url; #state = 0;
-	constructor(url) {
-		super();
-		this.#url = new URL(url, $.url(true)).href.replace(/^http/,
-			'ws');
-		this.binaryType = 'blob';
-		window.setTimeout(() => {
-			this.#state = 3;
-			dispatch(this, new Event('error'), true);
-			dispatch(this, new CloseEvent('close', { code: 1006 }),
-				true);
-		}, 50);
-	}
-	get url() { return this.#url; }
-	get readyState() { return this.#state; }
-	get bufferedAmount() { return 0; }
-	get extensions() { return ''; }
-	get protocol() { return ''; }
-	send() {
-		if (!this.#state)
-			fail('InvalidStateError', 'Still in CONNECTING state.');
-	}
-	close() { this.#state = 3; }
-}
-handlers(WebSocket.prototype, ['open', 'message', 'error', 'close']);
-numbers(WebSocket, { CONNECTING: 0, OPEN: 1, CLOSING: 2, CLOSED: 3 });
-
 // ---- Messages ----
 
-function structuredClone(v, how) {
-	const seen = new Map();
-	const copy = x => {
-		if (typeof x === 'symbol' || typeof x === 'function')
+// A value as others can have it: a tree of what JSON has, and arrays that
+// begin with what they stand for. What's in buffers goes beside it.
+const VIEWS = { Int8Array, Uint8Array, Uint8ClampedArray, Int16Array,
+	Uint16Array, Int32Array, Uint32Array, Float32Array, Float64Array,
+	BigInt64Array, BigUint64Array, DataView };
+const ERRORS = { Error, EvalError, RangeError, ReferenceError, SyntaxError,
+	TypeError, URIError };
+const PORT = Symbol('port');
+function pack(v, moved = []) {
+	const bufs = [], ports = [], seen = new Map(), blobs = new Map();
+	if (!isArray(moved))
+		moved = [...(typeof moved === 'object' ? moved?.transfer ?? [] :
+			[])];
+	if (new Set(moved).size !== moved.length)
+		fail('DataCloneError', 'Something is to be moved twice.');
+	for (const x of moved)
+		if (x instanceof MessagePort) {
+			if (!x[PORT])
+				fail('DataCloneError', 'That port is moved ' +
+					'already.');
+			ports.push(x);
+		} else if (!(x instanceof ArrayBuffer) || x.detached)
+			fail('DataCloneError', `${show(x)} could not be moved.`);
+	const list2 = all => all.map(tree);
+	const tree = x => {
+		switch (typeof x) {
+		case 'undefined':
+			return ['u'];
+		case 'number':
+			return isFinite(x) && !Object.is(x, -0) ? x : ['n',
+				Object.is(x, -0) ? '-0' : text(x)];
+		case 'bigint':
+			return ['i', text(x)];
+		case 'symbol': case 'function':
 			fail('DataCloneError', `${typeof x === 'symbol' ?
 				'Symbol' : 'A function'} could not be cloned.`);
-		if (typeof x !== 'object' || x === null)
+		case 'object':
+			break;
+		default:
+			return x;
+		}
+		if (x === null)
 			return x;
 		if (seen.has(x))
-			return seen.get(x);
-		let c;
-		const keep = y => { seen.set(x, y); return y; };
+			return ['r', seen.get(x)];
+		if (ArrayBuffer.isView(x)) {
+			const kind2 = x instanceof DataView ? 'DataView' :
+				x[Symbol.toStringTag], b = tree(x.buffer);
+			seen.set(x, seen.size);
+			return ['v', kind2, b, x.byteOffset, x.length ??
+				x.byteLength];
+		}
+		seen.set(x, seen.size);
 		if (isArray(x)) {
-			c = keep(new Array(x.length));
-			for (const k of Object.keys(x))
-				c[k] = copy(x[k]);
-			return c;
+			const keys = Object.keys(x);
+			if (keys.length === x.length && (!x.length || keys.at(-1)
+				=== text(x.length - 1))) {
+				const t = ['A'];
+				for (let i = 0; i < x.length; i++)
+					t.push(tree(x[i]));
+				return t;
+			}
+			return ['a', x.length, ...keys.flatMap(k => [k, tree(
+				x[k])])];
 		}
 		if (x instanceof Date)
-			return keep(new Date(x.getTime()));
+			return ['d', x.getTime()];
 		if (x instanceof RegExp)
-			return keep(new RegExp(x.source, x.flags));
-		if (x instanceof Map) {
-			c = keep(new Map());
-			for (const [k, y] of [...x])
-				c.set(copy(k), copy(y));
-			return c;
+			return ['x', x.source, x.flags];
+		if (x instanceof Map)
+			return ['m', ...list2([...x].flat())];
+		if (x instanceof Set)
+			return ['s', ...list2([...x])];
+		if (x instanceof ArrayBuffer) {
+			if (x.detached)
+				fail('DataCloneError', 'An ArrayBuffer is ' +
+					'detached and could not be cloned.');
+			return ['b', bufs.push(x) - 1];
 		}
-		if (x instanceof Set) {
-			c = keep(new Set());
-			for (const y of [...x])
-				c.add(copy(y));
-			return c;
-		}
-		if (x instanceof ArrayBuffer)
-			return keep(x.slice(0));
-		if (ArrayBuffer.isView(x)) {
-			const b = copy(x.buffer);
-			return keep(x instanceof DataView ? new DataView(b,
-				x.byteOffset, x.byteLength) : new x.constructor(
-				b, x.byteOffset, x.length));
-		}
-		if (x instanceof Error) {
-			const C = { EvalError, RangeError, ReferenceError,
-				SyntaxError, TypeError, URIError }[x.name] ??
-				Error;
-			c = keep(new C(x.message));
-			hidden(c, 'stack', x.stack);
-			return c;
-		}
+		if (x instanceof Error)
+			return ['e', text(x.name), text(x.message), text(x.stack
+				?? ''), own(x, 'cause') ? [tree(x.cause)] : []];
+		if (x instanceof DOMException)
+			return ['D', x.message, x.name];
 		if (x instanceof Boolean || x instanceof Number || x instanceof
 			String)
-			return keep(Object(x.valueOf()));
-		if (x instanceof Blob || x instanceof MessagePort)
-			return x;
-		if (x instanceof Node || x instanceof Promise || x instanceof
-			WeakMap || x === window)
+			return ['o', tree(x.valueOf())];
+		if (x instanceof Blob) {
+			const b = bytesOf(x), k = blobs.get(b) ?? bufs.push(
+				b.buffer) - 1;
+			blobs.set(b, k);
+			return ['f', k, x.type, ...x instanceof File ? [x.name,
+				x.lastModified] : []];
+		}
+		if (x instanceof ImageData)
+			return ['I', tree(x.data), x.width, x.height];
+		if (x instanceof MessagePort) {
+			const i = ports.indexOf(x);
+			if (i < 0)
+				fail('DataCloneError', 'A MessagePort has to ' +
+					'be moved.');
+			return ['p', i];
+		}
+		if (x instanceof EventTarget || x instanceof Promise || x
+			instanceof WeakMap || x instanceof WeakSet || x
+			instanceof WeakRef || x[OTHER])
 			fail('DataCloneError', `${show(x)} could not be ` +
 				'cloned.');
-		c = keep({});
+		const t = ['{'];
 		for (const k of Object.keys(x))
-			c[k] = copy(x[k]);
-		return c;
+			t.push(k, tree(x[k]));
+		return t;
 	};
-	return copy(v);
+	const m = { v: tree(v), bufs, ports };
+	m.bufs = bufs.map(b => moved.includes(b) ? b.transfer() : b.slice(0));
+	for (const x of moved)
+		if (x instanceof ArrayBuffer && !x.detached)
+			x.transfer();
+	m.ports = ports.map(p => {
+		const q = new MessagePort(TRUSTED), at2 = q[PORT] = p[PORT];
+		p[PORT] = null;
+		at2.on = false;
+		at2.me = q;
+		return q;
+	});
+	return m;
+}
+function unpack(m) {
+	const all = [], keep = x => { all.push(x); return x; };
+	const pairs = (t, i, f) => {
+		for (; i < t.length; i += 2)
+			f(t[i], tree(t[i + 1]));
+	};
+	const put = (o, k, value) => k === '__proto__' ? defineProperty(o, k, {
+		value, writable: true, enumerable: true, configurable: true }) :
+		o[k] = value;
+	const tree = t => {
+		if (typeof t !== 'object' || t === null)
+			return t;
+		let x, b;
+		switch (t[0]) {
+		case 'u': return undefined;
+		case 'n': return Number(t[1]);
+		case 'i': return BigInt(t[1]);
+		case 'r': return all[t[1]];
+		case 'v':
+			b = tree(t[2]);
+			return keep(new VIEWS[t[1]](b, t[3], t[4]));
+		case 'A':
+			x = keep([]);
+			for (let i = 1; i < t.length; i++)
+				x.push(tree(t[i]));
+			return x;
+		case 'a':
+			x = keep(new Array(t[1]));
+			pairs(t, 2, (k, y) => put(x, k, y));
+			return x;
+		case '{':
+			x = keep({});
+			pairs(t, 1, (k, y) => put(x, k, y));
+			return x;
+		case 'd': return keep(new Date(t[1] ?? NaN));
+		case 'x': return keep(new RegExp(t[1], t[2]));
+		case 'm':
+			x = keep(new Map());
+			for (let i = 1; i < t.length; i += 2) {
+				b = tree(t[i]);
+				x.set(b, tree(t[i + 1]));
+			}
+			return x;
+		case 's':
+			x = keep(new Set());
+			for (let i = 1; i < t.length; i++)
+				x.add(tree(t[i]));
+			return x;
+		case 'b': return keep(m.bufs[t[1]]);
+		case 'e':
+			x = keep(new (own(ERRORS, t[1]) ? ERRORS[t[1]] : Error)(
+				t[2]));
+			hidden(x, 'stack', t[3]);
+			if (t[4].length)
+				hidden(x, 'cause', tree(t[4][0]));
+			return x;
+		case 'D': return keep(new DOMException(t[1], t[2]));
+		case 'o': return keep(Object(tree(t[1])));
+		case 'f':
+			return keep(t.length > 3 ? new File([m.bufs[t[1]]], t[3],
+				{ type: t[2], lastModified: t[4] }) : new Blob([
+				m.bufs[t[1]]], { type: t[2] }));
+		case 'I': {
+			const at2 = all.length;
+			all.push(null);
+			b = tree(t[1]);
+			return all[at2] = new ImageData(b, t[2], t[3]);
+		}
+		case 'p': return keep(m.ports[t[1]]);
+		}
+		throw new TypeError('That is no message.');
+	};
+	return tree(m.v);
+}
+function structuredClone(v, how) {
+	return typeof v === 'object' && v !== null || how ? unpack(pack(v,
+		how)) : typeof v === 'symbol' || typeof v === 'function' ?
+		pack(v) : v;
+}
+
+// Ends of channels. As long as both are here, they know each other (other).
+// If not, each one has a name of its own, and knows that of the other (far):
+// the window knows which page has it.
+const here = new Map(), away = new Set();
+const newName = () => hex(new Uint8Array($.random(16)));
+// To another process: f(names of ports, text, buffers)
+function send(m, f) {
+	const names = m.ports.map(p => {
+		const s = p[PORT], o = s.other;
+		p[PORT] = null;
+		if (o) {
+			s.name = newName();
+			o.name = newName();
+			s.far = o.name;
+			o.far = s.name;
+			s.other = o.other = null;
+			here.set(o.name, o);
+			$.port(o.name);
+		}
+		s.name ??= newName();
+		here.delete(s.name);
+		away.add(s.name);
+		return [s.name, s.far ?? '', s.queue];
+	});
+	f(names.map(k => k[0]), JSON.stringify([m.v, names.map(k => k[1])]),
+		m.bufs);
+	for (const [k, , queue] of names)
+		for (const m2 of queue)
+			send(m2, (...a) => $.port(k, ...a));
+}
+// And from there
+function receive(names, s, bufs) {
+	const [v, far] = JSON.parse(s);
+	return { v, bufs, ports: names.map((name2, i) => {
+		const p = new MessagePort(TRUSTED), s2 = p[PORT];
+		s2.name = name2;
+		s2.far = far[i] || null;
+		away.delete(name2);
+		here.set(name2, s2);
+		return p;
+	}) };
+}
+function hearMessage(o, m, more) {
+	let data;
+	try {
+		data = unpack(m);
+	} catch {
+		dispatch(o, new MessageEvent('messageerror', more), true);
+		return;
+	}
+	dispatch(o, new MessageEvent('message', { ...more, data, ports: freeze([
+		...m.ports]) }), true);
+}
+function runPort(s) {
+	window.setTimeout(() => {
+		if (s.on && s.queue.length)
+			hearMessage(s.me, s.queue.shift());
+	}, 0);
+}
+function takePort(s, m) {
+	s.queue.push(m);
+	if (s.on)
+		runPort(s);
 }
 class MessagePort extends EventTarget {
 	constructor(key) {
 		closed(key);
 		super();
-		hidden(this, '_', { other: null, on: false, queue: [] });
+		hidden(this, PORT, { me: this, other: null, name: null, far:
+			null, on: false, queue: [] });
 	}
-	postMessage(v) {
-		const o = this._.other;
-		if (!o)
+	postMessage(v, how) {
+		const s = this[PORT];
+		if (!s || [...(isArray(how) ? how : how?.transfer ?? [])]
+			.includes(this)) {
+			if (s)
+				fail('DataCloneError', 'A port can not be ' +
+					'sent through itself.');
 			return;
-		o._.queue.push(structuredClone(v));
-		o._.on && MessagePort.run(o);
+		}
+		const m = pack(v, how);
+		if (s.other)
+			takePort(s.other, m);
+		else if (s.far)
+			send(m, (...a) => $.port(s.far, ...a));
 	}
 	start() {
-		if (this._.on)
+		const s = this[PORT];
+		if (!s || s.on)
 			return;
-		this._.on = true;
-		for (const v of this._.queue)
-			runPort(this);
+		s.on = true;
+		for (const m of s.queue)
+			runPort(s);
 	}
-	close() { this._.other = null; }
+	close() {
+		const s = this[PORT];
+		if (!s)
+			return;
+		if (s.other)
+			s.other.other = null;
+		here.delete(s.name);
+		s.other = s.far = null;
+		s.on = false;
+	}
 	get onmessage() { return handler(this, 'message'); }
 	set onmessage(f) { setHandler(this, 'message', f); this.start(); }
-	static run(o) {
-		window.setTimeout(() => {
-			if (o._.queue.length)
-				dispatch(o, new MessageEvent('message', { data:
-					o._.queue.shift() }), true);
-		}, 0);
-	}
 }
-const runPort = MessagePort.run;
+handlers(MessagePort.prototype, ['messageerror']);
 class MessageChannel {
 	constructor() {
 		const a = new MessagePort(TRUSTED), b = new MessagePort(TRUSTED);
-		a._.other = b;
-		b._.other = a;
+		a[PORT].other = b[PORT];
+		b[PORT].other = a[PORT];
 		defineProperties(this, { port1: { value: a, enumerable: true },
 			port2: { value: b, enumerable: true } });
 	}
@@ -6712,15 +6939,386 @@ class BroadcastChannel extends EventTarget {
 		channels.add(this);
 	}
 	postMessage(v) {
+		if (!channels.has(this))
+			fail('InvalidStateError', 'The channel is closed.');
 		for (const c of channels)
-			if (c !== this && c.name === this.name)
-				later(() => dispatch(c, new MessageEvent(
-					'message', { data: structuredClone(v),
-					origin: location.origin }), true));
+			if (c !== this && c.name === this.name) {
+				const m = pack(v);
+				later(() => channels.has(c) && hearMessage(c, m,
+					{ origin }));
+			}
+		send(pack(v), (names, s, bufs) => $.cast(this.name, s, bufs));
 	}
 	close() { channels.delete(this); }
 }
 handlers(BroadcastChannel.prototype, ['message', 'messageerror']);
+
+// ---- Other windows ----
+
+// The numbers of these are those of wire.h.
+const INNER = 0, UP = 1, TOP = 2, OPENED = 3, OPENER = 4;
+const GO_UP = 2, GO_TOP = 3, GO_INNER = 4, GO_OPENED = 5, GO_OPEN = 6;
+const OTHER = Symbol('other');
+const others = new Map(), shut = new Set();
+function targetOf(to) {
+	const want = typeof to === 'object' ? to?.targetOrigin ?? '/' : text(
+		to ?? '/');
+	if (want === '*')
+		return want;
+	if (want === '/')
+		return origin;
+	return split(want)?.origin ?? fail('SyntaxError', `Invalid target ` +
+		`origin '${want}'.`);
+}
+// They are in another process, always: there are only messages, and where they
+// are can be changed.
+function otherWindow(who, id, el) {
+	const key = `${who} ${id}`, known = others.get(key);
+	if (known)
+		return known;
+	const where = { [UP]: GO_UP, [TOP]: GO_TOP, [INNER]: GO_INNER, [OPENED]:
+		GO_OPENED }[who];
+	const goes = (v, replace = false) => {
+		const u = $.join($.url(true), text(v));
+		if (u === null)
+			fail('SyntaxError', `'${v}' is not a valid URL.`);
+		if (where)
+			$.goTo(where, id, u, replace);
+	};
+	const place = { __proto__: null, assign: v => goes(v), replace: v =>
+		goes(v, true) };
+	const denied = k => fail('SecurityError', `Blocked a frame with origin` +
+		` "${origin}" from accessing "${text(k)}" of another window.`);
+	const quiet = k => typeof k === 'symbol' || k === 'then';
+	const its = new Proxy(place, {
+		get: (o, k) => k in o ? o[k] : quiet(k) ? undefined : denied(k),
+		set(o, k, v) {
+			if (k !== 'href')
+				denied(k);
+			goes(v);
+			return true;
+		},
+	});
+	const isShut = () => shut.has(key) || (who === INNER && $.frame(el) !==
+		id);
+	const all = {
+		__proto__: null,
+		postMessage(v, to, moved) {
+			const want = targetOf(to);
+			send(pack(v, moved ?? (typeof to === 'object' ? to :
+				undefined)), (...a) => $.post(who, id, want,
+				...a));
+		},
+		focus() {}, blur() {},
+		close() { who === OPENED && $.shutOther(id); },
+		length: 0, opener: null,
+	};
+	const w = new Proxy(all, {
+		get(o, k) {
+			switch (k) {
+			case OTHER: return true;
+			case 'window': case 'self': case 'frames': return w;
+			case 'parent':
+				return who === INNER ? window : who === UP &&
+					!kin.upIsTop ? otherWindow(TOP, 0) : w;
+			case 'top':
+				return who === INNER ? window.top : who === UP ?
+					w.parent : w;
+			case 'opener':
+				return who === OPENED ? window : null;
+			case 'location': return its;
+			case 'closed': return isShut();
+			}
+			if (k in o)
+				return o[k];
+			// Nothing is in it, so what's here is as good.
+			if (who === INNER && isBlank(el))
+				return k === 'document' ? blankPage(el) : k ===
+					'frameElement' ? el : typeof k ===
+					'string' ? window[k] : undefined;
+			return quiet(k) || /^\d+$/.test(k) ? undefined :
+				denied(k);
+		},
+		set(o, k, v) {
+			if (k === 'location')
+				goes(v);
+			else if (who !== INNER || !isBlank(el))
+				denied(k);
+			return true;
+		},
+		has: (o, k) => k in o || ['window', 'self', 'frames', 'parent',
+			'top', 'location', 'closed'].includes(k),
+		getPrototypeOf: () => null,
+		setPrototypeOf: () => false,
+		deleteProperty: (o, k) => denied(k),
+		defineProperty: (o, k) => denied(k),
+		ownKeys: () => [],
+		getOwnPropertyDescriptor: () => undefined,
+	});
+	others.set(key, w);
+	return w;
+}
+const isBlank = el => !el.hasAttribute('srcdoc') && /^\s*($|about:|javascript:)/i
+	.test(el.getAttribute('src') ?? '');
+// Scripts write into frames that have no page. What they make of this one
+// becomes the frame's page as a whole.
+const blankPage = el => kept(el, 'blank', () => {
+	let d = $.page('<!DOCTYPE html><html><head></head><body></body></html>'),
+		written = null, due = false;
+	const give2 = () => {
+		if (due)
+			return;
+		due = true;
+		later(() => {
+			due = false;
+			const id = $.frame(el);
+			if (id && isBlank(el))
+				$.frameText(id, written ?? '<!DOCTYPE html>' +
+					d.documentElement?.outerHTML);
+		});
+	};
+	const more = {
+		open() { written = ''; return d; },
+		write(...a) {
+			written = (written ?? '') + a.join('');
+			d.documentElement.innerHTML = written;
+			give2();
+		},
+		writeln(...a) { more.write(...a, '\n'); },
+		close() { give2(); },
+	};
+	for (const k in more)
+		hidden(d, k, more[k]);
+	get(d, 'defaultView', () => el.contentWindow);
+	get(d, 'readyState', () => 'complete');
+	new MutationObserver(give2).observe(d, { childList: true, subtree: true,
+		attributes: true, characterData: true });
+	return d;
+});
+
+let lastOpened = 0;
+const openedNames = new Map();
+function openWindow(url, target = '', how = '') {
+	const u = url === undefined || url === '' ? 'about:blank' : $.join($.url(
+		true), text(url));
+	if (u === null)
+		fail('SyntaxError', `'${url}' is not a valid URL.`);
+	target = text(target);
+	if (/^_(self|top|parent)$/i.test(target)) {
+		const w = /self/i.test(target) ? window : /top/i.test(target) ?
+			window.top : window.parent;
+		if (w === window)
+			$.go(u, false, false);
+		else
+			w.location = u;
+		return w;
+	}
+	const own2 = target && $.frames().find(f => f.name === target);
+	if (own2) {
+		own2.contentWindow.location = u;
+		return own2.contentWindow;
+	}
+	if (/\bno(opener|referrer)\b(?!\s*=\s*(0|no|false))/i.test(how)) {
+		$.go(u, false, true);
+		return null;
+	}
+	const was = openedNames.get(target);
+	if (was && !shut.has(`${OPENED} ${was}`)) {
+		if (url !== undefined && url !== '')
+			$.goTo(GO_OPENED, was, u, false);
+		return otherWindow(OPENED, was);
+	}
+	const id = ++lastOpened;
+	if (target && !/^_blank$/i.test(target))
+		openedNames.set(target, id);
+	$.goTo(GO_OPEN, id, u, false);
+	return otherWindow(OPENED, id);
+}
+
+// ---- Workers ----
+
+const workers = new Map();
+class Worker extends EventTarget {
+	#id;
+	constructor(url, how) {
+		super();
+		const u = $.join($.url(true), text(url));
+		if (u === null)
+			fail('SyntaxError', `'${url}' is not a valid URL.`);
+		if (!/^(blob|data):/.test(u) && split(u)?.origin !== origin)
+			fail('SecurityError', `Script at '${u}' cannot be ` +
+				`accessed from origin '${origin}'.`);
+		this.#id = $.worker(u, how?.type === 'module', text(how?.name ??
+			''));
+		if (this.#id)
+			workers.set(this.#id, this);
+		else
+			later(() => dispatch(this, new Event('error'), true));
+	}
+	postMessage(v, how) {
+		const m = pack(v, how);
+		if (workers.has(this.#id))
+			send(m, (...a) => $.post(INNER, this.#id, '*', ...a));
+	}
+	terminate() {
+		if (workers.delete(this.#id))
+			$.drop(this.#id);
+	}
+}
+handlers(Worker.prototype, ['message', 'messageerror', 'error']);
+
+// ---- Connections that stay ----
+
+const socks = new Map();
+let lastSock = 0;
+const token = /^[!#$%&'*+\-.^`|~\w]+$/;
+class WebSocket extends EventTarget {
+	#url; #state = 0; #id; #waits = 0; #kind = 'blob'; #protocol = '';
+	constructor(url, kinds = []) {
+		super();
+		const u = URL.parse(url, $.url(true));
+		if (u)
+			u.protocol = u.protocol.replace('http', 'ws');
+		if (!u || !/^wss?:$/.test(u.protocol))
+			fail('SyntaxError', `The URL '${url}' is invalid.`);
+		u.hash = '';
+		if (u.protocol === 'ws:' && origin.startsWith('https:'))
+			fail('SecurityError', 'An insecure WebSocket connection' +
+				' may not be initiated from a page loaded over' +
+				' HTTPS.');
+		kinds = typeof kinds === 'string' ? [kinds] : list(kinds, text);
+		if (!kinds.every(k => token.test(k)) || new Set(kinds).size !==
+			kinds.length)
+			fail('SyntaxError', 'The subprotocol is invalid.');
+		this.#url = u.href;
+		this.#id = ++lastSock;
+		socks.set(this.#id, (...a) => this.#told(...a));
+		$.sock(this.#id, 0, this.#url, kinds.join(', '));
+	}
+	get url() { return this.#url; }
+	get readyState() { return this.#state; }
+	get bufferedAmount() { return this.#waits; }
+	get extensions() { return ''; }
+	get protocol() { return this.#protocol; }
+	get binaryType() { return this.#kind; }
+	set binaryType(v) {
+		if (v === 'blob' || v === 'arraybuffer')
+			this.#kind = v;
+	}
+	send(v) {
+		if (!this.#state)
+			fail('InvalidStateError', 'Still in CONNECTING state.');
+		const b = v instanceof Blob ? bytesOf(v) : bytes(v);
+		if (!b)
+			v = text(v);
+		this.#waits += b ? b.length : utf8(v).length;
+		if (this.#state > 1)
+			return;
+		if (b)
+			$.sock(this.#id, 2, b.buffer, b.byteOffset, b.length);
+		else
+			$.sock(this.#id, 1, v);
+	}
+	close(code, why = '') {
+		if (code !== undefined && +code !== 1000 && !(code >= 3000 &&
+			code < 5000))
+			fail('InvalidAccessError', `The close code must be ` +
+				`either 1000, or between 3000 and 4999. ${code
+				} is neither.`);
+		why = text(why);
+		if (utf8(why).length > 123)
+			fail('SyntaxError', 'The close reason must not be ' +
+				'greater than 123 UTF-8 bytes.');
+		if (this.#state > 1)
+			return;
+		if (this.#state)
+			$.sock(this.#id, 3, code === undefined ? 0 : +code, why);
+		else {
+			$.sock(this.#id, 4);
+			later(() => this.#told(4, '', 1006, false));
+		}
+		this.#state = 2;
+	}
+	#told(what, data, code, clean) {
+		switch (what) {
+		case 0:
+			if (this.#state)
+				break;
+			this.#state = 1;
+			this.#protocol = data;
+			dispatch(this, new Event('open'), true);
+			break;
+		case 1: case 2:
+			if (this.#state !== 1)
+				break;
+			if (what === 2 && this.#kind === 'blob')
+				data = new Blob([data]);
+			dispatch(this, new MessageEvent('message', { data,
+				origin: split(this.#url).protocol + '//' + split(
+				this.#url).host }), true);
+			break;
+		case 3:
+			this.#waits = Math.max(0, this.#waits - code);
+			break;
+		case 4:
+			if (this.#state === 3)
+				break;
+			this.#state = 3;
+			socks.delete(this.#id);
+			if (!clean)
+				dispatch(this, new Event('error'), true);
+			dispatch(this, new CloseEvent('close', { code, reason:
+				data, wasClean: clean }), true);
+		}
+	}
+}
+handlers(WebSocket.prototype, ['open', 'message', 'error', 'close']);
+numbers(WebSocket, { CONNECTING: 0, OPEN: 1, CLOSING: 2, CLOSED: 3 });
+
+// What the window says of all these
+function told(what, who, id, name2, a, b, c) {
+	switch (what) {
+	case 'sock':
+		socks.get(id)?.(who, a, b, c);
+		break;
+	case 'failed': {
+		const w = workers.get(id);
+		if (w && dispatch(w, new ErrorEvent('error', { message: name2,
+			cancelable: true }), true))
+			$.log(2, name2);
+		break;
+	}
+	case 'gone':
+		shut.add(`${who} ${id}`);
+		break;
+	case 'port': {
+		const s = here.get(name2);
+		if (s)
+			takePort(s, receive(a, b, c));
+		else if (away.has(name2))
+			$.port(name2, a, b, c);
+		break;
+	}
+	case 'cast':
+		for (const x of channels)
+			if (x.name === name2)
+				hearMessage(x, receive([], b, structuredClone(
+					c)), { origin });
+		break;
+	case 'posted': {
+		const w = who === INNER ? workers.get(id) : null;
+		const m = receive(a, b, c);
+		if (w)
+			hearMessage(w, m);
+		else if (working)
+			hearMessage(window, m);
+		else
+			hearMessage(window, m, { origin: name2, source:
+				otherWindow(who, id, who === INNER ? $.frames()
+				.find(f => $.frame(f) === id) : undefined) });
+	}
+	}
+}
 
 // ---- What's kept ----
 
@@ -7030,7 +7628,7 @@ give(Node, CharacterData, Text, CDATASection, Comment, Attr, NamedNodeMap,
 	TextDecoderStream, TextEncoderStream, FormData, Headers, Request,
 	Response, XMLHttpRequestEventTarget, XMLHttpRequestUpload,
 	XMLHttpRequest, WebSocket, MessagePort, MessageChannel,
-	BroadcastChannel, Storage, MediaQueryList, Crypto, SubtleCrypto,
+	BroadcastChannel, Worker, Storage, MediaQueryList, Crypto, SubtleCrypto,
 	PerformanceEntry, Performance, Navigator, Screen, BarProp, Window);
 hidden(window, 'NodeFilter', NodeFilter);
 hidden(window, 'CSS', CSS);
@@ -7045,29 +7643,36 @@ defineProperty(Element.prototype, Symbol.unscopables, { value: { __proto__:
 	configurable: true });
 
 const selection = new Selection(TRUSTED);
-let name = '';
+let name = kin.name;
 const plainly = { document, navigator, history, customElements: new
 	CustomElementRegistry(TRUSTED), performance, crypto, screen: new
 	Screen(TRUSTED), locationbar: new BarProp(), menubar: new BarProp(),
 	personalbar: new BarProp(), scrollbars: new BarProp(), statusbar: new
 	BarProp(), toolbar: new BarProp(), clientInformation: navigator,
-	external: {}, isSecureContext: /^https:|^file:/.test($.url(false)),
-	origin: location.origin, crossOriginIsolated: false, frameElement:
-	null, opener: null, status: '', closed: false, length: 0 };
+	external: {}, isSecureContext: /^https:|^file:/.test(kin.own ? $.url(
+	false) : origin), origin, crossOriginIsolated: false, frameElement:
+	null, opener: kin.opener ? otherWindow(OPENER, 0) : null, status: '',
+	closed: false };
 for (const k in plainly)
 	defineProperty(window, k, { value: plainly[k], enumerable: true,
-		configurable: k !== 'document', writable: k !== 'document' });
+		configurable: working || k !== 'document', writable: k !==
+		'document' });
+const above = kin.kind !== 1 ? {} : { parent: otherWindow(UP, 0), top:
+	otherWindow(UP, 0).parent };
 for (const k of ['window', 'self', 'frames', 'parent', 'top'])
-	defineProperty(window, k, { value: window, enumerable: true,
-		configurable: k !== 'window' && k !== 'top', writable: k !==
-		'window' && k !== 'top' });
+	defineProperty(window, k, { value: above[k] ?? window, enumerable: true,
+		configurable: working || (k !== 'window' && k !== 'top'),
+		writable: k !== 'window' && k !== 'top' });
 defineProperty(window, 'location', { get: () => location, set: v => { go(v); },
 	enumerable: true });
+get(window, 'length', () => $.frames().length, v => hidden(window, 'length', v));
+for (let i = 0; i < 32; i++)
+	defineProperty(Window.prototype, i, { get: () => $.frames()[i]
+		?.contentWindow, configurable: true });
 const store = (k, session) => {
 	let s;
 	get(window, k, () => {
-		if (location.origin === 'null' && !location.href.startsWith(
-			'file:'))
+		if (origin === 'null' && !location.href.startsWith('file:'))
 			fail('SecurityError', 'Access is denied for this ' +
 				'document.');
 		return s ??= storage(session);
@@ -7122,30 +7727,26 @@ const functions = {
 	confirm(s = '') { return $.ask(1, text(s), '') !== null; },
 	prompt(s = '', v = '') { return $.ask(2, text(s), text(v)); },
 	print() {},
-	open(url, target) {
-		const u = url === undefined || url === '' ? null : $.join($.url(
-			true), text(url));
-		if (u === null)
-			return null;
-		$.go(u, false, !/^_(self|top|parent)$/i.test(target ?? ''));
-		return null;
-	},
+	open: openWindow,
 	close() { $.shut(); }, stop() {},
 	focus() {}, blur() {}, moveTo() {}, moveBy() {}, resizeTo() {},
 	resizeBy() {}, captureEvents() {}, releaseEvents() {},
-	postMessage(v, to) {
-		const data = structuredClone(v), want = typeof to === 'object' ?
-			to?.targetOrigin ?? '/' : to ?? '/';
-		if (want === '*' || want === '/' || split(want)?.origin ===
-			location.origin)
-			later(() => dispatch(window, new MessageEvent('message',
-				{ data, origin: location.origin, source: window
-				}), true));
+	postMessage(v, to, moved) {
+		if (working) {
+			send(pack(v, to), (...a) => $.post(UP, 0, '*', ...a));
+			return;
+		}
+		const want = targetOf(to), m = pack(v, moved ?? (typeof to ===
+			'object' ? to : undefined));
+		if (want === '*' || want === origin)
+			later(() => hearMessage(window, m, { origin, source:
+				window }));
 	},
 	structuredClone,
 };
 for (const k in functions)
 	hidden(window, k, functions[k]);
+hidden(functions.open, 'name', 'open');
 for (const k of ['addEventListener', 'removeEventListener', 'dispatchEvent'])
 	hidden(window, k, EventTarget.prototype[k]);
 
@@ -7422,6 +8023,53 @@ if (typeof Intl === 'undefined') {
 	hidden(window, 'Intl', Intl);
 }
 
+// ---- In a worker ----
+
+// Only what isn't about a page is there.
+if (working) {
+	const some = new Set([...plainNames, ...`Intl DOMException Event
+		EventTarget CustomEvent ErrorEvent MessageEvent ProgressEvent
+		CloseEvent PromiseRejectionEvent AbortController AbortSignal
+		DOMRectReadOnly DOMRect DOMPoint DOMMatrix Path2D CanvasGradient
+		CanvasPattern TextMetrics ImageData OffscreenCanvas ImageBitmap
+		OffscreenCanvasRenderingContext2D createImageBitmap
+		PerformanceObserver PerformanceEntry Performance URL
+		URLSearchParams Blob File FileList FileReader TextEncoder
+		TextDecoder ReadableStream ReadableStreamDefaultReader
+		WritableStream TransformStream TextDecoderStream
+		TextEncoderStream FormData Headers Request Response
+		XMLHttpRequestEventTarget XMLHttpRequestUpload XMLHttpRequest
+		WebSocket MessagePort MessageChannel BroadcastChannel Worker
+		Crypto SubtleCrypto navigator performance crypto
+		isSecureContext origin crossOriginIsolated self location name
+		onmessage onmessageerror onerror onoffline ononline
+		onlanguagechange onrejectionhandled onunhandledrejection close
+		postMessage structuredClone addEventListener
+		removeEventListener dispatchEvent console fetch atob btoa
+		setTimeout setInterval clearTimeout clearInterval queueMicrotask
+		reportError`.split(/\s+/)]);
+	for (const k of getOwnPropertyNames(window))
+		if (!some.has(k))
+			delete window[k];
+	class WorkerGlobalScope extends EventTarget {}
+	class DedicatedWorkerGlobalScope extends WorkerGlobalScope {}
+	give(WorkerGlobalScope, DedicatedWorkerGlobalScope);
+	hidden(window, 'WorkerNavigator', Navigator);
+	hidden(window, 'WorkerLocation', Location);
+	hidden(window, 'importScripts', function importScripts(...urls) {
+		for (const u of urls.map(x => $.join($.url(true), text(x)) ??
+			fail('SyntaxError', `The URL '${x}' is invalid.`))) {
+			const s = $.load(u);
+			if (s === null)
+				fail('NetworkError', `The script at '${u
+					}' failed to load.`);
+			$.run(s, u);
+		}
+	});
+	delete window[Symbol.toStringTag];
+	setPrototypeOf(window, DedicatedWorkerGlobalScope.prototype);
+}
+
 // ---- What the browser calls ----
 
 const both = (at2, down, up, how) => {
@@ -7563,7 +8211,7 @@ function fire(type, target, other, x, y, button, buttons, detail, m, key, code,
 	}
 }
 return {
-	fire, tick, error: report, laid,
+	fire, tick, error: report, laid, told,
 	dom_error: (why2, name2) => new DOMException(why2, name2),
 	rejected(p) {
 		let e;

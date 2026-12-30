@@ -1423,8 +1423,8 @@ source(js *J, struct canvas *c, jsv from, int want_w, int want_h,
 			pic = x->pic;
 		if (e->pic_url != NULL && !starts(e->pic_url, "data:") &&
 		    !starts(e->pic_url, "blob:") && !(url_same_origin(e->pic_url,
-		    w->p->url) && (x == NULL || x->base == NULL || url_same_origin(
-		    x->base, w->p->url))))
+		    page_from(w->p)) && (x == NULL || x->base == NULL ||
+		    url_same_origin(x->base, page_from(w->p)))))
 			c->foreign = true;
 	}
 	if (pic == NULL || pic->w <= 0 || pic->h <= 0)

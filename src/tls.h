@@ -21,6 +21,11 @@ struct tls *tls_new(const char *host, const struct tls_way *way);
 /* with is what the way gets. It can be another one each time. */
 bool tls_connect(struct tls *t, void *with);
 ssize_t tls_read(struct tls *t, void *with, void *to, size_t n);
+/* The same, but it doesn't wait for another when there's nothing for us in the
+ * next piece. */
+enum { TLS_NOTHING = -2 };
+ssize_t tls_some(struct tls *t, void *with, void *to, size_t n);
+bool tls_more(const struct tls *t);	/* some of it is here already */
 bool tls_write(struct tls *t, void *with, const void *p, size_t n);
 /* What went wrong, or NULL; unsafe is when the certificate is no good. */
 const char *tls_error(const struct tls *t, bool *unsafe);

@@ -3,6 +3,7 @@
  * it with -fsanitize=address,undefined; anything found stops it.
  * usage: fuzz SEED ROUNDS FILE... */
 #include "../src/css.h"
+#include "../src/inner.h"
 #include "../src/layout.h"
 #include "../src/page.h"
 #include "../src/paint.h"
@@ -26,6 +27,15 @@ roll(unsigned n)
 }
 
 static const char *const bits[] = {
+	"<iframe src=a style='position:absolute;transform:rotate(9deg)'>",
+	"<iframe srcdoc='<p>x' width=90%>", "<iframe style='opacity:.5'></iframe>",
+	"<div style='filter:blur(2px);opacity:.3;overflow:hidden'>",
+	"<script>document.querySelector('iframe').remove()</script>",
+	"<script>document.querySelector('iframe').contentDocument.write('a')"
+	"</script>",
+	"<script>frames[0].postMessage([new Map([[1,{}]])],'*',[new "
+	"MessageChannel().port1])</script>",
+	"<script>new Worker('data:,1').postMessage(1);open('b','c')</script>",
 	"<table>", "</table>", "<td colspan=999 rowspan=999>", "<select>",
 	"<svg>", "</svg>", "<template>", "<b><p>", "</b>", "<!--", "-->",
 	"<style>", "</style>", "{", "}", "(", ")", "\"", "'", ";", ":",
@@ -111,17 +121,33 @@ spoil(const char *from, size_t n, size_t *len, bool text)
 	return p;
 }
 
+/* What it says to the window: nobody's there */
+static struct wire to = { .fd = -1 };
+
+static void
+wire_empty(struct wire *w)
+{
+	buf_free(&w->out);
+	w->sent = 0;
+}
+
+static bool
+any(const struct node *n)
+{
+	return n->next == NULL || roll(4) != 0;
+}
+
 static void
 as_page(const char *data, size_t n)
 {
-	static struct arena styles;
+	static struct places places = { .there = any };
 	struct page *p = page_new();
 	struct request r = { 0 };
 	struct image im = { 0 };
 	int64_t now;
 	int i;
 
-	(void)styles;
+	about.to = &to;
 	page_size(p, 300 + (float)roll(900), 400, roll(4) == 0 ? 1.7f : 1);
 	r.what = WHAT_PAGE;
 	r.who = p;
@@ -133,11 +159,13 @@ as_page(const char *data, size_t n)
 	for (i = 0; i < 3; i++) {
 		now = now_ms() + 100000 * i;
 		page_ready(p, now);
+		inner_work(p, true);
 	}
 	im.w = im.stride = 320;
 	im.h = 400;
 	im.px = calloc((size_t)im.w * (size_t)im.h, 4);
-	page_draw(p, &im, true, true);
+	page_draw(p, &im, true, true, &places);
+	wire_empty(&to);
 	page_scroll(p, 0, (float)roll(3000));
 	for (i = 0; i < 5; i++) {
 		struct sight s = { .l = p->layout, .x = p->x, .y = p->y };
@@ -151,7 +179,8 @@ as_page(const char *data, size_t n)
 		page_ready(p, now_ms() + 1000 * i);
 	}
 	page_find(p, "a");
-	page_draw(p, &im, true, true);
+	page_draw(p, &im, true, true, &places);
+	wire_empty(&to);
 	free(im.px);
 	page_free(p);
 }

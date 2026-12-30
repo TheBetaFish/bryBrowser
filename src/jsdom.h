@@ -10,7 +10,8 @@
 #define HOOKS(H) \
 	H(fire) H(tick) H(error) H(dom_error) H(rejected) H(mutated) \
 	H(connected) H(disconnected) H(attribute) H(create) H(fetched) \
-	H(popped) H(media) H(handler) H(slots) H(laid) H(stored)
+	H(popped) H(media) H(handler) H(slots) H(laid) H(stored) \
+	H(told)
 enum hook {
 #define H(x) HOOK_##x,
 	HOOKS(H)
@@ -31,6 +32,8 @@ struct script {
 	struct entry *entry;		/* or NULL, if it's in the page */
 	struct js_module *module;
 	char *url;
+	const char *text;		/* of a worker, or NULL */
+	size_t len;
 	enum { RUN_NOW, RUN_LATER, RUN_ANY } how;	/* in order; after the
 							 * page; when it's
 							 * there */

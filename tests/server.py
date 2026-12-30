@@ -2,7 +2,9 @@
 # SPDX-License-Identifier: 0BSD
 # A small web server for the tests, with the odd things that real ones do.
 # usage: server.py PORT [log]
+import base64
 import gzip
+import hashlib
 import http.server
 import os
 import subprocess
@@ -11,6 +13,7 @@ import time
 import urllib.parse
 import zlib
 
+HERE = os.path.dirname(os.path.abspath(__file__))
 LOG = open(sys.argv[2], 'w') if len(sys.argv) > 2 else None
 HOME = '''<!DOCTYPE html><title>Test home</title>
 <style>body{font:16px sans-serif;margin:20px}.box{border:1px solid #99a;
@@ -154,8 +157,89 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.answer('<title>S</title><img src="file:///etc/passwd">'
                         '<link rel=stylesheet href="file:///etc/passwd">'
                         '<a href="file:///etc/passwd">read</a> sneaky')
+        elif p == '/kin/live':
+            self.live()
+        elif p == '/kin/not':   # not for just any page
+            self.answer('<title>N</title><script src="child.js"></script>',
+                        **{'deny': {'X_Frame_Options': 'DENY'},
+                           'same': {'X_Frame_Options': 'SAMEORIGIN'},
+                           'csp': {'Content_Security_Policy':
+                                   "img-src *; frame-ancestors 'self'"}
+                           }[at.query])
+        elif p.startswith('/kin/') and '/' not in p[5:] and os.path.exists(
+                os.path.join(HERE, p[1:])):
+            with open(os.path.join(HERE, p[1:]), 'rb') as f:
+                self.answer(f.read(), 'text/javascript' if p.endswith('.js')
+                            else 'text/html; charset=utf-8')
         else:
             self.answer('<title>404</title><p>Nothing here', code=404)
+
+    # A WebSocket that says what it hears, and some odd things
+    def live(self):
+        key = self.headers.get('Sec-WebSocket-Key')
+        if not key:
+            self.answer('Only for WebSocket', code=400)
+            return
+        self.close_connection = True
+        self.send_response(101)
+        self.send_header('Upgrade', 'websocket')
+        self.send_header('Connection', 'keep-alive, Upgrade')
+        self.send_header('Sec-WebSocket-Accept', base64.b64encode(
+            hashlib.sha1(key.encode() + b'258EAFA5-E914-47DA-95CA-C5AB0DC85B11'
+                         ).digest()).decode())
+        if 'echo' in (self.headers.get('Sec-WebSocket-Protocol') or ''):
+            self.send_header('Sec-WebSocket-Protocol', 'echo')
+        self.end_headers()
+
+        def say(kind, data, last=True):
+            n = len(data)
+            self.wfile.write(bytes([kind | (128 if last else 0)]) + (
+                bytes([n]) if n < 126 else b'\x7e' + n.to_bytes(2, 'big')
+                if n < 65536 else b'\x7f' + n.to_bytes(8, 'big')) + data)
+
+        whole = b''
+        what = 0
+        while True:
+            head = self.rfile.read(2)
+            if len(head) < 2:
+                return
+            a, b = head
+            n = b & 127
+            if n > 125:
+                n = int.from_bytes(self.rfile.read(2 if n == 126 else 8),
+                                   'big')
+            if not b & 128:
+                return          # it has to be masked
+            mask = self.rfile.read(4)
+            data = bytes(c ^ mask[i % 4] for i, c in enumerate(
+                self.rfile.read(n)))
+            kind = a & 15
+            if kind == 8:
+                say(8, data)
+                return
+            if kind == 10:
+                if data:
+                    say(1, b'pong: ' + data)
+                continue
+            what = kind or what
+            whole = whole + data if kind == 0 else data
+            if not a & 128:
+                continue
+            if whole == b'parts':
+                say(1, b'in ', False)
+                say(9, b'')
+                say(0, b'three', False)
+                say(0, b' parts')
+            elif whole == b'ping':
+                say(9, b'hey')
+            elif whole in (b'origin', b'cookie'):
+                say(1, (self.headers.get(whole.decode()) or 'none').encode())
+            elif whole == b'end':
+                say(8, (4000).to_bytes(2, 'big') + b'bye')
+                self.rfile.read(1)
+                return
+            else:
+                say(what, whole)
 
 
 http.server.ThreadingHTTPServer(('127.0.0.1', int(sys.argv[1])),

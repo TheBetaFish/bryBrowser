@@ -1,0 +1,367 @@
+<!DOCTYPE html><!-- SPDX-License-Identifier: 0BSD -->
+<title>Frames, workers and connections</title>
+<style>iframe{width:300px;height:80px}</style>
+<div id=place></div><pre id=out></pre>
+<script>
+'use strict';
+// far is the same server, but another site.
+const far = `http://localhost:${location.port}`;
+let n = 0, bad = 0;
+const show = v => typeof v === 'string' ? v : JSON.stringify(v);
+function is(name, got, want) {
+	n++;
+	if (show(got) !== show(want)) {
+		bad++;
+		out.textContent += `not ok: ${name}: ${show(got)}, not ${
+			show(want)}\n`;
+	}
+}
+const wait = (o, type, ms = 4000) => new Promise((ok, no) => {
+	o.addEventListener(type, ok, { once: true });
+	setTimeout(() => no(new Error(`no ${type}`)), ms);
+});
+const rest = ms => new Promise(ok => setTimeout(ok, ms));
+async function frame(src, more = {}) {
+	const f = document.createElement('iframe');
+	for (const k in more)
+		f.setAttribute(k, more[k]);
+	if (src)
+		f.src = src;
+	place.append(f);
+	const loaded = wait(f, 'load');
+	await loaded;
+	return f;
+}
+// Has the frame work something out
+let last = 0;
+function ask(f, code, to = '*', moved = []) {
+	const id = ++last, answer = new Promise((ok, no) => {
+		addEventListener('message', function hear(e) {
+			if (e.data?.id !== id)
+				return;
+			removeEventListener('message', hear);
+			ok({ ...e.data, origin: e.origin, source: e.source,
+				ports: e.ports });
+		});
+		setTimeout(() => no(new Error(`no answer to ${code}`)), 4000);
+	});
+	(f.contentWindow ?? f).postMessage({ id, code }, to, moved);
+	return answer;
+}
+const val = async (f, code) => (await ask(f, code)).v;
+const throws = f => {
+	try {
+		return f();
+	} catch (e) {
+		return e.name;
+	}
+};
+const tests = {
+	async near() {
+		const f = await frame('child.html?near', { name: 'close' });
+		is('origin', await val(f, 'origin'), location.origin);
+		is('its name', await val(f, 'name'), 'close');
+		is('top', await val(f, 'top === parent && top !== self'), true);
+		is('size', await val(f, '[innerWidth, innerHeight]'), [300, 80]);
+		is('referrer', await val(f, 'document.referrer'), location.origin
+			+ '/');
+		const a = await ask(f, '1');
+		is('from', a.origin, location.origin);
+		is('source', a.source === f.contentWindow, true);
+		is('window[0]', window[0] === f.contentWindow, true);
+		is('length', length >= 1, true);
+		is('parent of it', f.contentWindow.parent === window, true);
+		is('document', throws(() => f.contentWindow.document),
+			'SecurityError');
+		is('contentDocument', f.contentDocument, null);
+		localStorage.setItem('kin', 'yes');
+		await rest(100);
+		is('storage', await val(f, 'localStorage.getItem("kin")'),
+			'yes');
+		document.cookie = 'near=1';
+		is('cookie', /near=1/.test(await val(f, 'document.cookie')),
+			true);
+		f.contentWindow.postMessage({ id: -1, code: 'top.said = 1' }, far);
+		is('for others', typeof said, 'undefined');
+		// It goes somewhere else.
+		let again = wait(f, 'load');
+		f.contentWindow.location = 'child.html?second';
+		await again;
+		is('moved', await val(f, 'location.search'), '?second');
+		again = wait(f, 'load');
+		f.src = 'child.html?third';
+		await again;
+		is('src', await val(f, 'location.search'), '?third');
+		again = wait(f, 'load');
+		const a2 = document.createElement('a');
+		a2.href = 'child.html?link';
+		a2.target = 'close';
+		document.body.append(a2);
+		a2.click();
+		await again;
+		is('target', await val(f, 'location.search'), '?link');
+		a2.remove();
+		const w = f.contentWindow;
+		f.remove();
+		is('closed', w.closed, true);
+		is('gone', f.contentWindow, null);
+	},
+	async other() {
+		const f = await frame(far + '/kin/child.html');
+		is('far origin', await val(f, 'origin'), far);
+		is('far from', (await ask(f, '1')).origin, far);
+		is('for it', (await ask(f, '1', far)).v, 1);
+		is('no cookies', await val(f, 'document.cookie'), '');
+		is('its own', await val(f, '(document.cookie = "a=1", ' +
+			'document.cookie)'), 'a=1');
+		is('its storage', await val(f, 'localStorage.getItem("kin")'),
+			null);
+		is('no look', await val(f, `(() => { try { parent.document }
+			catch (e) { return e.name } })()`), 'SecurityError');
+		is('no place', await val(f, `(() => { try {
+			parent.location.href } catch (e) { return e.name } })()`), 'SecurityError');
+		// The page around can't be taken away.
+		await val(f, '(top.location = "/two", 1)');
+		await rest(200);
+		// One further in
+		is('deep', await val(f, `new Promise(ok => {
+			onmessage = e => ok([e.data, e.source ===
+				document.querySelector("iframe").contentWindow]);
+			const i = document.createElement("iframe");
+			i.srcdoc = "<script>top.postMessage('deep', '*');" +
+				"parent.postMessage([origin, top === parent], '*')" +
+				"<\/script>";
+			document.body.append(i);
+		})`), [[far, false], true]);
+		f.remove();
+	},
+	async kinds() {
+		let f = await frame('', { srcdoc: '<script src="child.js"><\/' +
+			'script><p id=a>text' });
+		is('srcdoc', await val(f, '[origin, location.href, a.textContent]'),
+			[location.origin, 'about:srcdoc', 'text']);
+		f = await frame('', { srcdoc: '<script src="child.js"><\/script>' +
+			'<script>document.write("<p>from the head")<\/script>' });
+		is('written in the head', await val(f, `document.querySelector(
+			"body > p").textContent`), 'from the head');
+		f = await frame('child.html', { sandbox: 'allow-scripts' });
+		is('sandbox', await val(f, `[origin, (${throws})(() =>
+			localStorage)]`), ['null', 'SecurityError']);
+		is('sandbox from', (await ask(f, '1')).origin, 'null');
+		f = await frame('', { srcdoc: '<script>top.postMessage("ran", "*")' +
+			'<\/script>', sandbox: '' });
+		let ran = false;
+		addEventListener('message', e => { ran ||= e.data === 'ran'; });
+		await rest(150);
+		is('no scripts', ran, false);
+		// Not meant to be in a page
+		const none = [];
+		for (const how of ['deny', 'csp', 'same']) {
+			f = await frame(far + '/kin/not?' + how);
+			none.push(await Promise.race([val(f, '1'), rest(300)]) ??
+				0);
+		}
+		is('refused', none, [0, 0, 0]);
+		f = await frame('not?same');
+		is('same site', await val(f, '1'), 1);
+		f = await frame('data:text/html,<script>parent.postMessage({id:' +
+			'0,o:origin},"*")<\/script>');
+		is('data', f.contentWindow !== null, true);
+		// Written by a script
+		f = await frame('');
+		is('blank', f.contentDocument.body.childNodes.length, 0);
+		const said = wait(window, 'message'), d = f.contentWindow.document;
+		d.open();
+		d.write('<p>Hi<script>parent.postMessage([origin, document.body' +
+			'.textContent.slice(0, 2)], "*")<\/script>');
+		d.close();
+		is('written', (await said).data, [location.origin, 'Hi']);
+		f = await frame('child.html?blob');
+		const url = URL.createObjectURL(new Blob(['<script src="' +
+			new URL('child.js', location) + '"><\/script>blob'],
+			{ type: 'text/html' })), again = wait(f, 'load');
+		f.src = url;
+		await again;
+		is('blob', await val(f, 'document.body.textContent'), 'blob');
+		// One in itself, again and again
+		f = await frame('itself.html');
+		place.textContent = '';
+	},
+	async values() {
+		const f = await frame('child.html');
+		const o = { u: undefined, z: -0, n: NaN, i: 1n << 70n, d: new Date(
+			5), r: /a\/b/gi, m: new Map([[{ a: 1 }, new Set([1])]]),
+			b: new Uint8Array([1, 2, 3]).subarray(1), s: 'a\0\ud800é',
+			e: new RangeError('no'), l: [1, , 3] };
+		o.self = o;
+		const c = new MessageChannel(), back = wait(c.port1, 'message');
+		c.port1.start();
+		f.contentWindow.postMessage({ port: true }, '*', [c.port2]);
+		c.port1.postMessage(o);
+		const x = (await back).data;
+		is('values', [x.u, 'u' in x, Object.is(x.z, -0), x.n !== x.n,
+			x.i === o.i, x.d.getTime(), String(x.r), [...x.m][0][0].a,
+			[...x.m][0][1].has(1), x.b.length, x.b[0], x.s === o.s,
+			x.e instanceof RangeError, x.e.message, 1 in x.l,
+			x.l.length, x.self === x], [undefined, true, true, true,
+			true, 5, '/a\\/b/gi', 1, true, 2, 2, true, true, 'no',
+			false, 3, true]);
+		is('moved port', throws(() => window.postMessage(1, '*',
+			[c.port2])), 'DataCloneError');
+		is('a function', throws(() => window.postMessage(() => 1, '*')),
+			'DataCloneError');
+		// Many, in their order
+		const got = [], all = new Promise(ok => {
+			c.port1.onmessage = e => got.push(e.data) === 200 && ok();
+		});
+		for (let i = 0; i < 200; i++)
+			c.port1.postMessage(i);
+		await all;
+		is('order', got.every((v, i) => v === i), true);
+		// Two frames that talk without this page
+		const g = await frame(far + '/kin/child.html');
+		const d = new MessageChannel();
+		d.port1.postMessage('early');
+		f.contentWindow.postMessage({ port: true }, '*', [d.port2]);
+		const heard = ask(g, `new Promise(ok => {
+			const got = [];
+			ports[0].onmessage = e => { got.push(e.data);
+				got.length > 1 && ok(got); };
+			ports[0].postMessage('late');
+		})`, '*', [d.port1]);
+		is('between them', (await heard).v, ['early', 'late']);
+		// For all that listen
+		const b = new BroadcastChannel('news');
+		const casts = val(f, `new Promise(ok => { new BroadcastChannel(
+			'news').onmessage = e => ok([e.data, e.origin]); })`);
+		await val(f, '1');
+		b.postMessage({ a: [1] });
+		is('broadcast', await casts, [{ a: [1] }, location.origin]);
+		b.close();
+		const buf = new Uint8Array([7, 8]).buffer;
+				window.postMessage(buf, '*', [buf]);
+		const e = await wait(window, 'message');
+		is('moved buffer', [buf.byteLength, new Uint8Array(e.data)[1]],
+			[0, 8]);
+		place.textContent = '';
+	},
+	async worker() {
+		const w = new Worker('work.js', { name: 'bee' });
+		const run = (code, moved) => {
+			w.postMessage({ code }, moved);
+			return wait(w, 'message').then(e => e.data);
+		};
+		is('scope', await run(`[typeof window, typeof document, typeof
+			HTMLElement, self instanceof DedicatedWorkerGlobalScope,
+			name, origin, location.pathname, typeof importScripts]`),
+			['undefined', 'undefined', 'undefined', true, 'bee',
+			location.origin, '/kin/work.js', 'function']);
+		is('import', await run(`importScripts('more.js', 'more.js?2'),
+			more`), 2);
+		is('import fails', await run(`try { importScripts('none.js') }
+			catch (e) { e.name }`), 'NetworkError');
+		is('fetch', await run(`fetch('/two').then(r => r.text()).then(t =>
+			t.includes('Second'))`), true);
+		is('timers', await run(`new Promise(ok => setTimeout(ok, 5, 'in' +
+			' time'))`), 'in time');
+		is('canvas', await run(`(() => { const c = new OffscreenCanvas(2,
+			2).getContext('2d'); c.fillStyle = '#f00'; c.fillRect(0,
+			0, 2, 2); return [...c.getImageData(0, 0, 1, 1).data];
+			})()`), [255, 0, 0, 255]);
+		is('sub', await run(`new Promise(ok => { const w = new Worker(
+			'work.js'); w.onmessage = e => ok(e.data);
+			w.postMessage({ code: '6 * 7' }); })`), 42);
+		// The page goes on while it's busy.
+		let ticks = 0;
+		const t = setInterval(() => ticks++, 10);
+		is('long', await run(`(() => { const t = Date.now() + 300;
+			while (Date.now() < t); return 'done'; })()`), 'done');
+		clearInterval(t);
+		is('meanwhile', ticks > 5, true);
+		const buf = new ArrayBuffer(1 << 20);
+		w.postMessage({ size: buf }, [buf]);
+		is('moved', [(await wait(w, 'message')).data, buf.byteLength],
+			[1 << 20, 0]);
+		w.postMessage({ code: 'throw new TypeError("oh")' });
+		const e = await wait(w, 'error');
+		is('error', /TypeError: oh/.test(e.message), true);
+		e.preventDefault();
+		w.terminate();
+		w.postMessage({ code: '1' });
+		is('ended', await Promise.race([wait(w, 'message', 9000), rest(
+			100)]) ?? 'quiet', 'quiet');
+		const b = new Worker(URL.createObjectURL(new Blob([`postMessage(
+			self.location.protocol); self.close();`])));
+		is('blob', (await wait(b, 'message')).data, 'blob:');
+		const m = new Worker('module.js', { type: 'module' });
+		is('module', (await wait(m, 'message')).data, 'imported');
+		is('none', (await wait(new Worker('none.js'), 'error')).type,
+			'error');
+		is('far', throws(() => new Worker(far + '/kin/work.js')),
+			'SecurityError');
+	},
+	async live() {
+		document.cookie = 'near=1';
+		const at = `ws://${location.host}/kin/live`;
+		const s = new WebSocket(at, ['chat', 'echo']);
+		is('state', [s.readyState, s.url], [0, at]);
+		is('too early', throws(() => s.send('x')), 'InvalidStateError');
+		await wait(s, 'open');
+		is('open', [s.readyState, s.protocol], [1, 'echo']);
+		const say = v => {
+			s.send(v);
+			return wait(s, 'message').then(e => e.data);
+		};
+		is('text', await say('héllo'), 'héllo');
+		is('empty', await say(''), '');
+		const long = 'x'.repeat(70000);
+		is('long', await say(long) === long, true);
+		is('blob', await (await say(new Uint8Array([1, 0, 255])))
+			.text() !== '', true);
+		s.binaryType = 'arraybuffer';
+		is('bytes', [...new Uint8Array(await say(new Blob(['ab'])))],
+			[97, 98]);
+		is('waits', s.bufferedAmount, 0);
+		is('parts', await say('parts'), 'in three parts');
+		is('ping', await say('ping'), 'pong: hey');
+		is('origin', await say('origin'), location.origin);
+		is('cookie', /near=1/.test(await say('cookie')), true);
+		s.close(3001, 'enough');
+		is('closing', s.readyState, 2);
+		let e = await wait(s, 'close');
+		is('close', [e.code, e.reason, e.wasClean, s.readyState], [3001,
+			'enough', true, 3]);
+		const t = new WebSocket('/kin/live');
+		is('relative', t.url, at);
+		await wait(t, 'open');
+		t.send('end');
+		e = await wait(t, 'close');
+		is('ended', [e.code, e.reason, e.wasClean], [4000, 'bye', true]);
+		const u = new WebSocket(`ws://${location.host}/two`);
+		u.onopen = () => is('no upgrade', 'open', 'error');
+		await wait(u, 'error');
+		is('refused', u.readyState, 3);
+		is('bad address', throws(() => new WebSocket('ftp://a/')),
+			'SyntaxError');
+		const w = new Worker('work.js');
+		w.postMessage({ code: `new Promise(ok => { const s = new WebSocket(
+			'${at}'); s.onopen = () => s.send('from it');
+			s.onmessage = e => ok(e.data); })` });
+		is('in a worker', (await wait(w, 'message')).data, 'from it');
+		w.terminate();
+	},
+};
+(async () => {
+	const only = location.search.slice(1);
+	for (const k in tests)
+		if (!only || k === only)
+			try {
+				await tests[k]();
+			} catch (e) {
+				bad++;
+				out.textContent += `not ok: ${k}: ${e.stack}\n`;
+			}
+	out.textContent += `${n} tried, ${bad} bad\n`;
+	document.title = 'done';
+})();
+</script>

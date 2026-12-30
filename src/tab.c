@@ -6,9 +6,11 @@
 #include "cookies.h"
 #include "fetch.h"
 #include "keeper.h"
+#include "kin.h"
 #include "own.h"
 #include "page.h"
 #include "recall.h"
+#include "view.h"
 #include "zone.h"
 
 #include <sys/mman.h>
@@ -42,6 +44,7 @@ struct wanted {
 
 static struct wanted *wanted;
 static int last_doc, last_tab, last_room;
+static struct tab *graves;		/* they may still be in use */
 
 static char *
 copy_of(const char *s)
@@ -53,6 +56,13 @@ const char *
 tab_title(const struct tab *t)
 {
 	return t->title != NULL && t->title[0] != '\0' ? t->title : t->url;
+}
+
+bool
+tab_in_use(const struct tab *t)
+{
+	return tabs.n > 0 && tab_top((struct tab *)(uintptr_t)t) == tabs.tab[
+	    tabs.cur];
 }
 
 bool
@@ -72,6 +82,8 @@ past_free(struct past *q)
 	free(q->type);
 	free(q->charset);
 	free(q->refresh);
+	free(q->from);
+	free(q->base);
 	buf_free(&q->data);
 	memset(q, 0, sizeof(*q));
 }
@@ -151,6 +163,7 @@ cell_leave(struct tab *t)
 {
 	struct wanted *w;
 
+	kin_leave(t);
 	if (t->live) {
 		cell_end(t->cell);
 		wire_close(&t->to);
@@ -183,7 +196,8 @@ cell_leave(struct tab *t)
 	}
 	t->before = -1;
 	t->w = t->h = 0;
-	t->shown = t->in_use = t->focused = false;
+	t->shown = SHOW_NOT;
+	t->in_use = t->focused = false;
 }
 
 static void
@@ -222,17 +236,20 @@ look_tell(struct tab *t)
 	put_int(b, tabs.accent);
 	put_int(b, !settings.no_scripts);
 	put_int(b, tabs.talks);
-	put_int(b, compat_for(t->url));
+	put_int(b, compat_for(tab_top(t)->url));
 	wire_end(&t->to);
 }
 
 void
 tabs_look(void)
 {
+	struct tab *t;
 	int i;
 
 	for (i = 0; i < tabs.n; i++)
-		look_tell(tabs.tab[i]);
+		for (t = tabs.tab[i]; t != NULL; t = tab_next_in(tabs.tab[i],
+		    t))
+			look_tell(t);
 }
 
 /* Memory for two pictures of this size, and a bit more if the window grows */
@@ -273,14 +290,19 @@ room_make(struct tab *t, int w, int h)
 
 /* Its size, and whether it can be seen and used, if that's different */
 void
-tab_place(struct tab *t, int w, int h, bool shown, bool in_use, bool focused)
+tab_place(struct tab *t, int w, int h, int shown, bool in_use, bool focused)
 {
 	struct buf *b;
 
+	/* What's inside may have the keys instead. */
+	if (t->up == NULL) {
+		t->active = focused;
+		focused = focused && t->keys == NULL;
+	}
 	if (!t->live)
 		return;
 	if (w != t->w || h != t->h || tabs.zoom != t->zoom) {
-		if (shown)
+		if (shown == SHOW_IT)
 			room_make(t, w, h);
 		b = wire_begin(&t->to, TO_SIZE);
 		put_int(b, w);
@@ -291,7 +313,7 @@ tab_place(struct tab *t, int w, int h, bool shown, bool in_use, bool focused)
 		t->w = w;
 		t->h = h;
 		t->zoom = tabs.zoom;
-	} else if (shown && !t->shown)
+	} else if (shown == SHOW_IT && t->shown != SHOW_IT)
 		room_make(t, w, h);
 	if (shown != t->shown) {
 		said_int(t, TO_SHOW, shown);
@@ -305,6 +327,15 @@ tab_place(struct tab *t, int w, int h, bool shown, bool in_use, bool focused)
 		t->in_use = in_use;
 		t->focused = focused;
 	}
+	kin_place(t);
+}
+
+/* May it keep something? */
+static bool
+keeps(const struct tab *t)
+{
+	return t->kind <= KIN_FRAME && (strcmp(t->origin, "null") != 0 ||
+	    starts(kin_rights(t), "file:"));
 }
 
 static void
@@ -350,8 +381,12 @@ page_show_past(struct tab *t, bool back, const char *error, int status)
 	t->url = xstrdup(q->url);
 	free(t->title);
 	t->title = NULL;
-	free(t->origin);
-	t->origin = url_origin(t->url);
+	free(t->from);
+	t->from = copy_of(q->from);
+	free(t->base);
+	t->base = copy_of(q->base);
+	t->loaded = false;
+	kin_origin(t);
 	t->secure = q->secure;
 	t->doc_id = q->doc_id = ++last_doc;
 	t->x = back ? q->x : 0;
@@ -363,22 +398,28 @@ page_show_past(struct tab *t, bool back, const char *error, int status)
 	t->to.fd = cell_new(&t->cell);
 	t->to.dead = false;
 	if (t->to.fd < 0) {
+		kin_loaded(t);
 		tabs.notice("There's no process for this page: that's more "
 		    "than the system allows.");
 		return;
 	}
 	t->live = true;
 	look_tell(t);
-	tab_place(t, tabs.w, tabs.h, t == tabs.tab[tabs.cur], false, false);
-	if (strcmp(t->origin, "null") != 0 || starts(t->url, "file:")) {
-		for (k = site_kept(t->origin); k != NULL; k = k->next)
+	kin_tell(t);
+	if (t->up != NULL)
+		kin_place(t->up);
+	else
+		tab_place(t, tabs.w, tabs.h, tab_in_use(t) ? SHOW_IT : SHOW_NOT,
+		    false, false);
+	if (keeps(t)) {
+		for (k = site_kept(t->jar); k != NULL; k = k->next)
 			kept_tell(t, false, false, k->key, k->value);
-		for (k = t->session; k != NULL; k = k->next)
-			if (strcmp(k->origin, t->origin) == 0)
+		for (k = tab_top(t)->session; k != NULL; k = k->next)
+			if (strcmp(k->origin, t->jar) == 0)
 				kept_tell(t, true, false, k->key, k->value);
 	}
 	b = wire_begin(&t->to, TO_BEEN);
-	been_known(t->url, b);
+	been_known(kin_rights(t), b);
 	wire_end(&t->to);
 	b = wire_begin(&t->to, TO_PAGE);
 	put_text(b, q->url);
@@ -396,7 +437,7 @@ page_show_past(struct tab *t, bool back, const char *error, int status)
 	put_bytes(b, error != NULL ? "" : q->data.p, error != NULL ? 0 :
 	    q->data.n);
 	wire_end(&t->to);
-	if (tabs.dump >= 0)
+	if (tabs.dump >= 0 && t->up == NULL)
 		tab_dump(t, false);
 	if (tabs.find != NULL && *tabs.find != '\0' && tabs.n > 0 && t ==
 	    tabs.tab[tabs.cur])
@@ -408,9 +449,20 @@ page_show_past(struct tab *t, bool back, const char *error, int status)
 static void
 crashed(struct tab *t, const char *why)
 {
+	struct buf *b;
+
 	cell_leave(t);
+	if (t->kind > KIN_FRAME) {
+		b = wire_begin(&t->up->to, TO_FAILED);
+		put_int(b, t->inner);
+		put_text(b, "The worker has ended by itself.");
+		wire_end(&t->up->to);
+		return;
+	}
 	if (t->npast == 0 || t->crashed) {
-		tabs.notice(why);
+		if (t->up == NULL)
+			tabs.notice(why);
+		kin_loaded(t);
 		return;
 	}
 	page_show_past(t, false, why, 0);
@@ -419,8 +471,8 @@ crashed(struct tab *t, const char *why)
 
 /* ---- Going somewhere ---- */
 
-static void
-stop_loading(struct tab *t)
+void
+tab_stop_loading(struct tab *t)
 {
 	if (t->loading != NULL) {
 		t->loading->who = NULL;
@@ -435,16 +487,24 @@ stop_loading(struct tab *t)
 }
 
 void
-tab_stop(struct tab *t)
+tab_stop(struct tab *top)
 {
-	stop_loading(t);
-	if (t->live) {
-		wire_say(&t->to, TO_STOP);
-		wire_say(&t->to, TO_STAY);
+	struct tab *t;
+
+	for (t = top; t != NULL; t = tab_next_in(top, t)) {
+		if (t->loading != NULL) {
+			tab_stop_loading(t);
+			if (t->npast == 0)
+				kin_loaded(t);
+		}
+		if (t->live) {
+			wire_say(&t->to, TO_STOP);
+			wire_say(&t->to, TO_STAY);
+		}
+		if (t->stuck)
+			crashed(t, "You stopped this page, as it didn't answer "
+			    "any more. F5 loads it again.");
 	}
-	if (t->stuck)
-		crashed(t, "You stopped this page, as it didn't answer any "
-		    "more. F5 loads it again.");
 }
 
 /* The browser's own page becomes the tab's. */
@@ -474,6 +534,30 @@ own_show(struct tab *t, const char *url, bool new)
 	free(html);
 	free(shown);
 	page_show_past(t, !new, NULL, 200);
+}
+
+void
+tab_text(struct tab *t, const char *url, const char *type, const char *text,
+    size_t n, const char *from, const char *base)
+{
+	struct buf data = { 0 };
+	struct past *q;
+
+	buf_add(&data, text, n);	/* any of these may be its own */
+	q = past_add(&(struct tab){ 0 }, url);
+	q->type = xstrdup(type);
+	q->charset = xstrdup("utf-8");
+	q->from = copy_of(from);
+	q->base = copy_of(base);
+	q->data = data;
+	q->there = true;
+	while (t->npast > 0)
+		past_free(&t->past[--t->npast]);
+	free(t->past);
+	t->past = q;
+	t->npast = 1;
+	t->at = 0;
+	page_show_past(t, false, NULL, 200);
 }
 
 static void tab_got(struct tab *t, struct request *r);
@@ -529,16 +613,16 @@ given_copy(void)
 	return r;
 }
 
-static void
-load(struct tab *t, const char *url, const char *body, size_t len,
-    const char *type, bool linked)
+void
+tab_load(struct tab *t, const char *url, const char *body, size_t len,
+    const char *type, const char *from)
 {
 	struct request *r;
 
 	t->going = xstrdup(url);
 	if (starts(url, "view-source:"))
 		url += 12;
-	if (tabs.given != NULL && !linked && strcmp(url, tabs.given->url) ==
+	if (tabs.given != NULL && from == NULL && strcmp(url, tabs.given->url) ==
 	    0) {
 		r = given_copy();
 		tab_got(t, r);
@@ -547,8 +631,10 @@ load(struct tab *t, const char *url, const char *body, size_t len,
 	}
 	r = xcalloc(1, sizeof(*r));
 	r->url = xstrdup(url);
-	if (linked && !starts(t->url, "about:"))
-		r->referrer = xstrdup(t->url);
+	r->inside = t->up != NULL;
+	kin_mark_next(t, url, r);
+	if (from != NULL && !starts(from, "about:"))
+		r->referrer = xstrdup(from);
 	if (body != NULL) {
 		r->body = xmalloc(len + 1);
 		memcpy(r->body, body, len);
@@ -564,17 +650,20 @@ load(struct tab *t, const char *url, const char *body, size_t len,
 
 void
 tab_go(struct tab *t, const char *to, const char *body, size_t len,
-    const char *type, bool linked)
+    const char *type, const char *from)
 {
 	char *url = xstrdup(to);	/* it may be the tab's own */
 
-	stop_loading(t);
+	tab_stop_loading(t);
 	t->refreshed = 0;
 	t->crashed = false;
-	if (starts(url, "about:"))
+	if (t->up != NULL && starts(url, "about:"))
+		tab_text(t, "about:blank", "text/html", "", 0, kin_rights(t),
+		    t->base);
+	else if (starts(url, "about:"))
 		own_show(t, url, true);
 	else
-		load(t, url, body, len, type, linked);
+		tab_load(t, url, body, len, type, from);
 	free(url);
 }
 
@@ -585,9 +674,13 @@ tab_step(struct tab *t, int by)
 	int to = t->at + by;
 	struct buf *b;
 
+	if (t->up != NULL && (to < 0 || to >= t->npast)) {
+		tab_step(tab_top(t), by);
+		return;
+	}
 	if (to < 0 || to >= t->npast || by == 0)
 		return;
-	stop_loading(t);
+	tab_stop_loading(t);
 	past_leave(t);
 	q = &t->past[to];
 	t->crashed = false;
@@ -604,7 +697,7 @@ tab_step(struct tab *t, int by)
 		wire_end(&t->to);
 		tabs.changed = true;
 		tabs_changed();
-	} else if (starts(q->url, "about:")) {
+	} else if (starts(q->url, "about:") && t->up == NULL) {
 		t->at = to;
 		own_show(t, q->url, false);
 	} else if (q->there) {
@@ -612,7 +705,7 @@ tab_step(struct tab *t, int by)
 		page_show_past(t, true, NULL, 200);
 	} else {
 		t->step = by;
-		load(t, q->url, NULL, 0, NULL, false);
+		tab_load(t, q->url, NULL, 0, NULL, NULL);
 	}
 }
 
@@ -621,14 +714,16 @@ tab_reload(struct tab *t)
 {
 	if (t->npast == 0)
 		return;
-	stop_loading(t);
+	tab_stop_loading(t);
 	t->crashed = false;
 	past_leave(t);
-	if (starts(t->url, "about:"))
+	if (t->from != NULL && starts(t->url, "about:"))
+		page_show_past(t, false, NULL, 200);
+	else if (starts(t->url, "about:"))
 		own_show(t, t->url, false);
 	else {
 		t->again = true;
-		load(t, t->url, NULL, 0, NULL, false);
+		tab_load(t, t->url, NULL, 0, NULL, NULL);
 	}
 }
 
@@ -643,7 +738,7 @@ tab_wake(struct tab *t)
 		own_show(t, t->url, false);
 	else {
 		t->again = true;
-		load(t, t->url, NULL, 0, NULL, false);
+		tab_load(t, t->url, NULL, 0, NULL, NULL);
 	}
 }
 
@@ -754,6 +849,7 @@ tab_got(struct tab *t, struct request *r)
 	    t->going != NULL && starts(t->going, "view-source:");
 	bool back = t->step != 0 || t->again, posted = r->body != NULL, fine;
 	struct past *q;
+	const char *refused;
 	char *from;
 	struct url u;
 
@@ -761,14 +857,17 @@ tab_got(struct tab *t, struct request *r)
 	free(t->going);
 	t->going = NULL;
 	if (r->save && (r->error == NULL || r->data.n > 0) && !source) {
-		if (tabs.dump < 0)
+		if (tabs.dump < 0 && (t->up == NULL || now_ms() - tabs.acted <
+		    5000))
 			save(r);
 		t->step = 0;
 		t->again = t->replace = false;
 		if (t->live)
 			wire_say(&t->to, TO_STAY);
 		/* A tab that was only opened for a file */
-		t->shut = t->npast == 0;
+		t->shut = t->npast == 0 && t->up == NULL;
+		if (t->npast == 0)
+			kin_loaded(t);
 		tabs.changed = true;
 		return;
 	}
@@ -792,7 +891,15 @@ tab_got(struct tab *t, struct request *r)
 		free(q->url);
 		q->url = url;
 	}
+	refused = kin_refused(t, r);
+	if (refused != NULL) {
+		free(r->error);
+		r->error = xstrdup(refused);
+		buf_free(&r->data);
+	}
 	fine = r->error == NULL || r->data.n > 0;
+	free(q->from);
+	q->from = (t->box & BOX_ORIGIN) != 0 ? xstrdup(kin_nobody) : NULL;
 	free(q->type);
 	free(q->charset);
 	free(q->refresh);
@@ -808,7 +915,7 @@ tab_got(struct tab *t, struct request *r)
 	q->own = false;
 	page_show_past(t, back, fine ? NULL : r->error, r->status);
 	if (fine && r->status < 400 && !posted && !source && tabs.dump < 0 &&
-	    !back)
+	    !back && t->up == NULL)
 		been_add(final, final, from);
 	free(from);
 }
@@ -862,19 +969,21 @@ tabs_network(void)
 			if (w->t != NULL && w->f != NULL && (next = fetch_came(
 			    w->f, r)) != NULL) {
 				next->who = w;
+				kin_mark(w->t, next);
 				w->r = next;
 				net_ask(next);
 				net_free(r);
 				continue;
 			}
 			if (w->t != NULL && w->f == NULL)
-				fetch_check(w->t->url, r);
+				fetch_check(kin_rights(w->t), r);
 			if (w->t != NULL)
 				answer(w->t, w->id, r->error, r);
 			wanted_free(w);
 		}
 		net_free(r);
 	}
+	kin_network();
 }
 
 /* ---- What a page says ---- */
@@ -888,8 +997,8 @@ hear_want(struct tab *t, struct reader *m, bool script)
 	char *why = NULL;
 	int id;
 
-	r = script ? fetch_begin(t->url, m, &id, &f, &why) : fetch_file(t->url,
-	    m, &id, &why);
+	r = script ? fetch_begin(kin_rights(t), m, &id, &f, &why) : fetch_file(
+	    kin_rights(t), m, &id, &why);
 	if (r == NULL) {
 		answer(t, id, why, NULL);
 		free(why);
@@ -911,42 +1020,81 @@ hear_want(struct tab *t, struct reader *m, bool script)
 	w->next = wanted;
 	wanted = w;
 	r->who = w;
+	kin_mark(t, r);
 	net_ask(r);
 }
 
 static void
 hear_go(struct tab *t, struct reader *r)
 {
-	const char *url = get_line(r), *body, *type;
-	bool has = get_num(r, 0, 1) != 0, replace, tab, show, refresh;
+	const char *url = get_line(r), *body, *type, *rights = kin_rights(t);
+	bool has = get_num(r, 0, 1) != 0, replace, show, refresh, fine,
+	    acted = now_ms() - tabs.acted < 5000;
+	struct tab *to = NULL;
+	int times = t->refreshed, where, id;
 	size_t len;
-	int times = t->refreshed;
 
 	body = get_bytes(r, &len);
 	type = get_text(r);
 	replace = get_num(r, 0, 1) != 0;
-	tab = get_num(r, 0, 1) != 0;
+	where = get_num(r, GO_HERE, GO_OPEN);
+	id = get_num(r, 0, 1 << 30);
 	show = get_num(r, 0, 1) != 0;
 	refresh = get_num(r, 0, 1) != 0;
-	if (r->bad || strlen(url) > URL_MOST || !page_allowed(t->url, url) ||
-	    (type != NULL && strpbrk(type, "\r\n") != NULL)) {
-		if (!tab)
-			wire_say(&t->to, TO_STAY);
-		return;
-	}
-	if (tab) {
+	fine = !r->bad && strlen(url) <= URL_MOST && page_allowed(rights, url)
+	    && (type == NULL || strpbrk(type, "\r\n") == NULL) && (!has ||
+	    (t->box & BOX_FORMS) == 0);
+	switch (where) {
+	case GO_HERE:
+		to = t;
+		break;
+	case GO_UP:
+		to = kin_find(t, WHO_UP, 0);
+		break;
+	case GO_TOP:
+		to = kin_find(t, WHO_TOP, 0);
+		break;
+	case GO_INNER:
+		to = kin_find(t, WHO_INNER, id);
+		break;
+	case GO_OPENED:
+		to = kin_find(t, WHO_OPENED, id);
+		break;
+	default:
 		if (tabs.dump >= 0)
 			return;
-		if (now_ms() - tabs.acted > 3000)
+		if (!fine || (t->box & BOX_OPEN) != 0)
+			tabs.notice("The page wanted to open something that "
+			    "isn't allowed.");
+		else if (now_ms() - tabs.acted > 3000)
 			tabs.notice("The page wanted to open another one.");
+		else if (where == GO_TAB)
+			to = tab_new(url, show && tab_in_use(t), t);
 		else
-			tab_new(url, show && t == tabs.tab[tabs.cur], t);
+			to = kin_opened(t, id, url, show && tab_in_use(t));
+		if (to == NULL && where == GO_OPEN) {
+			struct buf *b = wire_begin(&t->to, TO_GONE);
+
+			put_int(b, WHO_OPENED);
+			put_int(b, id);
+			wire_end(&t->to);
+		}
 		return;
 	}
-	tab_go(t, url, has ? body : NULL, len, type, true);
+	/* Frames can't take the page around them away without being asked. */
+	if (to != NULL && to != t && where != GO_INNER && where != GO_OPENED)
+		fine = fine && (t->box & BOX_TOP) == 0 && (acted ||
+		    url_same_origin(rights, kin_rights(to)));
+	if (to == NULL || to->kind > KIN_FRAME || !fine) {
+		wire_say(&t->to, TO_STAY);
+		return;
+	}
+	if (to != t)
+		wire_say(&t->to, TO_STAY);
+	tab_go(to, url, has ? body : NULL, len, type, rights);
 	if (refresh)
-		t->refreshed = times + 1;
-	t->replace = replace && t->loading != NULL;
+		to->refreshed = times + 1;
+	to->replace = replace && to->loading != NULL;
 }
 
 /* Its address is another one without another document: history.pushState(), or a
@@ -978,8 +1126,8 @@ hear_moved(struct tab *t, struct reader *r)
 		q->secure = secure;
 		q->own = own;
 		said_int(t, TO_PAST, t->npast);
-		if (tabs.dump < 0 && !starts(url, "about:") && !url_same_page(
-		    url, t->url) && url_split(url, &u))
+		if (tabs.dump < 0 && t->up == NULL && !starts(url, "about:") &&
+		    !url_same_page(url, t->url) && url_split(url, &u))
 			been_add(url, tab_title(t), site_of(u.host));
 	}
 	q->state = copy_of(state);
@@ -1020,7 +1168,7 @@ hear_state(struct tab *t, struct reader *r)
 			n--;
 		free(t->title);
 		t->title = title != NULL ? xstrndup(title, n) : NULL;
-		if (t->title != NULL && *t->title != '\0')
+		if (t->title != NULL && *t->title != '\0' && t->up == NULL)
 			been_title(t->url, t->title);
 	}
 	t->busy = busy;
@@ -1055,8 +1203,10 @@ hear_frame(struct tab *t, struct reader *r)
 	t->front_h = h;
 	room_free(&t->old);
 	t->crashed = false;
-	if (t == tabs.tab[tabs.cur])
+	if (tab_in_use(t))
 		tabs.changed = true;
+	if (tabs.dump >= 0)
+		tab_drawn(t);
 }
 
 /* It was drawn: the page can use the other one now. */
@@ -1089,27 +1239,32 @@ hear_store(struct tab *t, struct reader *r)
 {
 	bool session = get_num(r, 0, 1) != 0;
 	const char *key = get_text(r), *value = get_text(r);
+	struct tab *top = tab_top(t), *o;
 	struct kept **at, *k;
 	size_t used = 0;
 	int i;
 
-	if (r->bad || (strcmp(t->origin, "null") == 0 && !starts(t->url,
-	    "file:")))
+	if (r->bad || !keeps(t))
 		return;
 	if (!session) {
-		if (tabs.dump >= 0 || !site_keep(t->origin, key, value))
+		if (tabs.dump < 0 && !site_keep(t->jar, key, value))
 			return;
 		for (i = 0; i < tabs.n; i++)
-			if (tabs.tab[i] != t && tabs.tab[i]->live && strcmp(
-			    tabs.tab[i]->origin, t->origin) == 0)
-				kept_tell(tabs.tab[i], false, true, key,
-				    value);
+			for (o = tabs.tab[i]; o != NULL; o = tab_next_in(
+			    tabs.tab[i], o))
+				if (o != t && o->live && keeps(o) && strcmp(
+				    o->jar, t->jar) == 0)
+					kept_tell(o, false, true, key, value);
 		return;
 	}
-	for (k = t->session; k != NULL; k = k->next)
+	for (o = top; o != NULL; o = tab_next_in(top, o))
+		if (o != t && o->live && keeps(o) && strcmp(o->jar, t->jar) ==
+		    0)
+			kept_tell(o, true, true, key, value);
+	for (k = top->session; k != NULL; k = k->next)
 		used += strlen(k->key) + strlen(k->value);
-	for (at = &t->session; (k = *at) != NULL;) {
-		if (strcmp(k->origin, t->origin) != 0 || (key != NULL &&
+	for (at = &top->session; (k = *at) != NULL;) {
+		if (strcmp(k->origin, t->jar) != 0 || (key != NULL &&
 		    strcmp(k->key, key) != 0)) {
 			at = &k->next;
 			continue;
@@ -1124,7 +1279,7 @@ hear_store(struct tab *t, struct reader *r)
 	    4 * SESSION_MOST)
 		return;
 	k = *at = xcalloc(1, sizeof(*k));
-	k->origin = xstrdup(t->origin);
+	k->origin = xstrdup(t->jar);
 	k->key = xstrdup(key);
 	k->value = xstrdup(value);
 }
@@ -1144,7 +1299,8 @@ hear_dump(struct tab *t, struct reader *r)
 	const char *p;
 	size_t n;
 
-	(void)t;
+	if (t->up != NULL)
+		return;
 	tabs.out_w = (int)get_int(r);
 	tabs.out_h = (int)get_int(r);
 	p = get_bytes(r, &n);
@@ -1152,9 +1308,34 @@ hear_dump(struct tab *t, struct reader *r)
 		return;
 	buf_add(&tabs.out, p, n);
 	if (n == 0) {
-		tabs.out_done = true;
 		tabs.out_there = there;
+		/* What's inside has to be drawn, too. */
+		if (there && tabs.dump >= DUMP_VIEW && tabs.out.n ==
+		    (size_t)tabs.out_w * (size_t)tabs.out_h * 4)
+			tabs.out_since = now_ms();
+		else
+			tabs.out_done = true;
 	}
+}
+
+static void
+dump_finish(struct tab *t)
+{
+	uint32_t *px = (uint32_t *)(void *)tabs.out.p;
+	size_t n = tabs.out.n / 4, i;
+	char *to = tabs.out.p;
+
+	tab_finish(t, px, tabs.out_w, tabs.out_h);
+	for (i = 0; i < n; i++) {
+		uint32_t c = px[i];
+
+		*to++ = (char)(c >> 16);
+		*to++ = (char)(c >> 8);
+		*to++ = (char)c;
+	}
+	tabs.out.n = n * 3;
+	tabs.out_since = 0;
+	tabs.out_done = true;
 }
 
 static void
@@ -1190,8 +1371,8 @@ hear(struct tab *t, struct msg *m)
 		t->refreshed = i;
 		break;
 	case FROM_SHUT:
-		t->shut = t->shut || (t->npast == 1 && tabs.n > 1 && tabs.dump <
-		    0);
+		t->shut = t->shut || ((t->npast == 1 || t->opener != 0) &&
+		    t->up == NULL && tabs.n > 1 && tabs.dump < 0);
 		break;
 	case FROM_WANT:
 	case FROM_FETCH:
@@ -1206,7 +1387,7 @@ hear(struct tab *t, struct msg *m)
 			}
 		break;
 	case FROM_COOKIES:
-		text = cookies_seen(t->url);
+		text = cookies_seen(kin_rights(t), t->within);
 		tab_answer(t, text);
 		free(text);
 		break;
@@ -1219,8 +1400,9 @@ hear(struct tab *t, struct msg *m)
 		break;
 	case FROM_COOKIE:
 		s = get_line(r);
-		if (starts(t->url, "http") && url_split(t->url, &u))
-			cookie_set(&u, s, true);
+		if (t->kind <= KIN_FRAME && starts(kin_rights(t), "http") &&
+		    url_split(kin_rights(t), &u))
+			cookie_set(&u, s, true, t->within);
 		break;
 	case FROM_STORE:
 		hear_store(t, r);
@@ -1229,7 +1411,10 @@ hear(struct tab *t, struct msg *m)
 		if (t->said != NULL)
 			break;
 		t->says++;
-		if (tabs.dump >= 0 || t->hush)
+		/* Not from ads and the like */
+		if (tabs.dump >= 0 || tab_top(t)->hush || (t->box & BOX_SAY) !=
+		    0 || t->kind > KIN_FRAME || (t->up != NULL &&
+		    !url_same_origin(kin_rights(t), kin_rights(tab_top(t)))))
 			tab_answer(t, NULL);
 		else {
 			t->said = m;
@@ -1239,7 +1424,7 @@ hear(struct tab *t, struct msg *m)
 	case FROM_NOTICE:
 		i = get_num(r, NOTICE_FORM, NOTICE_DEAD);
 		s = get_line(r);
-		if (tabs.dump >= 0 || t != tabs.tab[tabs.cur])
+		if (tabs.dump >= 0 || !tab_in_use(t))
 			break;
 		text = i == NOTICE_FORM ? xstrdup("This form can't be sent.") :
 		    i == NOTICE_FILES ? xstrdup("Sending files isn't possible "
@@ -1273,8 +1458,10 @@ hear(struct tab *t, struct msg *m)
 		tabs.changed = tabs.moved = true;
 		break;
 	default:
+		if (kin_hear(t, m))
+			break;
 		/* Menus, the clipboard and so on: only for what's in use */
-		if (tabs.dump < 0 && t == tabs.tab[tabs.cur] && now_ms() -
+		if (tabs.dump < 0 && tab_in_use(t) && now_ms() -
 		    tabs.acted < 5000)
 			tabs.hear(t, m->what, r);
 		break;
@@ -1292,59 +1479,89 @@ tab_ping(struct tab *t)
 	t->pinged = now_ms();
 }
 
-/* Read what the pages say. Returns when to look again, or 0. */
+/* Read what this one says. Returns when to look again, or 0. */
+static int64_t
+work(struct tab *t, int64_t now)
+{
+	int k, cell = t->cell;
+	int64_t when = 0;
+	struct msg *m;
+
+	if (!t->much)
+		wire_read(&t->to, false);
+	/* Any of these can make another process for it. */
+	for (k = 0; k < 2000 && t->live && t->cell == cell && (m = wire_next(
+	    &t->to)) != NULL; k++)
+		hear(t, m);
+	if (t->live && t->cell == cell)
+		t->much = k == 2000;
+	if (k == 2000)
+		when = now;
+	if (t->live && t->cell == cell && t->to.dead && k < 2000)
+		crashed(t, "The page's process has ended by itself. F5 loads "
+		    "it again.");
+	if (t->pinged != 0 && t->said != NULL)
+		t->pinged = 0;		/* it waits for the user */
+	if (t->pinged != 0 && !t->stuck) {
+		if (now - t->pinged > STUCK)
+			t->stuck = tabs.changed = true;
+		else if (when == 0 || t->pinged + STUCK + 1 < when)
+			when = t->pinged + STUCK + 1;
+	}
+	return when;
+}
+
 int64_t
 tabs_work(void)
 {
-	int64_t when = 0, now = now_ms();
-	struct msg *m;
-	int i, k, id, cell;
+	static struct tab *all[KIN_MOST];
+	int64_t when = 0, now = now_ms(), w;
+	struct tab *t;
+	int i, n = 0;
 
-	for (i = 0; i < tabs.n; i++) {
-		struct tab *t = tabs.tab[i];
-
-		if (!t->live)
-			continue;
-		cell = t->cell;
-		id = t->id;
-		if (!t->much)
-			wire_read(&t->to, false);
-		/* Any of these can make another process for it. */
-		for (k = 0; k < 2000 && t->live && t->cell == cell && (m =
-		    wire_next(&t->to)) != NULL; k++)
-			hear(t, m);
-		if (t->live && t->cell == cell)
-			t->much = k == 2000;
-		if (k == 2000)
-			when = now;
-		if (t->live && t->cell == cell && t->to.dead && k < 2000)
-			crashed(t, "The page's process has ended by itself. F5 "
-			    "loads it again.");
-		if (t->pinged != 0 && t->said != NULL)
-			t->pinged = 0;		/* it waits for the user */
-		if (t->pinged != 0 && !t->stuck) {
-			if (now - t->pinged > STUCK)
-				t->stuck = tabs.changed = true;
-			else if (when == 0 || t->pinged + STUCK + 1 < when)
-				when = t->pinged + STUCK + 1;
+	/* Any of them can come, go or be somewhere else meanwhile. */
+	for (i = 0; i < tabs.n; i++)
+		for (t = tabs.tab[i]; t != NULL && n < KIN_MOST; t =
+		    tab_next_in(tabs.tab[i], t))
+			all[n++] = t;
+	for (i = 0; i < n; i++)
+		if (all[i]->live) {
+			w = work(all[i], now);
+			if (w != 0 && (when == 0 || w < when))
+				when = w;
 		}
-		if (t->live)
-			wire_flush(&t->to, false);
-		/* Others may be in front of it now. */
-		if (i >= tabs.n || tabs.tab[i]->id != id)
-			for (i = 0; i < tabs.n - 1 && tabs.tab[i]->id != id;
-			    i++)
-				;
-	}
-	for (i = 0; i < tabs.n && tabs.n > 0; i++)
+	for (i = 0; i < tabs.n; i++)
 		if (tabs.tab[i]->shut && tabs.n > 1) {
 			tab_shut(i);
 			i = -1;
 		}
+	tabs_flush();
+	while ((t = graves) != NULL) {
+		graves = t->grave;
+		free(t->url);
+		free(t);
+	}
+	if (tabs.out_since != 0 && tabs.n > 0 && (tab_ready(tabs.tab[
+	    tabs.cur]) || now - tabs.out_since > 5000))
+		dump_finish(tabs.tab[tabs.cur]);
 	return when;
 }
 
 /* ---- Tabs ---- */
+
+struct tab *
+tab_bare(void)
+{
+	struct tab *t = xcalloc(1, sizeof(*t));
+
+	t->id = ++last_tab;
+	t->url = xstrdup("about:blank");
+	t->origin = xstrdup("null");
+	t->jar = xstrdup("null");
+	t->front = t->before = -1;
+	t->to.fd = -1;
+	return t;
+}
 
 /* A new one behind the one that's shown, or in front of the user */
 struct tab *
@@ -1357,12 +1574,7 @@ tab_make(bool show)
 		tabs.notice("There can't be more tabs.");
 		return NULL;
 	}
-	t = xcalloc(1, sizeof(*t));
-	t->id = ++last_tab;
-	t->url = xstrdup("about:blank");
-	t->origin = xstrdup("null");
-	t->front = t->before = -1;
-	t->to.fd = -1;
+	t = tab_bare();
 	at = tabs.n > 0 ? tabs.cur + 1 : 0;
 	memmove(&tabs.tab[at + 1], &tabs.tab[at], sizeof(t) * (size_t)(tabs.n -
 	    at));
@@ -1375,34 +1587,36 @@ tab_make(bool show)
 	return t;
 }
 
-void
+struct tab *
 tab_new(const char *url, bool show, const struct tab *from)
 {
 	char *copy = xstrdup(url);
 	struct tab *t = tab_make(show);
 
 	if (t != NULL) {
-		if (from != NULL) {		/* where the link was */
-			free(t->url);
-			t->url = xstrdup(from->url);
-		}
-		tab_go(t, copy, NULL, 0, NULL, from != NULL);
+		tab_go(t, copy, NULL, 0, NULL, from != NULL ? kin_rights(from) :
+		    NULL);
 		if (tabs.n > 0 && t == tabs.tab[tabs.cur])
 			tabs.show(tabs.cur);
 	}
 	free(copy);
+	return t;
 }
 
-static void
+/* It isn't anywhere any more. The rest of it goes in tabs_work(). */
+void
 tab_free(struct tab *t)
 {
 	struct kept *k;
 	int i;
 
-	stop_loading(t);
+	tab_stop_loading(t);
 	cell_leave(t);
+	kin_gone(t);
 	room_free(&t->old);
 	room_free(&t->room);
+	t->front = -1;
+	t->seen = false;
 	while ((k = t->session) != NULL) {
 		t->session = k->next;
 		free(k->origin);
@@ -1413,10 +1627,19 @@ tab_free(struct tab *t)
 	for (i = 0; i < t->npast; i++)
 		past_free(&t->past[i]);
 	free(t->past);
-	free(t->url);
 	free(t->title);
 	free(t->origin);
-	free(t);
+	free(t->name);
+	free(t->from);
+	free(t->base);
+	free(t->within);
+	free(t->jar);
+	t->past = NULL;
+	t->npast = 0;
+	t->title = t->origin = t->name = t->from = t->base = t->within =
+	    t->jar = NULL;
+	t->grave = graves;
+	graves = t;
 }
 
 void
@@ -1484,16 +1707,17 @@ static void
 forgot(const char *host)
 {
 	struct url u;
+	struct tab *t;
 	int i;
 
-	for (i = 0; i < tabs.n; i++) {
-		struct tab *t = tabs.tab[i];
-
-		if (t->live && starts(t->url, "http") && (host == NULL ||
-		    (url_split(t->url, &u) && strcmp(site_of(u.host),
-		    site_of(host)) == 0)))
-			kept_tell(t, false, true, NULL, NULL);
-	}
+	for (i = 0; i < tabs.n; i++)
+		for (t = tabs.tab[i]; t != NULL; t = tab_next_in(tabs.tab[i],
+		    t))
+			if (t->live && keeps(t) && starts(kin_rights(t),
+			    "http") && (host == NULL || (url_split(kin_rights(
+			    t), &u) && strcmp(site_of(u.host), site_of(host)) ==
+			    0)))
+				kept_tell(t, false, true, NULL, NULL);
 }
 
 /* The history is gone, and with it what was shut and what links look like. */

@@ -6,12 +6,16 @@
 #include "wire.h"
 
 /* What a server or a script says that should be kept */
-void cookie_set(const struct url *u, const char *line, bool script);
+/* Within: the site that has this one in a frame, or NULL. What's kept there is
+ * apart from the rest, so that nobody can be followed from site to site. */
+void cookie_set(const struct url *u, const char *line, bool script,
+    const char *within);
 /* The Cookie: line for a request, if there are any. Cross: another site asked
  * for it; post: and it isn't just following a link. */
-void cookies_add(struct buf *ask, const struct url *u, bool cross, bool post);
+void cookies_add(struct buf *ask, const struct url *u, bool cross, bool post,
+    const char *within);
 /* The cookies that scripts can see, as "a=1; b=2" */
-char *cookies_seen(const char *url);
+char *cookies_seen(const char *url, const char *within);
 
 /* The part of a host that one owner has, roughly */
 const char *site_of(const char *host);

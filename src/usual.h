@@ -74,5 +74,6 @@ static const char usual_css[] =
 "progress,meter{display:inline-block;width:10em;height:.8em;"
 "vertical-align:-.1em}"
 "rt{font-size:.6em}"
-"iframe,video{border:1px solid #999;background:#8882}"
+"video{border:1px solid #999;background:#8882}"
+"iframe{border:2px inset #eee}"
 "wbr{display:inline}";

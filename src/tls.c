@@ -1314,8 +1314,8 @@ late_message(struct tls *t, int type, struct bytes m)
 	return fail(t, UNEXPECTED, "it sent something at the wrong time");
 }
 
-ssize_t
-tls_read(struct tls *t, void *with, void *to, size_t n)
+static ssize_t
+read_data(struct tls *t, void *with, void *to, size_t n, bool once)
 {
 	struct bytes m;
 	uint8_t *p;
@@ -1333,6 +1333,8 @@ tls_read(struct tls *t, void *with, void *to, size_t n)
 					return -1;
 			if (t->broken)
 				return -1;
+			if (once)
+				return TLS_NOTHING;
 		} else if (type != DATA || part_left(t)) {
 			fail(t, UNEXPECTED,
 			    "it sent something at the wrong time");
@@ -1341,6 +1343,8 @@ tls_read(struct tls *t, void *with, void *to, size_t n)
 			t->data = p;
 			t->data_n = k;
 			t->dull = 0;
+			if (once && k == 0)
+				return TLS_NOTHING;
 		}
 	}
 	k = n < t->data_n ? n : t->data_n;
@@ -1348,6 +1352,24 @@ tls_read(struct tls *t, void *with, void *to, size_t n)
 	t->data += k;
 	t->data_n -= k;
 	return (ssize_t)k;
+}
+
+ssize_t
+tls_read(struct tls *t, void *with, void *to, size_t n)
+{
+	return read_data(t, with, to, n, false);
+}
+
+ssize_t
+tls_some(struct tls *t, void *with, void *to, size_t n)
+{
+	return read_data(t, with, to, n, true);
+}
+
+bool
+tls_more(const struct tls *t)
+{
+	return t->data_n > 0 || t->to > t->from;
 }
 
 bool

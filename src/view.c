@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: 0BSD */
 #include "cell.h"
 #include "font.h"
+#include "inner.h"
 #include "view.h"
 #include "wire.h"
 #include "zone.h"
@@ -30,6 +31,7 @@ static struct {
 	int which;			/* that's the memory's number */
 	bool taken[2];			/* the window looks at it */
 	bool shown;			/* the tab can be seen */
+	bool awake;			/* it can't, but has things to do */
 	bool sent;			/* there was a picture since then */
 	bool in_use, focused;		/* the window, and the page in it */
 	bool dirty;
@@ -56,6 +58,13 @@ static struct {
 	int64_t quiet;
 	bool now;
 	char *find;
+	struct places places;		/* of frames, when it was drawn */
+	struct buf placed;		/* what the window knows of that */
+	struct msg *held, **held_end;	/* for a worker that isn't ready */
+	bool loaded;			/* the window knows that, too */
+	bool done;			/* it was written down: that's all */
+	bool on_bar;			/* the scroll bar of a frame is held */
+	float grab;			/* and where */
 } me = { .dump = -1, .zoom = 1 };
 
 /* ---- What it says to the window ---- */
@@ -70,16 +79,20 @@ notice(int which, const char *text)
 	wire_end(&me.to);
 }
 
-/* The window's answer. What else comes has to wait, in its order. */
+/* The window's answer, or what it got for a request. What else comes has to
+ * wait, in its order. */
 static struct msg *
-answer_wait(void)
+answer_to(int id)
 {
 	struct msg *m;
+	struct reader r;
 
 	wire_flush(&me.to, true);
 	for (;;) {
 		while ((m = wire_next(&me.to)) != NULL) {
-			if (m->what == TO_ANSWER)
+			r = m->r;
+			if (id == 0 ? m->what == TO_ANSWER : m->what ==
+			    TO_GOT && get_int(&r) == id)
 				return m;
 			*me.late_end = m;
 			me.late_end = &m->next;
@@ -88,6 +101,12 @@ answer_wait(void)
 			_exit(0);
 		wire_read(&me.to, true);
 	}
+}
+
+static struct msg *
+answer_wait(void)
+{
+	return answer_to(0);
 }
 
 static char *
@@ -232,6 +251,52 @@ unwant(struct request *r)
 			return;
 		}
 	/* Otherwise it's among those that came. */
+}
+
+static void
+got_read(struct request *q, struct reader *r)
+{
+	const char *error = get_text(r), *final, *type, *charset, *heads, *data;
+	size_t n;
+
+	q->status = (int)get_int(r);
+	final = get_text(r);
+	type = get_text(r);
+	charset = get_text(r);
+	heads = get_text(r);
+	q->cors = get_int(r) != 0;
+	data = get_bytes(r, &n);
+	q->error = error != NULL ? xstrdup(error) : NULL;
+	q->final = final != NULL ? xstrdup(final) : NULL;
+	q->type = type != NULL ? xstrdup(type) : NULL;
+	q->charset = charset != NULL ? xstrdup(charset) : NULL;
+	q->heads = heads != NULL ? xstrdup(heads) : NULL;
+	buf_add(&q->data, data, n);
+}
+
+/* A script that's needed right now */
+static struct request *
+load(const char *url)
+{
+	struct request *q = xcalloc(1, sizeof(*q));
+	struct msg *m;
+	struct buf *b;
+
+	q->url = xstrdup(url);
+	if (starts(url, "data:")) {
+		net_data(q);
+		return q;
+	}
+	b = wire_begin(&me.to, FROM_WANT);
+	put_int(b, ++me.last);
+	put_int(b, WHAT_CSS);
+	put_text(b, url);
+	wire_end(&me.to);
+	m = answer_to(me.last);
+	get_int(&m->r);
+	got_read(q, &m->r);
+	free(m);
+	return q;
 }
 
 /* What the window shows of the page, when it's different */
@@ -423,7 +488,7 @@ hover(int x, int y)
 
 static void
 leave(const char *url, const char *body, size_t len, const char *type,
-    bool replace, bool tab, bool show, bool refresh)
+    bool replace, int where, int id, bool show, bool refresh)
 {
 	struct buf *b = wire_begin(&me.to, FROM_GO);
 
@@ -432,20 +497,45 @@ leave(const char *url, const char *body, size_t len, const char *type,
 	put_bytes(b, body, len);
 	put_text(b, type);
 	put_int(b, replace);
-	put_int(b, tab);
+	put_int(b, where);
+	put_int(b, id);
 	put_int(b, show);
 	put_int(b, refresh);
 	wire_end(&me.to);
-	me.leaving = me.leaving || !tab;
+	me.leaving = me.leaving || where == GO_HERE;
+}
+
+/* Where a link with this target goes */
+static int
+where_is(const char *target, int *id)
+{
+	const struct kin *k = &about.kin;
+	struct inner *in;
+
+	*id = 0;
+	if (target == NULL || *target == '\0' || same(target, "_self") ||
+	    (k->name != NULL && strcmp(target, k->name) == 0))
+		return GO_HERE;
+	if (same(target, "_parent") || same(target, "_top"))
+		return k->kind != KIN_FRAME ? GO_HERE : same(target, "_top") ?
+		    GO_TOP : GO_UP;
+	in = inner_named(me.p, target);
+	if (in == NULL)
+		return GO_TAB;
+	inner_need(me.p, in);
+	*id = in->id;
+	return GO_INNER;
 }
 
 static void
-go(const char *url, bool tab, bool show, bool replace)
+go_at(const char *url, const char *target, bool show, bool replace)
 {
-	if (!tab && page_jump(me.p, url))
+	int id, where = where_is(target, &id);
+
+	if (where == GO_HERE && page_jump(me.p, url))
 		return;
-	if (page_allowed(me.p->url, url))
-		leave(url, NULL, 0, NULL, replace, tab, show, false);
+	if (page_allowed(page_from(me.p), url))
+		leave(url, NULL, 0, NULL, replace, where, id, show, false);
 	else if (starts(url, "javascript:")) {
 		size_t n;
 		char *text = url_unescape(url + 11, strlen(url + 11), &n);
@@ -458,9 +548,25 @@ go(const char *url, bool tab, bool show, bool replace)
 }
 
 static void
+go(const char *url, bool tab, bool show, bool replace)
+{
+	go_at(url, tab ? "_blank" : NULL, show, replace);
+}
+
+/* Which window a form's answer is for */
+static const char *
+form_target(const struct node *form, const struct node *button)
+{
+	const char *v = button != NULL ? node_attr(button, "formtarget") : NULL;
+
+	return v != NULL ? v : node_attr(form, "target");
+}
+
+static void
 send_form(struct node *form, struct node *button)
 {
 	char *url, *body, *type;
+	int where, id;
 	size_t len;
 
 	if (form == NULL || !page_send(me.p, form, button, &url, &body, &len,
@@ -469,8 +575,10 @@ send_form(struct node *form, struct node *button)
 			notice(NOTICE_FORM, "");
 		return;
 	}
-	if (page_allowed(me.p->url, url))
-		leave(url, body, len, type, false, false, true, false);
+	if (page_allowed(page_from(me.p), url)) {
+		where = where_is(form_target(form, button), &id);
+		leave(url, body, len, type, false, where, id, true, false);
+	}
 	free(url);
 	free(type);
 	free(body);
@@ -594,13 +702,12 @@ use(struct node *at, bool tab)
 			return true;
 		}
 		if (n->tag == TAG_a || n->tag == TAG_area || n->tag ==
-		    TAG_iframe || n->tag == TAG_embed) {
+		    TAG_embed) {
 			url = page_link(p, n);
 			if (url == NULL)
 				return node_attr(n, "href") != NULL;
 			v = node_attr(n, "target");
-			go(url, tab || (v != NULL && same(v, "_blank")), !tab,
-			    false);
+			go_at(url, tab ? "_blank" : v, !tab, false);
 			free(url);
 			return true;
 		}
@@ -1233,8 +1340,9 @@ wheel(const struct bde_event *e)
 {
 	struct page *p = me.p;
 	struct node *n;
-	float by = -e->wheel * 90;
+	float by = -e->wheel * 90, x, y;
 	bool aside = (e->mods & BDE_SHIFT) != 0;
+	struct buf *b;
 
 	if (p->world != NULL) {
 			struct happening ev = { .type = "wheel", .at = node_of(item_at(
@@ -1286,10 +1394,89 @@ wheel(const struct bde_event *e)
 		p->scrolled_in = n;
 		return;
 	}
-	if (aside)
-		page_scroll(p, p->x + by, p->y);
-	else
-		page_scroll(p, p->x, p->y + by);
+	x = p->x;
+	y = p->y;
+	if (!about.kin.bare)
+		page_scroll(p, p->x + (aside ? by : 0), p->y + (aside ? 0 :
+		    by));
+	/* A frame that has no more to show leaves it to the page around. */
+	if (about.kin.kind == KIN_FRAME && p->x == x && p->y == y) {
+		b = wire_begin(&me.to, FROM_WHEEL);
+		put_real(b, (double)e->wheel);
+		put_int(b, e->mods);
+		wire_end(&me.to);
+	}
+}
+
+/* The window draws a page's scroll bar, but a frame has to do it itself. */
+static bool
+bar_place(float *at, float *high)
+{
+	const struct page *p = me.p;
+	float h = (float)me.h, all = p->layout != NULL ? p->layout->h : 0;
+
+	if (about.kin.kind != KIN_FRAME || about.kin.bare || p->bar <= 0 ||
+	    all <= h + 1)
+		return false;
+	*high = fmaxf(h * h / all, fminf(30, h / 2));
+	*at = (h - *high) * p->y / (all - h);
+	return true;
+}
+
+static void
+bar_draw(struct image *im)
+{
+	uint32_t c = premultiply(me.p->dark ? 0x90d0d0d0 : 0x90606060);
+	int w = (int)me.p->bar, x, y, i;
+	float at, high;
+
+	if (!bar_place(&at, &high))
+		return;
+	x = im->w - w + 3;
+	w -= 6;
+	for (y = (int)at + 2; y < (int)(at + high) - 2; y++) {
+		int end = (int)fminf((float)y - at - 2, at + high - 3 -
+		    (float)y), in = end >= w / 2 || w < 3 ? 0 : w / 2 - end;
+
+		for (i = x + in; i < x + w - in; i++)
+			if (i >= 0 && i < im->w && y >= 0 && y < im->h)
+				im->px[(size_t)y * (size_t)im->stride +
+				    (size_t)i] = over(im->px[(size_t)y *
+				    (size_t)im->stride + (size_t)i], c, 255);
+	}
+}
+
+/* True if that was for the bar. */
+static bool
+bar_mouse(int what, const struct bde_event *e)
+{
+	struct page *p = me.p;
+	float at, high, h = (float)me.h;
+
+	if (!bar_place(&at, &high)) {
+		me.on_bar = false;
+		return false;
+	}
+	if (what == MOUSE_DOWN && e->button == 1 && (float)e->x >= (float)me.w -
+	    p->bar) {
+		me.on_bar = true;
+		me.grab = (float)e->y - at;
+		if (me.grab < 0 || me.grab > high) {
+			page_scroll(p, p->x, p->y + (me.grab < 0 ? -h : h) *
+			    0.9f);
+			me.on_bar = bar_place(&at, &high);
+			me.grab = fminf(fmaxf((float)e->y - at, 0), high);
+		}
+		return true;
+	}
+	if (!me.on_bar)
+		return false;
+	if (what == MOUSE_MOVE && h > high)
+		page_scroll(p, p->x, ((float)e->y - me.grab) / (h - high) *
+		    (p->layout->h - h));
+	if (what == MOUSE_UP)
+		me.on_bar = false;
+	return true;
 }
 
 static void
@@ -1304,6 +1491,8 @@ mouse(struct reader *r)
 	e.clicks = get_num(r, 0, 1000);
 	e.mods = (unsigned)get_num(r, 0, 255);
 	e.wheel = (float)get_real(r);
+	if (bar_mouse(what, &e))
+		return;
 	switch (what) {
 	case MOUSE_MOVE:
 		if (me.p->world != NULL)
@@ -1340,15 +1529,17 @@ wish(struct page *p, struct wish *w)
 {
 	char *url, *body, *type;
 	struct buf *b;
-	const char *v;
+	int where, id;
 	size_t len;
 
 	switch (w->what) {
 	case WISH_GO:
 		if (!w->refresh)
 			go(w->url, false, true, w->replace);
-		else if (!page_jump(p, w->url) && page_allowed(p->url, w->url))
-			leave(w->url, NULL, 0, NULL, false, false, true, true);
+		else if (!page_jump(p, w->url) && page_allowed(page_from(p),
+		    w->url))
+			leave(w->url, NULL, 0, NULL, false, GO_HERE, 0, true,
+			    true);
 		break;
 	case WISH_TAB:
 		go(w->url, true, true, false);
@@ -1357,8 +1548,11 @@ wish(struct page *p, struct wish *w)
 		if (!page_send(p, w->node, w->button, &url, &body, &len,
 		    &type))
 			break;
-		if (page_allowed(p->url, url))
-			leave(url, body, len, type, false, false, true, false);
+		if (page_allowed(page_from(p), url)) {
+			where = where_is(form_target(w->node, w->button), &id);
+			leave(url, body, len, type, false, where, id, true,
+			    false);
+		}
 		free(url);
 		free(body);
 		free(type);
@@ -1380,9 +1574,10 @@ wish(struct page *p, struct wish *w)
 		if (me.dump < 0)
 			use(w->node, false);
 		else if ((url = page_link(p, w->node)) != NULL) {
-			v = node_attr(w->node, "target");
-			if (v == NULL || !same(v, "_blank"))
-				go(url, false, true, false);
+			if (where_is(node_attr(w->node, "target"), &id) !=
+			    GO_TAB)
+				go_at(url, node_attr(w->node, "target"), true,
+				    false);
 			free(url);
 		}
 		break;
@@ -1438,8 +1633,6 @@ got(struct reader *r)
 {
 	int id = (int)get_int(r);
 	struct request **at, *q;
-	const char *error, *final, *type, *charset, *heads, *data;
-	size_t n;
 
 	for (at = &me.want; (q = *at) != NULL && q->status != id; at =
 	    &q->next)
@@ -1447,25 +1640,13 @@ got(struct reader *r)
 	if (q == NULL)
 		return;
 	*at = q->next;
-	error = get_text(r);
-	q->status = (int)get_int(r);
-	final = get_text(r);
-	type = get_text(r);
-	charset = get_text(r);
-	heads = get_text(r);
-	q->cors = get_int(r) != 0;
-	data = get_bytes(r, &n);
-	q->error = error != NULL ? xstrdup(error) : NULL;
-	q->final = final != NULL ? xstrdup(final) : NULL;
-	q->type = type != NULL ? xstrdup(type) : NULL;
-	q->charset = charset != NULL ? xstrdup(charset) : NULL;
-	q->heads = heads != NULL ? xstrdup(heads) : NULL;
-	buf_add(&q->data, data, n);
+	got_read(q, r);
 	page_got(q, me.p);
 	net_free(q);
 }
 
-static void
+/* True if it's kept for later. */
+static bool
 hear(struct msg *m)
 {
 	struct reader *r = &m->r;
@@ -1481,7 +1662,16 @@ hear(struct msg *m)
 	/* These need the page. */
 	if (p->doc == NULL && ((m->what >= TO_GOT && m->what <= TO_STAY) ||
 	    m->what == TO_POP))
-		return;
+		return false;
+	/* It has to say first what it does with messages. */
+	if (p->script != NULL && p->world != NULL && world_loading(p->world) &&
+	    (m->what == TO_POSTED || m->what == TO_PORT)) {
+		*me.held_end = m;
+		me.held_end = &m->next;
+		return true;
+	}
+	if (inner_hear(p, m->what, r))
+		return false;
 	switch (m->what) {
 	case TO_LOOK:
 		about.dark = get_int(r) != 0;
@@ -1495,7 +1685,7 @@ hear(struct msg *m)
 		me.w = get_num(r, 1, 20000);
 		me.h = get_num(r, 1, 20000);
 		z = (float)get_real(r);
-		p->bar = (float)get_num(r, 0, 100);
+		p->bar = about.kin.bare ? 0 : (float)get_num(r, 0, 100);
 		if (!r->bad)
 			page_size(p, (float)me.w, (float)me.h, z);
 		me.dirty = true;
@@ -1520,7 +1710,9 @@ hear(struct msg *m)
 			me.taken[i] = false;
 		break;
 	case TO_SHOW:
-		me.shown = get_int(r) != 0;
+		i = get_num(r, SHOW_NOT, SHOW_AWAKE);
+		me.shown = i == SHOW_IT;
+		me.awake = i == SHOW_AWAKE;
 		me.dirty = me.dirty || !me.sent;
 		if (!me.shown && p->doc != NULL)
 			mouse_over(NULL, NULL);
@@ -1619,8 +1811,10 @@ hear(struct msg *m)
 		me.dump_h = (int)get_int(r);
 		me.after = (int)get_int(r);
 		me.now = get_int(r) != 0;
+		about.whole = true;
 		break;
 	}
+	return false;
 }
 
 /* ---- Without a window: what the page came to ---- */
@@ -1652,6 +1846,79 @@ boxes_print(struct buf *o, const struct page *p)
 	}
 }
 
+/* Where frames are, for the window: it draws them there, below what's in this
+ * picture. All of them, as they have to know their size. */
+static bool
+frame_there(const struct node *n)
+{
+	const struct inner *in = inner_of(me.p, n);
+
+	return in != NULL && in->there;
+}
+
+static void
+places_tell(void)
+{
+	struct sight s = page_sight(me.p);
+	struct layout *l = me.p->layout;
+	struct buf b = { 0 };
+	int i, k;
+
+	for (i = 0; me.p->inner != NULL && i < l->nitems; i++) {
+		const struct item *t = &l->items[i];
+		struct inner *in;
+		const struct place *q = NULL;
+		int hits = 0;
+		float x, y, w, h;
+
+		if (t->kind != ITEM_THING || t->box->node->tag != TAG_iframe ||
+		    (in = inner_of(me.p, t->box->node)) == NULL)
+			continue;
+		for (k = 0; k < me.places.n; k++)
+			if (me.places.p[k].node == t->box->node)
+				q = &me.places.p[k];
+		put_int(&b, in->id);
+		if (q == NULL) {
+			paint_inner(t, &x, &y, &w, &h);
+			put_int(&b, 0);
+			put_int(&b, 0);
+			put_int(&b, (int)roundf(fminf(w, 1e6f)));
+			put_int(&b, (int)roundf(fminf(h, 1e6f)));
+			for (k = 0; k < 7; k++)
+				put_int(&b, 0);
+			continue;
+		}
+		put_int(&b, q->x);
+		put_int(&b, q->y);
+		put_int(&b, q->w);
+		put_int(&b, q->h);
+		for (k = 0; k < 4; k++)
+			put_int(&b, q->cut[k]);
+		put_int(&b, q->back);
+		/* Something that can't be seen may be over it to get what the
+		 * mouse does. */
+		for (k = 0; k < 5; k++) {
+			const struct item *o = paint_at(&s, (float)q->cut[0] +
+			    (float)(q->cut[2] - q->cut[0]) * (k == 4 ? 0.5f :
+			    k & 1 ? 0.8f : 0.2f), (float)q->cut[1] + (float)(
+			    q->cut[3] - q->cut[1]) * (k == 4 ? 0.5f : k & 2 ?
+			    0.8f : 0.2f));
+
+			hits += o != NULL && o->box->node == t->box->node;
+		}
+		put_int(&b, hits > 0);
+		put_int(&b, (int)(fminf(fmaxf(q->zoom, 0.01f), 100) * 10000));
+	}
+	if (b.n != me.placed.n || (b.n > 0 && memcmp(b.p, me.placed.p, b.n) !=
+	    0)) {
+		buf_add(wire_begin(&me.to, FROM_PLACES), b.p, b.n);
+		wire_end(&me.to);
+		buf_free(&me.placed);
+		me.placed = b;
+	} else
+		buf_free(&b);
+}
+
 static void
 dump(void)
 {
@@ -1659,7 +1926,7 @@ dump(void)
 	struct buf b = { 0 };
 	struct image im = { 0 };
 	struct buf *o;
-	int h = me.dump_h, y, i;
+	int h = me.dump_h, y;
 
 	if (p->doc != NULL)
 		page_flush(p, true);
@@ -1680,13 +1947,11 @@ dump(void)
 		}
 		im = (struct image){ xcalloc((size_t)me.dump_w * (size_t)h,
 		    4), me.dump_w, h, me.dump_w };
-		page_draw(p, &im, false, false);
-		for (i = 0; i < im.w * h; i++) {
-			char c[3] = { (char)(im.px[i] >> 16), (char)(im.px[i] >>
-			    8), (char)im.px[i] };
-
-			buf_add(&b, c, 3);
-		}
+		me.w = me.dump_w;
+		me.h = h;
+		page_draw(p, &im, false, false, &me.places);
+		places_tell();
+		buf_add(&b, im.px, (size_t)im.w * (size_t)h * 4);
 		free(im.px);
 	}
 	/* In parts, and an empty one is the last. */
@@ -1708,6 +1973,7 @@ dump(void)
 	}
 	buf_free(&b);
 	me.dump = -1;
+	me.done = true;
 }
 
 /* Is everything there, and did the scripts get their time? */
@@ -1737,11 +2003,14 @@ draw(void)
 	bool blink = (now_ms() - me.blink) / BLINK % 2 == 0;
 
 	if (me.px == NULL || n > me.room || me.taken[i] || me.p->layout ==
-	    NULL)
+	    NULL || me.done)
 		return;
 	im = (struct image){ me.px + (size_t)i * (me.room / 4), me.w, me.h,
 	    me.w };
-	page_draw(me.p, &im, blink && me.in_use && me.focused, me.focused);
+	page_draw(me.p, &im, blink && me.in_use && me.focused, me.focused,
+	    &me.places);
+	bar_draw(&im);
+	places_tell();
 	me.taken[i] = true;
 	me.dirty = false;
 	me.sent = true;
@@ -1757,6 +2026,23 @@ static int64_t
 sooner(int64_t a, int64_t b)
 {
 	return a == 0 || (b != 0 && b < a) ? b : a;
+}
+
+/* What was said to a worker before it could listen */
+static void
+held_hear(void)
+{
+	struct msg *m = me.held;
+
+	me.held = NULL;
+	me.held_end = &me.held;
+	while (m != NULL) {
+		struct msg *next = m->next;
+
+		if (!hear(m))
+			free(m);
+		m = next;
+	}
 }
 
 /* Everything that's due. Returns when to go on, or 0 if nothing is to come. */
@@ -1791,6 +2077,9 @@ work(void)
 			}
 		}
 		when = page_when(p);
+	} else if (me.awake && p->world != NULL) {
+		world_work(p->world, now);
+		when = world_when(p->world);
 	} else if (p->world != NULL) {
 		/* Once in a second is enough for what isn't seen. */
 		when = world_when(p->world);
@@ -1807,6 +2096,22 @@ work(void)
 	else if (!me.shown)
 		when = sooner(when, p->refresh_at);
 	page_wishes(p);
+	/* How large frames are should be known first, but not at any price. */
+	if (inner_work(p, p->shown || now_ms() - p->since > 400)) {
+		page_flush(p, true);
+		if (p->layout != NULL)
+			places_tell();
+		me.dirty = true;
+	}
+	else if (p->inner != NULL && !p->shown)
+		when = sooner(when, now_ms() + 100);
+	if (p->script != NULL && me.held != NULL && !world_loading(p->world))
+		held_hear();
+	if (!me.loaded && !page_busy(p) && (p->world != NULL || p->shown ||
+	    !me.shown)) {
+		me.loaded = true;
+		wire_say(&me.to, FROM_LOADED);
+	}
 	if (p->world != NULL && !me.told && (why = world_dead(p->world)) !=
 	    NULL) {
 		me.told = true;
@@ -1840,7 +2145,8 @@ work(void)
 		draw();
 	if (me.shown)
 		when = sooner(when, p->next);
-	state_tell();
+	if (p->script == NULL)
+		state_tell();
 	return p->wish != NULL ? 1 : when;
 }
 
@@ -1864,6 +2170,10 @@ view_run(int fd)
 	me.to.fd = fd;
 	me.late_end = &me.late;
 	me.came_end = &me.came;
+	me.held_end = &me.held;
+	about.to = &me.to;
+	about.load = load;
+	me.places.there = frame_there;
 	if (!cell_lock(fd))
 		wire_say(&me.to, FROM_OPEN);
 	about.want = want;
@@ -1890,8 +2200,8 @@ view_run(int fd)
 					me.late_end = &me.late;
 			} else if ((m = wire_next(&me.to)) == NULL)
 				break;
-			hear(m);
-			free(m);
+			if (!hear(m))
+				free(m);
 		}
 		if (me.to.dead)
 			_exit(0);

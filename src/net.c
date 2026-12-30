@@ -19,7 +19,7 @@
 #include <unistd.h>
 
 #include "cookies.h"
-#include "net.h"
+#include "netint.h"
 #include "picture.h"
 #include "recall.h"
 #include "tls.h"
@@ -42,19 +42,9 @@ static int pipe_fd[2] = { -1, -1 };
 
 /* ---- Connections ---- */
 
-struct conn {
-	int fd;
-	struct tls *tls;
-	char key[300];		/* scheme, host and port */
-	int64_t since;
-	bool used;		/* it has answered something before */
-	char in[16384];
-	size_t at, n;
-};
-
 static struct conn *idle[IDLE_MOST];
 
-static void
+void
 conn_free(struct conn *c)
 {
 	if (c == NULL)
@@ -238,7 +228,7 @@ conn_read(struct conn *c, void *to, size_t n, struct request *r)
 	    wire_get(&w, to, n);
 }
 
-static bool
+bool
 conn_write(struct conn *c, const char *p, size_t n, struct request *r)
 {
 	struct talk w = { c, r, WAIT_READ };
@@ -247,8 +237,23 @@ conn_write(struct conn *c, const char *p, size_t n, struct request *r)
 	    wire_send(&w, p, n);
 }
 
-/* One line, without its end. False at the end of the connection. */
-static bool
+ssize_t
+conn_some(struct conn *c, void *to, size_t n, struct request *r)
+{
+	struct talk w = { c, r, WAIT_READ };
+	ssize_t got = c->tls != NULL ? tls_some(c->tls, &w, to, n) :
+	    wire_get(&w, to, n);
+
+	return got == TLS_NOTHING ? CONN_NOTHING : got;
+}
+
+bool
+conn_more(const struct conn *c)
+{
+	return c->tls != NULL && tls_more(c->tls);
+}
+
+bool
 conn_line(struct conn *c, struct buf *line, size_t *most, struct request *r)
 {
 	line->n = 0;
@@ -335,7 +340,7 @@ proxy_for(const struct url *u, struct url *proxy)
 	return true;
 }
 
-static struct conn *
+struct conn *
 conn_open(const struct url *u, const char *key, struct request *r,
     char **error)
 {
@@ -351,7 +356,7 @@ conn_open(const struct url *u, const char *key, struct request *r,
 	    dial(u->host, u->port, r, error);
 	if (c->fd < 0)
 		goto bad;
-	if (!https)
+	if (!https && !(through && r->live))
 		return c;
 	if (through) {
 		char *ask = xprintf("CONNECT %s:%d HTTP/1.1\r\n"
@@ -372,6 +377,8 @@ conn_open(const struct url *u, const char *key, struct request *r,
 			goto bad;
 		}
 	}
+	if (!https)
+		return c;
 	c->tls = tls_new(u->host, &way);
 	if (!tls_connect(c->tls, &(struct talk){ c, r, WAIT_CONNECT })) {
 		bool unsafe;
@@ -514,13 +521,17 @@ ask_once(struct request *r, const char *url, bool post, bool fresh,
 	size_t most = HEAD_MOST, length = SIZE_MAX;
 	bool chunked = false, keep = true, ok, secure;
 	struct conn *c = NULL;
-	struct url u, proxy;
+	struct url u, proxy, outer;
 	enum result result = FAILED;
 	bool cross = r->referrer != NULL && !site_same(r->referrer, url);
+	const char *within = r->within;
 
 	*redirect = NULL;
 	if (!url_split(url, &u))
 		return FAILED;
+	if (within == NULL && r->top != NULL && !site_same(r->top, url))
+		within = url_split(r->top, &outer) && outer.host[0] != '\0' ?
+		    site_of(outer.host) : "local";
 	secure = strcmp(u.scheme, "https") == 0;
 	snprintf(key, sizeof(key), "%s %s %d", u.scheme, u.host, u.port);
 	if (!fresh)
@@ -542,9 +553,9 @@ ask_once(struct request *r, const char *url, bool post, bool fresh,
 	if (u.port != (secure ? 443 : 80))
 		buf_printf(&ask, ":%d", u.port);
 	/* What a page loads is asked for as the page itself was. */
-	buf_printf(&ask, "\r\nUser-Agent: %s\r\nAccept: ", compat_for(r->what !=
-	    0 && r->referrer != NULL ? r->referrer : url) ? NET_COMPAT :
-	    NET_AGENT);
+	buf_printf(&ask, "\r\nUser-Agent: %s\r\nAccept: ", compat_for(r->top !=
+	    NULL ? r->top : r->what != 0 && r->referrer != NULL ? r->referrer :
+	    url) ? NET_COMPAT : NET_AGENT);
 	buf_str(&ask, r->method != NULL ? "*/*" : r->picture ? "image/webp,image/png,image/jpeg,"
 	    "image/gif,image/svg+xml,*/*;q=0.1" : r->what != 0 ?
 	    "text/css,*/*;q=0.5" :
@@ -553,7 +564,7 @@ ask_once(struct request *r, const char *url, bool post, bool fresh,
 	    "Accept-Encoding: gzip, deflate\r\nConnection: keep-alive\r\n");
 	/* Another site's page gets nothing that's meant for the user. */
 	if (!r->blind && !(cross && r->what != 0))
-		cookies_add(&ask, &u, cross, post);
+		cookies_add(&ask, &u, cross, post, within);
 	if (r->headers != NULL)
 		buf_str(&ask, r->headers);
 	if (r->referrer != NULL) {
@@ -603,7 +614,7 @@ ask_once(struct request *r, const char *url, bool post, bool fresh,
 				continue;
 			n = (size_t)(colon - line.p);
 			v = trimmed(colon + 1, strlen(colon + 1));
-			if (r->method != NULL && !same_n(line.p, n,
+			if ((r->method != NULL || r->inside) && !same_n(line.p, n,
 			    "set-cookie"))
 				buf_printf(&heads, "%.*s: %s\n", (int)n,
 				    line.p, v);
@@ -626,7 +637,8 @@ ask_once(struct request *r, const char *url, bool post, bool fresh,
 				r->refresh = xstrdup(v);
 			} else if (same_n(line.p, n, "set-cookie")) {
 				if (!r->blind && !(cross && r->what != 0))
-					cookie_set(&u, v, false);
+					cookie_set(&u, v, false,
+					    within);
 			} else if (same_n(line.p, n, "cache-control"))
 				keep_said(r, v);
 			else if (same_n(line.p, n, "expires") && !r->aged)
@@ -936,9 +948,7 @@ work(void *arg)
 		*done_end = r;
 		done_end = &r->next;
 		pthread_mutex_unlock(&lock);
-		/* If it's full, the reader wakes up anyway. */
-		while (write(pipe_fd[1], "", 1) < 0 && errno == EINTR)
-			continue;
+		net_wake();
 	}
 	return NULL;
 }
@@ -1029,6 +1039,13 @@ kept_find(const char *url, const char *from)
 	return NULL;
 }
 
+/* What's kept for one site isn't used for another, not even in a frame. */
+static const char *
+kept_for(const struct request *r)
+{
+	return r->top != NULL ? r->top : r->referrer;
+}
+
 /* Only the main thread does this. */
 static void
 kept_add(const struct request *r)
@@ -1038,9 +1055,9 @@ kept_add(const struct request *r)
 
 	if (!keepable(r) || r->status != 200 || r->error != NULL || r->stop ||
 	    r->keeps <= 0 || r->data.n > KEPT_ONE || r->data.n == 0 ||
-	    !url_split(r->referrer, &u))
+	    !url_split(kept_for(r), &u))
 		return;
-	if ((at = kept_find(r->url, r->referrer)) != NULL) {
+	if ((at = kept_find(r->url, kept_for(r))) != NULL) {
 		k = *at;
 		*at = k->next;
 		kept_free(k);
@@ -1085,7 +1102,7 @@ kept_get(struct request *r)
 {
 	struct again **at, *k;
 
-	if (!keepable(r) || r->fresh || (at = kept_find(r->url, r->referrer))
+	if (!keepable(r) || r->fresh || (at = kept_find(r->url, kept_for(r)))
 	    == NULL)
 		return false;
 	k = *at;
@@ -1106,6 +1123,14 @@ kept_get(struct request *r)
 }
 
 void
+net_wake(void)
+{
+	/* If it's full, the reader wakes up anyway. */
+	while (write(pipe_fd[1], "", 1) < 0 && errno == EINTR)
+		continue;
+}
+
+void
 net_ask(struct request *r)
 {
 	r->since = now_ms();
@@ -1116,8 +1141,7 @@ net_ask(struct request *r)
 		*done_end = r;
 		done_end = &r->next;
 		pthread_mutex_unlock(&lock);
-		while (write(pipe_fd[1], "", 1) < 0 && errno == EINTR)
-			continue;
+		net_wake();
 		return;
 	}
 	pthread_mutex_lock(&lock);
@@ -1176,5 +1200,7 @@ net_free(struct request *r)
 	free(r->heads);
 	free(r->final);
 	free(r->error);
+	free(r->top);
+	free(r->within);
 	free(r);
 }

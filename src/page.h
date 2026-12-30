@@ -111,12 +111,26 @@ struct page {
 	float wide, bar;	/* that and the scroll bar; how wide that is */
 	bool barred;		/* there is one now */
 	char *want;		/* the #part to go to */
+	struct inner *inner;	/* frames and workers */
+	int last_inner;
+	char *script;		/* a worker's: its address or text */
+	size_t script_len;
+	bool script_there;	/* it's the text */
 	struct node *focus, *hover, *pressed;
 	struct spot sel_a, sel_b;	/* where it began and where it is */
 	bool selected;
 	struct range *found;	/* what's searched for */
 	int nfound, found_at;
 	int64_t next;		/* when a picture moves */
+};
+
+struct wire;
+struct kin {			/* what it is: see TO_KIN */
+	int kind;			/* KIN_... */
+	unsigned box;			/* what it may not: BOX_... */
+	bool up_is_top, bare, opener;
+	char *origin, *from, *base, *name;	/* as in struct tab */
+	char *parent;			/* the origin of what's around it */
 };
 
 struct about {			/* what's around the page */
@@ -135,6 +149,11 @@ struct about {			/* what's around the page */
 	void (*moved)(struct page *p, bool replace);	/* its address did */
 	char *(*cookies)(void);
 	void (*cookie)(const char *line);
+	struct request *(*load)(const char *url);	/* and wait for it */
+	struct kin kin;
+	struct wire *to;		/* the window */
+	bool whole;			/* all of the page is wanted, not only
+					 * what can be seen */
 	/* Something is kept, or not any more; or with NULL nothing is. */
 	void (*keep)(bool session, const char *key, const char *value);
 };
@@ -158,7 +177,9 @@ int64_t page_when(const struct page *p);	/* the next thing to do, or 0 */
 void page_size(struct page *p, float w, float h, float zoom);
 void page_scroll(struct page *p, float x, float y);	/* to there */
 void page_to(struct page *p, const char *frag);
-void page_draw(struct page *p, struct image *im, bool cursor, bool focused);
+/* Where frames are seen, if places isn't NULL */
+void page_draw(struct page *p, struct image *im, bool cursor, bool focused,
+    struct places *places);
 struct sight page_sight(struct page *p);
 void page_find(struct page *p, const char *what);
 void page_found(struct page *p, int by);	/* the next one */
@@ -172,6 +193,8 @@ bool page_was(const char *url);			/* visited */
 void page_visited(const char *url);
 /* Can a page there load this, or have a link to it? */
 bool page_allowed(const char *from, const char *to);
+/* The address of whose rights it has: mostly its own */
+const char *page_from(const struct page *p);
 /* Put the focus there, or nowhere, and tell the scripts. */
 void page_focus(struct page *p, struct node *n);
 /* The mouse is over this one; it's pressed, or not. For :hover and :active */

@@ -30,7 +30,7 @@ cookie(const char *url, const char *line)
 	struct url u;
 
 	if (url_split(url, &u))
-		cookie_set(&u, line, false);
+		cookie_set(&u, line, false, NULL);
 }
 
 static bool
@@ -42,7 +42,7 @@ sent(const char *url, const char *want)
 
 	buf_str(&b, "");
 	if (url_split(url, &u))
-		cookies_add(&b, &u, false, false);
+		cookies_add(&b, &u, false, false, NULL);
 	same = strcmp(b.p != NULL ? b.p : "", want) == 0;
 	if (!same)
 		printf("sent: %s\n", b.p);

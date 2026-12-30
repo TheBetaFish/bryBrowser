@@ -812,6 +812,50 @@ number_of(const struct node *n, const char *name, float other)
 	return end == v || !isfinite(f) ? other : f;
 }
 
+/* The place of a frame, on its way to the window: in parts that are drawn by
+ * themselves, it's not known yet where on the page that is. */
+struct hole {
+	struct node *node;
+	float w, h;			/* how large its page is */
+	struct round r;
+	float clip[4], opacity, zoom;
+};
+struct holes { struct hole p[16]; int n; };
+
+/* Take out what's drawn there. */
+static void
+cut_out(struct image *im, struct sight *s, const struct hole *o)
+{
+	struct places *all = s->places;
+	struct limits l = limit(im, fmaxf(o->clip[0], o->r.x0), fmaxf(
+	    o->clip[1], o->r.y0), fminf(o->clip[2], o->r.x1), fminf(
+	    o->clip[3], o->r.y1));
+	struct place *p;
+	int x, y, i;
+
+	if (l.x1 <= l.x0 || l.y1 <= l.y0 || all->n == COUNT(all->p))
+		return;
+	for (i = 0; i < all->n; i++)
+		if (all->p[i].node == o->node)
+			return;
+	p = &all->p[all->n++];
+	*p = (struct place){ o->node, (int)o->r.x0, (int)o->r.y0, (int)roundf(
+	    o->w), (int)roundf(o->h), { l.x0, l.y0, l.x1, l.y1 }, im->px[
+	    (size_t)((l.y0 + l.y1) / 2) * (size_t)im->stride + (size_t)((l.x0 +
+	    l.x1) / 2)], o->zoom };
+	for (y = l.y0; y < l.y1; y++) {
+		uint32_t *row = im->px + (size_t)y * (size_t)im->stride;
+
+		if (!o->r.any && o->opacity > 0.998f) {
+			memset(row + l.x0, 0, (size_t)(l.x1 - l.x0) * 4);
+			continue;
+		}
+		for (x = l.x0; x < l.x1; x++)
+			row[x] = over(0, row[x], (unsigned)((1 - inside(&o->r,
+			    x, y) * o->opacity) * 255 + 0.5f));
+	}
+}
+
 static void
 thing(struct image *im, struct sight *s, const struct item *t, float ox,
     float oy)
@@ -872,6 +916,35 @@ thing(struct image *im, struct sight *s, const struct item *t, float ox,
 			fill_round(im, &r, accent);
 		return;
 	case TAG_iframe:
+		if (s->places != NULL && !s->places->there(n))
+			return;
+		if (s->places != NULL) {
+			/* From the part that isn't cut off to the whole */
+			struct hole hole = { n, w, h, in, { 0, 0, 0, 0 }, o, 1 };
+			float dx = (t->fixed ? -s->fixed_x : -s->x) - ox, dy =
+			    (t->fixed ? -s->fixed_y : -s->y) - oy;
+			struct image all = *im;
+
+			hole.r.x0 += dx;
+			hole.r.x1 += dx;
+			hole.r.y0 += dy;
+			hole.r.y1 += dy;
+			hole.clip[0] = floorf(t->clip[0] + ox + dx + 0.5f);
+			hole.clip[1] = floorf(t->clip[1] + oy + dy + 0.5f);
+			hole.clip[2] = floorf(t->clip[2] + ox + dx + 0.5f);
+			hole.clip[3] = floorf(t->clip[3] + oy + dy + 0.5f);
+			if (s->holes != NULL) {
+				if (s->holes->n < COUNT(s->holes->p))
+					s->holes->p[s->holes->n++] = hole;
+				return;
+			}
+			all.px -= (ptrdiff_t)dy * im->stride + (ptrdiff_t)dx;
+			all.w += (int)dx;
+			all.h += (int)dy;
+			cut_out(&all, s, &hole);
+			return;
+		}
+		/* fallthrough */
 	case TAG_embed:
 		a = node_attr(n, "title");
 		if (a == NULL || *a == '\0')
@@ -1075,6 +1148,7 @@ struct sheet_of_paper {
 	int item, w, h;
 	float x, y;		/* on the page */
 	uint32_t *px;		/* already multiplied by how much is there */
+	struct holes holes;	/* from its own corner */
 };
 
 /* One direction of a blur, three times: that's nearly a round one. */
@@ -1837,6 +1911,7 @@ paper(struct sight *s, int item, const float *want)
 	    filter_space(st) : 0;
 	struct image im;
 	struct sight own = *s;
+	struct holes twice = { .n = 0 };
 	uint32_t *white;
 	size_t n, i;
 
@@ -1868,8 +1943,10 @@ paper(struct sight *s, int item, const float *want)
 	own.x = own.fixed_x = r[0];
 	own.y = own.fixed_y = r[1];
 	im = (struct image){ p->px, p->w, p->h, p->w };
+	own.holes = &p->holes;
 	items_draw(&im, &own, item + 1, shut_of(l, item));
 	im.px = white;
+	own.holes = &twice;
 	items_draw(&im, &own, item + 1, shut_of(l, item));
 	s->papers = own.papers;
 	if (own.next != 0)
@@ -1910,6 +1987,44 @@ between(const struct sheet_of_paper *p, float x, float y, float *v)
 		c = p->px[(size_t)py * (size_t)p->w + (size_t)px];
 		for (k = 0; k < 4; k++)
 			v[k] += (float)(c >> k * 8 & 255) * part;
+	}
+}
+
+/* The frames in a part of the page, once it's drawn at its place */
+static void
+holes_on(struct image *im, struct sight *s, const struct sheet_of_paper *p,
+    const struct bundle *g, float ox, float oy, struct limits lim)
+{
+	int i, k;
+
+	for (i = 0; s->places != NULL && i < p->holes.n; i++) {
+		struct hole o = p->holes.p[i];
+		float r[4] = { 1e9f, 1e9f, -1e9f, -1e9f }, c[4] = { 1e9f, 1e9f,
+		    -1e9f, -1e9f }, x, y;
+
+		for (k = 0; k < 4; k++) {
+			matrix_at(g->m, p->x + (k & 1 ? o.r.x1 : o.r.x0), p->y +
+			    (k & 2 ? o.r.y1 : o.r.y0), &x, &y);
+			wider(r, x + ox, y + oy, x + ox, y + oy);
+			matrix_at(g->m, p->x + (k & 1 ? o.clip[2] : o.clip[0]),
+			    p->y + (k & 2 ? o.clip[3] : o.clip[1]), &x, &y);
+			wider(c, x + ox, y + oy, x + ox, y + oy);
+		}
+		o.r.x0 = roundf(r[0]);
+		o.r.y0 = roundf(r[1]);
+		o.r.x1 = roundf(r[2]);
+		o.r.y1 = roundf(r[3]);
+		o.clip[0] = fmaxf(roundf(c[0]), (float)lim.x0);
+		o.clip[1] = fmaxf(roundf(c[1]), (float)lim.y0);
+		o.clip[2] = fminf(roundf(c[2]), (float)lim.x1);
+		o.clip[3] = fminf(roundf(c[3]), (float)lim.y1);
+		o.opacity *= g->opacity;
+		/* It can't be turned, only made larger or smaller. */
+		o.zoom *= sqrtf(fabsf(g->m[0] * g->m[3] - g->m[1] * g->m[2]));
+		if (s->holes == NULL)
+			cut_out(im, s, &o);
+		else if (s->holes->n < COUNT(s->holes->p))
+			s->holes->p[s->holes->n++] = o;
 	}
 }
 
@@ -1973,6 +2088,7 @@ group_draw(struct image *im, struct sight *s, int item)
 			    lim.x0, p->px + (size_t)(py + many) * (size_t)p->w +
 			    lim.x0 + k, (unsigned)(g->opacity * 255 + 0.5f),
 			    lim.x1 - lim.x0);
+		holes_on(im, s, p, g, ox, oy, lim);
 		return;
 	}
 	for (py = lim.y0; py < lim.y1; py++) {
@@ -1980,7 +2096,7 @@ group_draw(struct image *im, struct sight *s, int item)
 
 		for (px = lim.x0; px < lim.x1; px++) {
 			float v[4] = { 0 }, left;
-			uint32_t c = to[px], out = 0xff000000;
+			uint32_t c = to[px], out = 0;
 
 			for (i = 0; i < many * many; i++) {
 				matrix_at(g->back, (float)px + ((float)(i %
@@ -1999,12 +2115,13 @@ group_draw(struct image *im, struct sight *s, int item)
 			for (k = 0; k < 4; k++)
 				v[k] *= left;
 			left = 1 - v[3] / 255;
-			for (k = 0; k < 3; k++)
+			for (k = 0; k < 4; k++)
 				out |= (uint32_t)fminf(v[k] + (float)(c >> k * 8
 				    & 255) * left + 0.5f, 255) << k * 8;
 			to[px] = out;
 		}
 	}
+	holes_on(im, s, p, g, ox, oy, lim);
 }
 
 static void
@@ -2028,7 +2145,15 @@ paint(struct image *im, struct sight *s)
 	int i;
 
 	s->next = 0;
-	fill_round(im, &all, s->dark ? 0xff1c1c1e : 0xffffffff);
+	if (s->clear)
+		for (i = 0; i < im->h; i++)
+			memset(im->px + (size_t)i * (size_t)im->stride, 0,
+			    (size_t)im->w * 4);
+	else
+		fill_round(im, &all, s->dark ? 0xff1c1c1e : 0xffffffff);
+	s->holes = NULL;
+	if (s->places != NULL)
+		s->places->n = 0;
 	if (l == NULL)
 		return;
 	if (l->canvas_box != NULL) {

@@ -36,6 +36,14 @@ try /sneaky "sneaky"
 try /nothing "Nothing here"
 # Fonts of other sites have to be meant for everyone.
 try /fonts "wide: true,false,true"
+# Frames, workers and WebSocket: the page says what isn't right.
+got=$("$prog" -w 1500 -t "http://127.0.0.1:$port/kin/main.html" 2>/dev/null |
+    grep -e "^not ok" -e " tried, ")
+n=$((n + 1))
+case $got in
+"8"[0-9]" tried, 0 bad") ;;
+*) echo "not ok: frames and workers: $got"; bad=$((bad + 1));;
+esac
 # A picture's text has to go when the picture comes, even if nothing moves.
 got=$("$prog" -t "http://127.0.0.1:$port/late" 2>&1)
 n=$((n + 1))

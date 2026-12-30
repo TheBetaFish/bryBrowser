@@ -8,11 +8,13 @@
 #include <time.h>
 
 #include "crypto.h"
+#include "inner.h"
 #include "web.h"
 
 enum {
 	MEMORY_MOST = 768 * 1024 * 1024,
 	TIME_MOST = 15000,		/* ms for one script */
+	TIME_WORKER = 1 << 30,		/* nobody waits for those */
 	AT_ONCE = 80,			/* ms before the page is drawn again */
 };
 
@@ -92,7 +94,8 @@ world_call(struct world *w, jsv (*f)(js *J, void *with), void *with,
 	if (w->dead)
 		return false;
 	if (w->deep++ == 0)
-		J->until = now_ms() + TIME_MOST;
+		J->until = now_ms() + (w->p->script != NULL ? TIME_WORKER :
+		    TIME_MOST);
 	ok = js_try(J, f, with, result, NULL);
 	if (!ok && !J->fatal)
 		report(J, J->error);
@@ -170,7 +173,8 @@ simple_event(struct world *w, const char *type, struct node *at)
 void
 world_picture(struct world *w, struct node *n, bool failed)
 {
-	simple_event(w, failed ? "error" : "load", n);
+	if (n != NULL)
+		simple_event(w, failed ? "error" : "load", n);
 }
 
 struct said_there { const char *state, *was; };
@@ -242,7 +246,10 @@ run_module(js *J, void *with)
 
 			s->module = js_module_new(J, w->d->base);
 			s->module->inside = true;
-			node_text(s->node, &b);
+			if (s->text != NULL)
+				buf_add(&b, s->text, s->len);
+			else
+				node_text(s->node, &b);
 			buf_add(&b, "", 0);
 			js_module_text(J, s->module, arena_text(&w->d->arena,
 			    b.p, b.n), b.n);
@@ -272,6 +279,8 @@ script_run(struct world *w, struct script *s)
 		}
 		s->done = true;
 		failed = s->module->state == MOD_FAILED;
+		if (s->node == NULL)
+			w->p->script_there = !failed;
 		if (s->url != NULL)
 			world_picture(w, s->node, failed);
 		return;
@@ -281,6 +290,11 @@ script_run(struct world *w, struct script *s)
 	    s->entry->text == NULL)) {
 		if (world_talks)
 			fprintf(stderr, "not there: %s\n", s->url);
+		if (s->node == NULL && about.to != NULL) {
+			put_text(wire_begin(about.to, FROM_FAILED), "The "
+			    "worker's script can't be loaded.");
+			wire_end(about.to);
+		}
 		world_picture(w, s->node, true);
 		return;
 	}
@@ -288,6 +302,10 @@ script_run(struct world *w, struct script *s)
 		t.s = s->entry->text;
 		t.n = s->entry->len;
 		t.name = s->url;
+	} else if (s->text != NULL) {
+		t.s = s->text;
+		t.n = s->len;
+		t.name = w->d->url;
 	} else {
 		buf_add(&b, "", 0);
 		node_text(s->node, &b);
@@ -774,7 +792,7 @@ FN(fn_fetch)
 	k->w = w;
 	k->id = ++w->asked;
 	k->blind = strcmp(mode, "no-cors") == 0 && !url_same_origin(url,
-	    w->p->url) && !starts(url, "data:");
+	    page_from(w->p)) && !starts(url, "data:");
 	r = xcalloc(1, sizeof(*r));
 	r->url = xstrdup(url);
 	r->what = WHAT_ASK;
@@ -1433,6 +1451,7 @@ begin(js *J, void *with)
 	(void)with;
 	js_defs(J, lib, all, COUNT(all));
 	dom_install(w, lib);
+	inner_install(w, lib);
 	js_put_text(J, js_from_obj(lib), "agent", js_text(J, about.compat ?
 	    NET_COMPAT : NET_AGENT));
 	js_put_text(J, js_from_obj(lib), "compat", js_bool(about.compat));
@@ -1478,6 +1497,20 @@ world_new(struct page *p)
 			    NULL));
 		w->dead = true;
 		return w;
+	}
+	if (p->script != NULL) {
+		struct script *s = w->scripts = xcalloc(1, sizeof(*s));
+
+		s->is_module = about.kin.kind == KIN_MODULE;
+		s->how = RUN_NOW;
+		if (p->script_there) {
+			s->text = p->script;
+			s->len = p->script_len;
+		} else {
+			s->url = xstrdup(p->script);
+			if (page_may(p, s->url) && !s->is_module)
+				s->entry = page_text(p, s->url);
+		}
 	}
 	for (n = p->doc->root; n != NULL; n = node_next(n, NULL))
 		if (n->tag == TAG_script && n->space == SPACE_HTML)

@@ -16,6 +16,7 @@ static unsigned turn;
 struct cookie {
 	struct cookie *next;
 	char *name, *value, *domain, *path;
+	char *within;		/* the site around it, or "" */
 	bool exact;		/* only for this very host */
 	bool secure;
 	bool hidden;		/* from scripts */
@@ -124,6 +125,7 @@ cookie_free(struct cookie *c)
 	free(c->value);
 	free(c->domain);
 	free(c->path);
+	free(c->within);
 	free(c);
 }
 
@@ -164,7 +166,8 @@ clean(const char *s)
 }
 
 void
-cookie_set(const struct url *u, const char *line, bool script)
+cookie_set(const struct url *u, const char *line, bool script,
+    const char *within)
 {
 	const char *p = line + strcspn(line, ";"), *eq;
 	struct cookie *c, **at, *old;
@@ -176,6 +179,7 @@ cookie_set(const struct url *u, const char *line, bool script)
 		return;
 	c = xcalloc(1, sizeof(*c));
 	c->since = time(NULL);
+	c->within = xstrdup(within != NULL ? within : "");
 	while (is_space(*line))
 		line++;
 	for (n = (size_t)(eq - line); n > 0 && is_space(line[n - 1]); n--)
@@ -258,6 +262,7 @@ cookie_set(const struct url *u, const char *line, bool script)
 	for (at = &cookies; !refused && *at != NULL; at = &(*at)->next)
 		if (strcmp((*at)->name, c->name) == 0 &&
 		    strcmp((*at)->domain, c->domain) == 0 &&
+		    strcmp((*at)->within, c->within) == 0 &&
 		    strcmp((*at)->path, c->path) == 0) {
 			old = *at;
 			if (script && old->hidden) {
@@ -304,16 +309,18 @@ site_of(const char *host)
 }
 
 static bool
-cookie_fits(const struct cookie *c, const struct url *u, time_t now)
+cookie_fits(const struct cookie *c, const struct url *u, time_t now,
+    const char *within)
 {
-	return (c->until == 0 || c->until > now) && (!c->secure ||
+	return strcmp(c->within, within != NULL ? within : "") == 0 && (c->until
+	    == 0 || c->until > now) && (!c->secure ||
 	    strcmp(u->scheme, "https") == 0) && (c->exact ?
 	    strcmp(c->domain, u->host) == 0 : domain_fits(u->host,
 	    c->domain)) && path_fits(u->path, u->path_len, c->path);
 }
 
 char *
-cookies_seen(const char *url)
+cookies_seen(const char *url, const char *within)
 {
 	time_t now = time(NULL);
 	struct buf b = { 0 };
@@ -325,7 +332,7 @@ cookies_seen(const char *url)
 		return b.p;
 	pthread_mutex_lock(&lock);
 	for (c = cookies; c != NULL; c = c->next)
-		if (!c->hidden && cookie_fits(c, &u, now))
+		if (!c->hidden && cookie_fits(c, &u, now, within))
 			buf_printf(&b, "%s%s=%s", b.n > 0 ? "; " : "", c->name,
 			    c->value);
 	pthread_mutex_unlock(&lock);
@@ -342,7 +349,8 @@ site_same(const char *url, const char *other)
 }
 
 void
-cookies_add(struct buf *ask, const struct url *u, bool cross, bool post)
+cookies_add(struct buf *ask, const struct url *u, bool cross, bool post,
+    const char *within)
 {
 	time_t now = time(NULL);
 	struct cookie *c;
@@ -350,7 +358,7 @@ cookies_add(struct buf *ask, const struct url *u, bool cross, bool post)
 
 	pthread_mutex_lock(&lock);
 	for (c = cookies; c != NULL; c = c->next) {
-		if (!cookie_fits(c, u, now))
+		if (!cookie_fits(c, u, now, within))
 			continue;
 		if (cross && (c->same == SAME_STRICT || (post && c->same !=
 		    SAME_NONE && (c->same != SAME_UNSAID || now - c->since >
@@ -379,7 +387,14 @@ cookies_save(struct buf *b, bool all)
 			continue;
 		put_text(b, c->name);
 		put_text(b, c->value);
-		put_text(b, c->domain);
+		if (*c->within != '\0') {
+			char *both = xprintf("%s within %s", c->domain,
+			    c->within);
+
+			put_text(b, both);
+			free(both);
+		} else
+			put_text(b, c->domain);
 		put_text(b, c->path);
 		put_int(b, c->exact | c->secure << 1 | c->hidden << 2 |
 		    (int)c->same << 3);
@@ -404,6 +419,7 @@ cookies_load(struct reader *r)
 		int how = get_num(r, 0, 31);
 		int64_t until = get_int(r), since = get_int(r);
 		struct cookie *c;
+		const char *split;
 
 		if (r->bad)
 			break;
@@ -412,7 +428,10 @@ cookies_load(struct reader *r)
 		c = xcalloc(1, sizeof(*c));
 		c->name = xstrdup(name);
 		c->value = xstrdup(value);
-		c->domain = xstrdup(domain);
+		split = strstr(domain, " within ");
+		c->domain = split != NULL ? xstrndup(domain, (size_t)(split -
+		    domain)) : xstrdup(domain);
+		c->within = xstrdup(split != NULL ? split + 8 : "");
 		c->path = xstrdup(path);
 		c->exact = how & 1;
 		c->secure = (how & 2) != 0;

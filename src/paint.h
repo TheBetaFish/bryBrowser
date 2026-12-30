@@ -16,6 +16,21 @@ struct range {			/* from a up to b */
 	uint32_t color;
 };
 
+/* Frames are drawn by others, below the page: it has holes there. */
+struct place {
+	struct node *node;
+	int x, y, w, h;
+	int cut[4];		/* the part of it that's seen */
+	uint32_t back;		/* the color behind it */
+	float zoom;		/* how much larger it's drawn than it is */
+};
+struct places {
+	struct place p[64];
+	int n;
+	/* Is there something? Or it's as empty as it looks. */
+	bool (*there)(const struct node *n);
+};
+
 struct sight {
 	struct layout *l;
 	struct doc *d;
@@ -32,6 +47,9 @@ struct sight {
 	struct picture *(*picture)(const char *url);
 	int64_t next;		/* out: when a picture moves again, or 0 */
 	struct sheet_of_paper *papers;	/* parts that are drawn already */
+	struct places *places;	/* out, or NULL: no holes */
+	struct holes *holes;	/* those of the part that's drawn now */
+	bool clear;		/* without white below it */
 };
 
 void paint(struct image *im, struct sight *s);

@@ -93,7 +93,7 @@ notice(const char *text)
 static const char *
 note(void)
 {
-	if (tab()->stuck)
+	if (tab_stuck(tab()))
 		return "This page doesn't answer. Click here to stop it.";
 	if (tab()->scripts)
 		return "This page needs JavaScript, which is turned off in the "
@@ -125,7 +125,8 @@ place(void)
 	tabs.w = v.w;
 	tabs.h = v.h;
 	for (i = 0; i < tabs.n; i++)
-		tab_place(tabs.tab[i], v.w, v.h, i == tabs.cur, i == tabs.cur &&
+		tab_place(tabs.tab[i], v.w, v.h, i == tabs.cur ? SHOW_IT :
+		    SHOW_NOT, i == tabs.cur &&
 		    ui.focused, i == tabs.cur && !ui.in_bar && !ui.in_find);
 }
 
@@ -425,20 +426,17 @@ static void
 draw_picture(struct image *im, struct area v)
 {
 	struct tab *t = tab();
-	const uint32_t *px = tab_front(t);
 	uint32_t paper = tabs.dark ? 0xff1c1c1e : 0xffffffff;
-	int w = px != NULL ? t->front_w : 0, h = px != NULL ? t->front_h : 0, y;
+	bool any = tab_draw(t, im->px + (size_t)v.y * (size_t)im->stride + v.x,
+	    v.w, v.h, im->stride);
+	int w = any ? t->front_w : 0, h = any ? t->front_h : 0;
 
 	w = w < v.w ? w : v.w;
 	h = h < v.h ? h : v.h;
-	for (y = 0; y < h; y++)
-		memcpy(im->px + (size_t)(v.y + y) * (size_t)im->stride + v.x,
-		    px + (size_t)y * (size_t)t->front_w, (size_t)w * 4);
 	if (w < v.w)
 		bde_fill(bde(im), v.x + w, v.y, v.w - w, h, paper);
 	if (h < v.h)
 		bde_fill(bde(im), v.x, v.y + h, v.w, v.h - h, paper);
-	tab_drawn(t);
 }
 
 static void
@@ -447,7 +445,7 @@ draw_page(struct image *im)
 	const struct bde_look *l = &ui.look;
 	struct area v = view();
 	struct tab *t = tab();
-	const char *text = note();
+	const char *text = note(), *over = tab_under(t)->over;
 	int at, high;
 
 	v.w = v.w < im->w ? v.w : im->w;
@@ -474,8 +472,8 @@ draw_page(struct image *im)
 		icon(im, ui.w - 26, v.y - NOTE_H + 7, 14, "M6 6L18 18M18 6L6 "
 		    "18", ink);
 	}
-	if (t->over != NULL && ui.hot == HOT_PAGE) {
-		int w = (int)font_width(t->over, (int)strlen(t->over),
+	if (over != NULL && ui.hot == HOT_PAGE) {
+		int w = (int)font_width(over, (int)strlen(over),
 		    &small_style) + 18;
 
 		if (w > v.w * 3 / 4)
@@ -483,7 +481,7 @@ draw_page(struct image *im)
 		at = v.y + v.h - 24;
 		bde_round(bde(im), -6, at, w + 6, 30, 6, l->paper, l->paper);
 		bde_outline(bde(im), -6, at, w + 6, 30, 6, 1, l->line);
-		label(im, 8, at + 17, w - 16, t->over, &small_style, l->ink);
+		label(im, 8, at + 17, w - 16, over, &small_style, l->ink);
 	}
 }
 
@@ -542,7 +540,7 @@ hot_at(int x, int y)
 static void
 go(const char *url)
 {
-	tab_go(tab(), url, NULL, 0, NULL, false);
+	tab_go(tab(), url, NULL, 0, NULL, NULL);
 	bar_fill();
 }
 
@@ -632,19 +630,20 @@ mark(void)
 static void
 command(int c)
 {
-	struct tab *t = tab();
+	struct tab *t = tab(), *in = tab_keys(t);
 	struct edit *e;
 	float w;
 	char *s;
 
 	/* The page isn't the one that the menu was for? */
 	if ((c >= CMD_LINK_TAB && c <= CMD_PIC_SAVE) || c >= CMD_MORE) {
-		if (ui.menu_tab != t->cell)
+		in = tab_of_cell(ui.menu_tab);
+		if (in == NULL || tab_top(in) != t)
 			return;
 		tabs.acted = now_ms();
 	}
 	if (c >= CMD_OPTION) {
-		tab_do(t, DO_OPTION + c - CMD_OPTION);
+		tab_do(in, DO_OPTION + c - CMD_OPTION);
 		return;
 	}
 	switch ((enum command)c) {
@@ -731,7 +730,7 @@ command(int c)
 	case CMD_CUT:
 		if ((e = typing(&w)) == NULL) {
 			tabs.acted = now_ms();
-			tab_do(t, c == CMD_COPY ? DO_COPY : DO_CUT);
+			tab_do(in, c == CMD_COPY ? DO_COPY : DO_CUT);
 		} else if ((s = edit_selected(e)) != NULL) {
 			bde_copy(ui.win, s);
 			free(s);
@@ -746,7 +745,7 @@ command(int c)
 		return;
 	case CMD_ALL:
 		if ((e = typing(&w)) == NULL)
-			tab_do(t, DO_ALL);
+			tab_do(in, DO_ALL);
 		else {
 			e->from = 0;
 			e->at = e->text.n;
@@ -754,7 +753,7 @@ command(int c)
 		}
 		return;
 	case CMD_MORE:
-		tab_do(t, DO_MORE);
+		tab_do(in, DO_MORE);
 		return;
 	case CMD_SCRIPTS:
 		settings.no_scripts = !settings.no_scripts;
@@ -772,7 +771,7 @@ command(int c)
 		return;
 	case CMD_SEARCH:
 		tabs.acted = now_ms();
-		tab_do(t, DO_SEARCH);
+		tab_do(in, DO_SEARCH);
 		return;
 	default:
 		return;
@@ -854,8 +853,9 @@ page_menu(struct tab *t, struct reader *r)
 			ADD("Search the web for it", NULL, CMD_SEARCH, false);
 		ADD(NULL, NULL, 0, false);
 	}
-	ADD("Back", "Alt+Left", CMD_BACK, t->at == 0);
-	ADD("Forward", "Alt+Right", CMD_NEXT, t->at + 1 >= t->npast);
+	ADD("Back", "Alt+Left", CMD_BACK, tab()->at == 0);
+	ADD("Forward", "Alt+Right", CMD_NEXT, tab()->at + 1 >=
+	    tab()->npast);
 	ADD("Load again", "F5", CMD_RELOAD, false);
 	if (!text && link == NULL) {
 		ADD("Select all", "Ctrl+A", CMD_ALL, false);
@@ -926,12 +926,10 @@ enum { SAY_W = 420, SAY_LINE = 20 };
 static void
 say_end(const char *text)
 {
-	int i;
+	struct tab *t = tab_of_cell(say.cell);
 
-	for (i = 0; i < tabs.n; i++)
-		if (tabs.tab[i]->cell == say.cell && tabs.tab[i]->said !=
-		    NULL)
-			tab_answer(tabs.tab[i], text);
+	if (t != NULL && t->said != NULL)
+		tab_answer(t, text);
 	bde_ui_free(say.u);
 	bde_close(say.win);
 	while (say.n > 0)
@@ -989,6 +987,7 @@ static void
 say_event(const struct bde_event *e)
 {
 	bool done = false, no = false, never = false;
+	struct tab *t;
 	int i;
 
 	if (e->type == BDE_CLOSE || (e->type == BDE_KEY && e->key == 27)) {
@@ -1015,10 +1014,8 @@ say_event(const struct bde_event *e)
 			never = true;
 		bde_ui_end(say.u);
 	}
-	if (never)
-		for (i = 0; i < tabs.n; i++)
-			if (tabs.tab[i]->cell == say.cell)
-				tabs.tab[i]->hush = true;
+	if (never && (t = tab_of_cell(say.cell)) != NULL)
+		tab_top(t)->hush = true;
 	if (done)
 		say_end(say.typed);
 	else if (no || never)
@@ -1029,15 +1026,15 @@ say_event(const struct bde_event *e)
 static void
 say_check(void)
 {
-	int i;
+	struct tab *t = tab_of_cell(say.cell);
 
-	for (i = 0; say.win != NULL && i < tabs.n; i++)
-		if (tabs.tab[i]->cell == say.cell && tabs.tab[i]->said != NULL)
-			return;
+	if (say.win != NULL && t != NULL && t->said != NULL)
+		return;
 	if (say.win != NULL)
 		say_end(NULL);
-	if (tab()->said != NULL && tab()->live)
-		say_open(tab());
+	t = tab_says(tab());
+	if (t != NULL)
+		say_open(t);
 }
 
 /* ---- Events ---- */
@@ -1152,10 +1149,10 @@ keys_for_window(const struct bde_event *e)
 static void
 key_tell(const struct bde_event *e, bool up)
 {
-	struct tab *t = tab();
+	struct tab *t = tab_keys(tab());
 	struct buf *b;
 
-	if (!t->live || t->said != NULL)
+	if (!t->live || tab_says(tab()) != NULL)
 		return;
 	b = wire_begin(&t->to, TO_KEY);
 	put_int(b, up);
@@ -1170,23 +1167,10 @@ key_tell(const struct bde_event *e, bool up)
 static void
 mouse_tell(const struct bde_event *e, int what)
 {
-	struct tab *t = tab();
 	struct area v = view();
-	struct buf *b;
 
-	if (!t->live || t->said != NULL)
-		return;
-	b = wire_begin(&t->to, TO_MOUSE);
-	put_int(b, what);
-	put_int(b, e->x - v.x);
-	put_int(b, e->y - v.y);
-	put_int(b, what == MOUSE_DOWN || what == MOUSE_UP ? e->button : 0);
-	put_int(b, e->clicks);
-	put_int(b, e->mods);
-	put_real(b, (double)e->wheel);
-	wire_end(&t->to);
-	if (what != MOUSE_MOVE)
-		tab_ping(t);
+	tab_mouse(tab(), what, e->x - v.x, e->y - v.y, what == MOUSE_DOWN ||
+	    what == MOUSE_UP ? e->button : 0, e->clicks, e->mods, e->wheel);
 }
 
 static void
@@ -1218,7 +1202,7 @@ key(const struct bde_event *e)
 		else {
 			tabs.acted = now_ms();
 			key_tell(e, false);
-			if (tab_busy(t) || t->stuck)
+			if (tab_busy(t) || tab_stuck(t))
 				tab_stop(t);
 			bar_fill();
 		}
@@ -1503,7 +1487,7 @@ event(const struct bde_event *e)
 			edit_put(f, e->text, strlen(e->text));
 			typed(f, w, true);
 		} else
-			tab_paste(tab(), e->text);
+			tab_paste(tab_keys(tab()), e->text);
 		break;
 	case BDE_LOOK:
 		look();
@@ -1551,13 +1535,15 @@ run(const char *url)
 	else
 		tabs_show(tabs.cur);
 	while (!ui.quit) {
-		struct pollfd f[3 + TABS_MOST] = { { bde_fd(ui.b), POLLIN, 0 },
-		    { net_fd(), POLLIN, 0 }, { keeper_fd(), POLLIN, 0 } };
+		static struct pollfd f[3 + KIN_MOST];
 		int64_t now, when = 0;
-		int i, n = 3, wait = -1, want;
+		int i, n, wait = -1, want;
 		const char *name;
 		float w;
 
+		f[0] = (struct pollfd){ bde_fd(ui.b), POLLIN, 0 };
+		f[1] = (struct pollfd){ net_fd(), POLLIN, 0 };
+		f[2] = (struct pollfd){ keeper_fd(), POLLIN, 0 };
 		/* All that's there has to be read before waiting. */
 		for (;;) {
 			if (!bde_next(ui.b, &e, 0))
@@ -1581,7 +1567,7 @@ run(const char *url)
 		if (tabs.moved) {
 			tabs.moved = false;
 			want = ui.hot == HOT_FIELD || ui.hot == HOT_FIND_FIELD ||
-			    (ui.hot == HOT_PAGE && tab()->words) ?
+			    (ui.hot == HOT_PAGE && tab_under(tab())->words) ?
 			    BDE_TEXT_POINTER : BDE_ARROW;
 			if (want != pointer)
 				bde_pointer(ui.win, pointer = want);
@@ -1600,9 +1586,7 @@ run(const char *url)
 		if (ui.draw)
 			bde_redraw(ui.win);
 		ui.draw = false;
-		for (i = 0; i < tabs.n; i++)
-			if (tabs.tab[i]->live)
-				wire_flush(&tabs.tab[i]->to, false);
+		tabs_flush();
 		/* Something may have come with all that. */
 		if (!bde_next(ui.b, &e, 0))
 			return;
@@ -1612,11 +1596,7 @@ run(const char *url)
 				return;
 			continue;
 		}
-		for (i = 0; i < tabs.n; i++)
-			if (tabs.tab[i]->live)
-				f[n++] = (struct pollfd){ tabs.tab[i]->to.fd,
-				    (short)(POLLIN | (wire_waits(
-				    &tabs.tab[i]->to) ? POLLOUT : 0)), 0 };
+		n = 3 + tabs_wait(f + 3, KIN_MOST);
 		if (when > 0)
 			wait = when > now ? (int)(when - now) : 0;
 		if (wait > 60000)
@@ -1645,11 +1625,10 @@ alone(const char *url, const char *out, int w, int h, float zoom)
 	tab_new(url, true, NULL);
 	t = tab();
 	while (!tabs.out_done) {
-		struct pollfd f[2] = { { net_fd(), POLLIN, 0 }, { t->to.fd,
-		    (short)(POLLIN | (t->live && wire_waits(&t->to) ? POLLOUT :
-		    0)), 0 } };
+		static struct pollfd f[1 + KIN_MOST];
 
-		poll(f, t->live ? 2 : 1, 100);
+		f[0] = (struct pollfd){ net_fd(), POLLIN, 0 };
+		poll(f, 1 + (nfds_t)tabs_wait(f + 1, KIN_MOST), 100);
 		tabs_network();
 		tabs_work();
 		if (now_ms() > end + 20000)

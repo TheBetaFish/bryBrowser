@@ -9,7 +9,10 @@ It isn't built on WebKit, Chromium or Firefox. All of this is its own code:
 - HTTP, cookies, compressed answers, and addresses
 - reading HTML the way the standard says, broken pages included
 - JavaScript: the language itself, and what scripts can do with a page: change
-  it, listen to the mouse and keys, load more, keep things, draw on a `<canvas>`
+  it, listen to the mouse and keys, load more, keep things, draw on a
+  `<canvas>`, and leave long work to workers
+- frames: pages in pages. And lasting connections (WebSocket), for chats, games
+  and news
 - CSS: selectors, variables, `calc()`, media queries, layers, gradients, shadows
 - fonts that pages bring along: TrueType, WOFF and WOFF2
 - things that move: transitions, animations, turning, scaling, blur and clipping
@@ -62,7 +65,9 @@ it can do is calculate, draw into a piece of memory, and ask the window.
 The window doesn't believe what a page's process says. It holds the cookies, talks
 to servers, and checks each request against the page's address: a page can't load
 files of the computer, and scripts can't read what comes from other sites, unless
-those allow it. A page that crashes or hangs takes nothing else with it.
+those allow it. A page that crashes or hangs takes nothing else with it. That
+goes for frames and workers, too: each has a process of its own, and the window
+passes on what they say to each other.
 
 Apps on bryairBSD run as root for now, so the browser gives that up before it
 loads anything, and goes on as `nobody`. A small helper stays behind, which only
@@ -84,10 +89,12 @@ It's all in `~/.config/bryBrowser`, which only you can read, but it isn't
 encrypted. Pictures and other files of sites are only kept until it's closed.
 
 Cookies aren't sent along when a page loads something from another site, so those
-can't follow you around. *Sites and sign-ins* in the menu shows who keeps
-something and can make them forget it, and `about:forget` clears everything. If
-the last tabs shouldn't open again, uncheck that in the menu; cookies that are
-only meant to last until the browser is closed then do just that.
+can't follow you around. Another site's frame gets cookies and `localStorage`
+that are only for frames in that page's site. *Sites and sign-ins* in the menu
+shows who keeps something and can make them forget it, and `about:forget` clears
+everything. If the last tabs shouldn't open again, uncheck that in the menu;
+cookies that are only meant to last until the browser is closed then do just
+that.
 
 ## What's missing
 
@@ -95,8 +102,12 @@ only meant to last until the browser is closed then do just that.
   WOFF2 files that use more of Brotli's word list than `src/brotli.c` has (about
   one in twenty). Variable fonts only have their usual weight. Text in those, and
   where pages ask for a font of the computer, is in BDE's typeface.
-- Video, sound, AVIF and BMP, frames, and HTTP/2
-- For scripts: WebGL, WebAssembly, workers, and lasting connections (WebSocket).
-  Scripts are interpreted and not compiled, so heavy ones take their time.
-- CSS: turning in 3D, blend modes, and right-to-left text
+- Video, sound, AVIF and BMP, and HTTP/2
+- Frames can talk to each other, but not reach into each other, even if they're
+  from the same site. *Back* doesn't go back in a frame, only in the whole page.
+- For scripts: WebGL, WebAssembly, service workers, and `EventSource`. `eval()`
+  only sees what's global. Scripts are interpreted and not compiled, so heavy
+  ones take their time.
+- CSS: turning in 3D, blend modes, round corners for what's in a box that cuts
+  things off, and right-to-left text
 - For what sites keep: IndexedDB, and private windows

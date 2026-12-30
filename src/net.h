@@ -28,6 +28,12 @@ struct request {
 	bool blind;		/* neither send nor take cookies; from a page:
 				 * it knows that it won't see what comes */
 	enum { CRED_NONE, CRED_SAME, CRED_ALL } cred;	/* from a page */
+	char *top;		/* for what's in another page: the address of
+				 * the outermost one, or NULL */
+	char *within;		/* and if that's another site, which one: it has
+				 * cookies of its own there */
+	bool inside;		/* it's for a frame: heads are wanted */
+	bool live;		/* the connection stays: through a proxy, too */
 	void *who;		/* for the one who asked */
 	int what;
 	int64_t since;

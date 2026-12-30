@@ -65,6 +65,25 @@ anything(struct buf *b)
 	}
 }
 
+/* All of them use the same few, whoever has them. */
+static void
+port_put(struct buf *b)
+{
+	char name[40];
+
+	snprintf(name, sizeof(name), "%032u", roll(20));
+	put_text(b, name);
+}
+
+static void
+ports_put(struct buf *b)
+{
+	int n = (int)roll(4);
+
+	for (put_int(b, n); n > 0; n--)
+		port_put(b);
+}
+
 static void
 evil(int fd)
 {
@@ -80,12 +99,19 @@ evil(int fd)
 				room = (int)get_int(&m->r);
 			free(m);
 		}
-		if (to.dead || roll(3000) == 0)
+		if (to.dead || roll(9000) == 0)
 			_exit(0);
 		for (i = 0; i < 20; i++) {
-			int what = FROM_FRAME + (int)roll(FROM_DUMP + 2 -
+			int what = FROM_FRAME + (int)roll(FROM_SOCK + 2 -
 			    FROM_FRAME);
-			struct buf *b = wire_begin(&to, what);
+			struct buf *b;
+
+			/* These end it, mostly: the others need some time. */
+			if ((what == FROM_GO || what == FROM_STEP || what ==
+			    FROM_RELOAD || what == FROM_SHUT || what ==
+			    FROM_OPEN) && roll(30) != 0)
+				what = FROM_INNER;
+			b = wire_begin(&to, what);
 
 			/* Now and then as it should be, to get further */
 			if (what == FROM_FRAME && roll(2) == 0) {
@@ -96,10 +122,45 @@ evil(int fd)
 			} else if (what == FROM_GO && roll(2) == 0) {
 				put_text(b, texts[roll(COUNT(texts))]);
 				put_int(b, (int)roll(2));
-				put_text(b, "body");
+				put_bytes(b, "body", 4);
 				put_text(b, "text/plain");
-				for (k = 0; k < 4; k++)
-					put_int(b, (int)roll(2));
+				put_int(b, (int)roll(2));
+				put_int(b, (int)roll(GO_OPEN + 1));
+				put_int(b, (int)roll(4));
+				put_int(b, (int)roll(2));
+				put_int(b, (int)roll(2));
+			} else if (what == FROM_INNER && roll(4) != 0) {
+				put_int(b, 1 + (int)roll(4));
+				put_int(b, 1 + (int)roll(3));
+				put_text(b, texts[roll(COUNT(texts))]);
+				put_int(b, (int)roll(2));
+				put_bytes(b, "text", 4);
+				put_text(b, roll(2) == 0 ? NULL : "name");
+				put_int(b, roll(2) == 0 ? 0 : (int)roll(64));
+				put_int(b, (int)roll(2));
+			} else if (what == FROM_PLACES && roll(4) != 0) {
+				for (k = 0; k < 44; k++)
+					put_int(b, k % 11 == 0 ? 1 + k / 11 :
+					    (int)roll(900) - 100);
+			} else if (what == FROM_DROP) {
+				if (roll(5) == 0)
+					put_int(b, (int)roll(5));
+			} else if (what == FROM_POST && roll(2) == 0) {
+				put_int(b, (int)roll(WHO_OTHER + 1));
+				put_int(b, (int)roll(6));
+				put_text(b, "*");
+				ports_put(b);
+				put_bytes(b, "what", 4);
+			} else if (what == FROM_PORT_AT || what ==
+			    FROM_PORT) {
+				port_put(b);
+				ports_put(b);
+				put_bytes(b, "what", 4);
+			} else if (what == FROM_SOCK && roll(2) == 0) {
+				put_int(b, 1 + (int)roll(9));
+				put_int(b, (int)roll(5));
+				put_text(b, "ws://127.0.0.1:1/");
+				put_bytes(b, "a, b", 4);
 			} else if (what == FROM_STATE && roll(2) == 0) {
 				put_text(b, texts[roll(COUNT(texts))]);
 				for (k = 0; k < 4; k++)
@@ -121,7 +182,7 @@ evil(int fd)
 				for (k = (int)roll(10); k > 0; k--)
 					anything(b);
 			wire_end(&to);
-			if (roll(2000) == 0) {	/* not even a message */
+			if (roll(9000) == 0) {	/* not even a message */
 				static const char junk[9] = "\1\2\3\4\5\6\7\x7f";
 
 				if (write(fd, junk, 1 + roll(8)) < 0)
@@ -168,7 +229,8 @@ int
 main(int argc, char **argv)
 {
 	int64_t end;
-	long rounds = 0, drawn = 0;
+	long rounds = 0, drawn = 0, inner = 0;
+	uint32_t *all = xcalloc(2100 * 2100, 4);
 	int i;
 
 	if (argc < 3)
@@ -222,21 +284,30 @@ main(int argc, char **argv)
 		tabs_network();
 		tabs_work();
 		for (i = 0; i < tabs.n; i++) {
-			struct tab *t = tabs.tab[i];
+			struct tab *t = tabs.tab[i], *k;
 			const uint32_t *px = tab_front(t);
 
-			tab_place(t, tabs.w, tabs.h, i == tabs.cur, true,
-			    true);
+			tab_place(t, tabs.w, tabs.h, i == tabs.cur ? SHOW_IT :
+			    SHOW_NOT, true, true);
+			if (i == tabs.cur && roll(20) == 0)
+				tab_draw(t, all, tabs.w, tabs.h, 2100);
+			if (roll(4) == 0)
+				tab_mouse(t, (int)roll(4), (int)roll(700),
+				    (int)roll(500), (int)roll(4), 1, 0, 1);
 			if (px != NULL) {
 				said += px[0] + px[(size_t)t->front_w *
 				    (size_t)t->front_h - 1];
 				drawn++;
 			}
 			tab_drawn(t);
-			if (t->said != NULL)
-				tab_answer(t, "x");
-			if (starts(t->url, "file:")) {
-				printf("not ok: a page got to %s\n", t->url);
+			if (tab_says(t) != NULL)
+				tab_answer(tab_says(t), "x");
+			for (k = t; k != NULL; k = tab_next_in(t, k)) {
+				inner += k != t;
+				if (!starts(k->url, "file:") && (k->from == NULL
+				    || !starts(k->from, "file:")))
+					continue;
+				printf("not ok: a page got to %s\n", k->url);
 				return 1;
 			}
 		}
@@ -251,6 +322,8 @@ main(int argc, char **argv)
 	}
 	while (tabs.n > 0)
 		tab_shut(0);
-	printf("%ld rounds, %ld pictures: fine\n", rounds, drawn);
+	free(all);
+	printf("%ld rounds, %ld pictures, %ld times a frame: fine\n", rounds,
+	    drawn, inner);
 	return said == 12345;
 }

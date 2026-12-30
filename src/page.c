@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: 0BSD */
 #include "world.h"
+#include "inner.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -115,7 +116,7 @@ entry_use(struct page *p, const char *url, int what)
 		e->loading = true;
 		r = xcalloc(1, sizeof(*r));
 		r->url = xstrdup(url);
-		r->referrer = xstrdup(p->url);
+		r->referrer = xstrdup(page_from(p));
 		r->picture = what == WHAT_PICTURE;
 		r->what = what;
 		r->who = e;
@@ -146,6 +147,12 @@ picture_for(const char *url)
 }
 
 /* Web pages have no business with files here, nor with this program. */
+const char *
+page_from(const struct page *p)
+{
+	return about.kin.from != NULL ? about.kin.from : p->url;
+}
+
 bool
 page_allowed(const char *from, const char *to)
 {
@@ -179,6 +186,7 @@ doc_drop(struct page *p)
 
 	world_free(p->world);
 	p->world = NULL;
+	inner_free(p);
 	while ((w = p->wish) != NULL) {
 		p->wish = w->next;
 		wish_free(w);
@@ -291,7 +299,7 @@ slot_fill(struct page *p, int i, const char *text, size_t len,
 		struct entry *e;
 		int s;
 
-		if (url != NULL && page_allowed(p->url, url)) {
+		if (url != NULL && page_allowed(page_from(p), url)) {
 			e = entry_use(p, url, WHAT_CSS);
 			s = slot_add(p, e, media, i);
 			if (e->text != NULL)
@@ -367,7 +375,7 @@ svg_other(struct page *p, struct node *n)
 		link = xstrndup(from, (size_t)(q - from));
 		url = url_join(p->doc->base, link);
 		free(link);
-		if (url != NULL && page_allowed(p->url, url)) {
+		if (url != NULL && page_allowed(page_from(p), url)) {
 			n->pic_other = arena_text(&p->doc->arena, url,
 			    strlen(url));
 			entry_use(p, url, WHAT_CSS);
@@ -441,7 +449,7 @@ picture_want(struct page *p, struct node *n)
 	} else if (src != NULL && *src != '\0')
 		url = url_join(p->doc->base, src);
 	free(link);
-	if (url == NULL || !page_allowed(p->url, url)) {
+	if (url == NULL || !page_allowed(page_from(p), url)) {
 		free(url);
 		n->pic_failed = true;
 		return;
@@ -480,7 +488,7 @@ refresh_read(struct page *p, const char *v)
 	end = xstrndup(end, n);
 	url = *end != '\0' ? url_join(p->doc->base, end) : xstrdup(p->url);
 	free(end);
-	if (url == NULL || !page_allowed(p->url, url)) {
+	if (url == NULL || !page_allowed(page_from(p), url)) {
 		free(url);
 		return;
 	}
@@ -538,7 +546,7 @@ link_in(struct page *p, struct node *n)
 	if (v != NULL && node_attr(n, "onload") != NULL && same(v, "print") &&
 	    !p->world_on)
 		v = NULL;
-	if (url != NULL && page_allowed(p->url, url)) {
+	if (url != NULL && page_allowed(page_from(p), url)) {
 		e = entry_use(p, url, WHAT_CSS);
 		s = slot_add(p, e, v, -1);
 		p->slot[s].node = n;
@@ -621,11 +629,18 @@ doc_set(struct page *p, char *text, size_t len, bool plain)
 	}
 	p->text = text;
 	p->plain = plain;
-	p->world_on = !plain && !about.no_scripts && !starts(p->url, "about:")
-	    && (find_in(text, "<script") != NULL || find_in(text,
+	p->world_on = p->script != NULL || (!plain && !about.no_scripts &&
+	    (about.kin.box & BOX_SCRIPTS) == 0 && (about.kin.from != NULL ||
+	    !starts(p->url, "about:")) && (find_in(text,
+	    "<script") != NULL || find_in(text,
 	    "javascript:") != NULL || find_in(text, " onclick=") != NULL ||
-	    find_in(text, " onload=") != NULL);
-	p->doc = html_parse(text, len, p->url, p->world_on);
+	    find_in(text, " onload=") != NULL));
+	p->doc = html_parse(text, len, about.kin.base != NULL ? about.kin.base :
+	    p->url, p->world_on);
+	if (about.kin.base != NULL) {
+		free(p->doc->url);
+		p->doc->url = xstrdup(p->url);
+	}
 	p->since = now_ms();
 	p->need_style = p->need_layout = true;
 	p->later = 0;
@@ -654,6 +669,9 @@ doc_set(struct page *p, char *text, size_t len, bool plain)
 			break;
 		case TAG_details:
 			n->open = node_attr(n, "open") != NULL;
+			break;
+		case TAG_iframe:
+			inner_node(p, n);
 			break;
 		default:
 			break;
@@ -756,6 +774,7 @@ page_stop(struct page *p)
 	for (i = 0; i < p->nused; i++)
 		if (p->used[i]->loading)
 			p->used[i]->given_up = true;
+	inner_stop(p);
 }
 
 /* A link to another place on the same page. False if it's another page. */
@@ -818,7 +837,7 @@ page_files(const struct page *p)
 	for (i = 0; i < p->nused; i++)
 		if (p->used[i]->loading && !p->used[i]->given_up)
 			return true;
-	return false;
+	return inner_busy(p);
 }
 
 bool
@@ -837,6 +856,17 @@ page_open(struct page *p, struct request *r)
 	char *text;
 	size_t len;
 
+	/* A worker has no page, but one is what scripts need here. */
+	if (starts(type, "worker/")) {
+		p->script_there = strcmp(type, "worker/text") == 0;
+		p->script = xmalloc(r->data.n + 1);
+		if (r->data.n > 0)
+			memcpy(p->script, r->data.p, r->data.n);
+		p->script[r->data.n] = '\0';
+		p->script_len = r->data.n;
+		show(p, url, xstrdup(""), 0, false);
+		return;
+	}
 	if (r->error != NULL && r->data.n == 0) {
 		say_error(p, url, r->error);
 		return;
@@ -1035,7 +1065,7 @@ background_want(struct page *p, const struct style *st)
 		char *url = image != NULL ? css_url((struct span){ image,
 		    strlen(image) }) : NULL;
 
-		if (url != NULL && page_allowed(p->url, url))
+		if (url != NULL && page_allowed(page_from(p), url))
 			entry_use(p, url, WHAT_PICTURE);
 		free(url);
 	}
@@ -1092,7 +1122,8 @@ letters_want(struct page *p)
 	bool here = false;
 
 	while ((f = typecase_next(p->letters, &url)) != NULL) {
-		struct entry *e = page_allowed(p->url, url) ? entry_use(p, url,
+		struct entry *e = page_allowed(page_from(p), url) ?
+		    entry_use(p, url,
 		    WHAT_FONT) : NULL;
 
 		face_wait(f, e);
@@ -1366,7 +1397,8 @@ page_size(struct page *p, float w, float h, float zoom)
 }
 
 void
-page_draw(struct page *p, struct image *im, bool cursor, bool focused)
+page_draw(struct page *p, struct image *im, bool cursor, bool focused,
+    struct places *places)
 {
 	struct sight s = page_sight(p);
 	struct range *g = xmalloc(sizeof(*g) * (size_t)(p->nfound + 1));
@@ -1391,6 +1423,10 @@ page_draw(struct page *p, struct image *im, bool cursor, bool focused)
 	s.cursor = cursor;
 	if (!focused)
 		s.focus = NULL;
+	s.places = places;
+	/* What's behind a frame is seen through it, but if that can be dark and
+	 * this page doesn't know of such things, it has to be white. */
+	s.clear = about.kin.kind == KIN_FRAME && p->dark == about.dark;
 	paint(im, &s);
 	p->next = s.next;
 	free(g);
@@ -1506,7 +1542,7 @@ page_link(const struct page *p, const struct node *n)
 	const char *href;
 
 	for (; n != NULL; n = n->parent) {
-		if (n->tag == TAG_iframe || n->tag == TAG_embed)
+		if (n->tag == TAG_embed)
 			href = node_attr(n, "src");
 		else if (n->tag == TAG_a || n->tag == TAG_area)
 			href = node_attr(n, "href");
@@ -1582,9 +1618,9 @@ bool
 page_may(const struct page *p, const char *url)
 {
 	/* Scripts from an open connection could be anybody's. */
-	if (starts(p->url, "https:") && starts(url, "http:"))
+	if (starts(page_from(p), "https:") && starts(url, "http:"))
 		return false;
-	return page_allowed(p->url, url);
+	return page_allowed(page_from(p), url);
 }
 
 struct entry *
@@ -1756,6 +1792,8 @@ page_gone(struct page *p, struct node *n)
 		p->focus = NULL;
 		n->focused = false;
 	}
+	if (n->tag == TAG_iframe)
+		inner_gone(p, n);
 	if (n == p->hover)
 		p->hover = NULL;
 	if (n == p->pressed)
@@ -1884,6 +1922,11 @@ page_attr(struct page *p, struct node *n, const char *name, const char *was)
 		    0) {
 			option_pick(s, n, v != NULL);
 		}
+		break;
+	case TAG_iframe:
+		if ((strcmp(name, "src") == 0 || strcmp(name, "srcdoc") == 0) &&
+		    inner_of(p, n) != NULL)
+			inner_node(p, n);
 		break;
 	default:
 		break;

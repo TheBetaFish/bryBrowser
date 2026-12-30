@@ -13,7 +13,9 @@ enum {
 	TO_SIZE,		/* w, h, zoom, width of a scroll bar */
 	TO_ROOM,		/* bytes for each of two pictures; and a file */
 	TO_FREE,		/* this picture can be drawn on again */
-	TO_SHOW,		/* it's seen or not */
+	TO_SHOW,		/* one of SHOW_... */
+	TO_KIN,			/* who it is, and what's around it: before the
+				 * document. See kin_tell() */
 	TO_PAGE,		/* the document; see page_give() */
 	TO_POP,			/* url, state, x, y, npast */
 	TO_PAST,		/* npast */
@@ -34,6 +36,14 @@ enum {
 				 * or bytes of FROM_ZONE */
 	TO_PING,
 	TO_DUMP,		/* what, w, h, after, now */
+	TO_LOADED,		/* id: all is there of what's inside */
+	TO_FAILED,		/* id, text: of a worker */
+	TO_IN,			/* id: the user is in that frame now */
+	TO_POSTED,		/* who, id, origin, ports, what it is */
+	TO_PORT,		/* its name, ports, what it is */
+	TO_CAST,		/* the channel's name, what it is */
+	TO_GONE,		/* who, id: that window isn't there any more */
+	TO_SOCK,		/* id, one of SOCK_..., bytes, code, clean */
 };
 
 /* From a page to the window */
@@ -41,7 +51,8 @@ enum {
 	FROM_FRAME = 100,	/* which, w, h */
 	FROM_STATE,		/* see state_tell() */
 	FROM_MOVED,		/* url, state, replace, pushed, x, y */
-	FROM_GO,		/* url, body, type, replace, tab, show */
+	FROM_GO,		/* url, has a body, body, type, replace, where, id,
+				 * show, refresh */
 	FROM_STEP,		/* by */
 	FROM_RELOAD,
 	FROM_SHUT,
@@ -62,7 +73,42 @@ enum {
 	FROM_PONG,
 	FROM_OPEN,		/* it couldn't be locked in */
 	FROM_DUMP,		/* last, w, h, bytes */
+	FROM_LOADED,		/* all is there */
+	FROM_INNER,		/* a frame or worker: see kin_inner() */
+	FROM_DROP,		/* id: it's not wanted any more */
+	FROM_PLACES,		/* where frames are, before FROM_FRAME: (id, x,
+				 * y, w, h, the part that's seen, color, mouse,
+				 * zoom * 10000) for each one */
+	FROM_FAILED,		/* text: a worker's script went wrong */
+	FROM_WHEEL,		/* by, mods: there's nothing to scroll */
+	FROM_POST,		/* who, id, for which origin, ports, what */
+	FROM_PORT_AT,		/* name: that one is here */
+	FROM_PORT,		/* name, ports, what: for that one */
+	FROM_CAST,		/* the channel's name, what it is */
+	FROM_CLOSE,		/* who, id: that window */
+	FROM_SOCK,		/* id, one of LIVE_..., and what it needs */
 };
+
+/* For TO_SHOW. Awake: it isn't seen, but has things to do. */
+enum { SHOW_NOT, SHOW_IT, SHOW_AWAKE };
+
+/* Another window, as a page knows it: what's inside of it and what it opened,
+ * by its own numbers; what it's inside of; and others, by the window's. */
+enum who { WHO_INNER, WHO_UP, WHO_TOP, WHO_OPENED, WHO_OPENER, WHO_OTHER };
+
+/* For FROM_GO. The last three have a number: of a frame, or of a window that
+ * a script opened or opens now. */
+enum { GO_HERE, GO_TAB, GO_UP, GO_TOP, GO_INNER, GO_OPENED, GO_OPEN };
+
+/* What a page is, in FROM_INNER and TO_KIN */
+enum { KIN_TAB, KIN_FRAME, KIN_WORKER, KIN_MODULE };
+
+/* What a frame may not: from its sandbox="..." */
+enum { BOX_ORIGIN = 1, BOX_SCRIPTS = 2, BOX_FORMS = 4, BOX_OPEN = 8, BOX_TOP =
+    16, BOX_SAY = 32, BOX_ALL = 63 };
+
+/* For FROM_SOCK: url, kinds; text; bytes; code, why; nothing */
+enum { LIVE_OPEN, LIVE_TEXT, LIVE_BYTES, LIVE_END, LIVE_DROP };
 
 enum { NOTICE_FORM, NOTICE_FILES, NOTICE_LINK, NOTICE_DEAD };
 
