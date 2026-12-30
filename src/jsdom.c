@@ -1429,7 +1429,7 @@ FN(el_set_html)
 		    NULL);
 		return JS_UNDEF;
 	}
-	if (js_len(v) == 0) {
+	if (js_len(v) == 0 && e->tag != TAG_html) {
 		empty(w, to);
 		return JS_UNDEF;
 	}
@@ -1525,10 +1525,8 @@ FN(doc_part)
 	SELF;
 	struct node *k;
 
+	/* Scripts may have put others in the place of those that it had. */
 	UNUSED;
-	if (e == w->d->root)
-		return dom_wrap(w, J->callee->magic == TAG_html ? w->d->html :
-		    J->callee->magic == TAG_head ? w->d->head : w->d->body);
 	for (k = e->first; k != NULL; k = k->next)
 		if (k->tag == TAG_html)
 			break;
@@ -1537,6 +1535,33 @@ FN(doc_part)
 			if ((int)k->tag == J->callee->magic)
 				break;
 	return dom_wrap(w, k);
+}
+
+FN(doc_set_body)
+{
+	W;
+	SELF;
+	struct node *b = want_node(J, ARG(0)), *k, *was;
+
+	if (b->type != NODE_ELEMENT || (b->tag != TAG_body && b->tag !=
+	    TAG_frameset))
+		dom_fail(w, "HierarchyRequestError", "The new body element "
+		    "must be a <body> or a <frameset>.");
+	for (k = e->first; k != NULL; k = k->next)
+		if (k->tag == TAG_html)
+			break;
+	if (k == NULL)
+		dom_fail(w, "HierarchyRequestError", "No document element "
+		    "exists.");
+	for (was = k->first; was != NULL; was = was->next)
+		if (was->tag == TAG_body)
+			break;
+	if (was == b)
+		return JS_UNDEF;
+	if (was != NULL)
+		take_out(w, was);
+	put_in(w, k, b, NULL);
+	return JS_UNDEF;
 }
 
 FN(doc_current)
@@ -2274,7 +2299,7 @@ FN(fn_at)
 	e = t != NULL ? t->box->node : w->d->html;
 	while (e != NULL && e->type != NODE_ELEMENT)
 		e = e->parent;
-	return dom_wrap(w, e);
+	return dom_wrap(w, e != NULL && dom_connected(w, e) ? e : NULL);
 }
 
 /* ---- Fields ---- */
@@ -2756,6 +2781,7 @@ dom_lib(struct world *w, int n, jsv *a)
 	static const struct js_def docs[] = {
 		G("documentElement", doc_part, TAG_html),
 		G("head", doc_part, TAG_head), G("body", doc_part, TAG_body),
+		S("body", doc_set_body, 0),
 		G("currentScript", doc_current, 0),
 		G("forms", list_by_kind, LIST_FORMS),
 		G("links", list_by_kind, LIST_LINKS),

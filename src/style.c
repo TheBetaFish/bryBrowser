@@ -3596,7 +3596,7 @@ css_plain(const struct style *parent, struct arena *a, enum word display)
 	struct style *s = arena_get(a, sizeof(*s));
 	int i;
 
-	inherit(s, parent);
+	inherit(s, parent != NULL ? parent : &first_style);
 	s->display = (uint8_t)display;
 	for (i = 0; i < 4; i++)
 		s->border_width[i] = 0;

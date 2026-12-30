@@ -1466,6 +1466,14 @@ html_part(struct doc *d, const struct node *in, const char *text, size_t len)
 	enum tag t = in != NULL ? in->tag : TAG_div;
 	struct node *to;
 
+	if (in != NULL && in->type == NODE_ELEMENT && t == TAG_html &&
+	    in->space == SPACE_HTML) {
+		/* A head and a body, whatever it says */
+		to = html_other(d, text, len)->first;
+		while (to->tag != TAG_html || to->type != NODE_ELEMENT)
+			to = to->next;
+		goto done;
+	}
 	s->d = d;
 	s->part = true;
 	push(s, node_new(d, NODE_FRAGMENT));
@@ -1493,6 +1501,7 @@ html_part(struct doc *d, const struct node *in, const char *text, size_t len)
 			    TAG_textarea);
 	} else
 		parse(s, text, text + len);
+done:
 	f->first = to->first;
 	f->last = to->last;
 	for (n = f->first; n != NULL; n = n->next)
@@ -1500,7 +1509,7 @@ html_part(struct doc *d, const struct node *in, const char *text, size_t len)
 	node_count(f);
 	for (n = f->first; n != NULL; n = node_next(n, NULL)) {
 		node_count(n);
-		if (n->tag == TAG_template)
+		if (n->tag == TAG_template && n->inside == NULL)
 			template_move(d, n);
 	}
 	free(s);

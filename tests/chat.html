@@ -81,6 +81,29 @@ const T = h => {
 	const e = performance.measure('all', { start: 1, duration: 3 });
 	say(e.duration, await seen);
 	say(performance.getEntriesByType('navigation')[0].type);
+
+	// Other bodies, and another page as a whole
+	const D = document, H = D.documentElement, B = D.body;
+	const nb = D.createElement('body');
+	nb.innerHTML = '<p id=second>second';
+	H.replaceChild(nb, B);
+	say(D.body === nb, q('second').offsetHeight > 0);
+	D.body = B;
+	say(D.body === B, nb.isConnected);
+	const h = D.createElement('html');
+	h.innerHTML = '<head><style>p{color:red}</style><body class=k><p>new';
+	say(h.outerHTML);
+	D.replaceChild(h, H);
+	say(D.documentElement === h, D.body.className, D.body.offsetHeight > 0,
+		S(D.querySelector('p')).color);
+	h.remove();
+	say(D.documentElement, D.body, D.elementFromPoint(5, 5));
+	D.append(H);
+	const f = D.createElement('iframe');
+	D.body.append(f);
+	f.contentDocument.write('<body>written');
+	say(f.contentDocument.body.textContent);
+	f.remove();
 	document.getElementById('out').textContent = lines.join('\n');
 })().catch(e => {
 	document.getElementById('out').textContent = '1 wrong ' + e + e.stack;

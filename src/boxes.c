@@ -656,11 +656,18 @@ boxes_make(struct doc *d, struct arena *a, size_fn size)
 	scripts = d->scripts;
 	for (n = d->root; n != NULL; n = node_next(n, NULL))
 		n->box = NULL;
-	root = box_new(&m, BOX_BLOCK, NULL, css_plain(d->html->style, a,
-	    W_block));
+	/* Scripts can put another one in its place, or take it away. */
+	for (n = d->root->first; n != NULL && n->style == NULL; n = n->next)
+		;
+	root = box_new(&m, BOX_BLOCK, NULL, css_plain(n != NULL ? n->style :
+	    NULL, a, W_block));
 	root->made_up = true;
 	root->own_flow = true;
-	make(&m, d->html, root);
+	if (n != NULL) {
+		if (n->tag == TAG_html)
+			d->html = n;
+		make(&m, n, root);
+	}
 	free(m.count);
 	return root;
 }
