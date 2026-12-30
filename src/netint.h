@@ -10,6 +10,7 @@
 struct conn {
 	int fd;
 	struct tls *tls;
+	struct stream *stream;	/* or instead of both: see h2.h */
 	char key[300];		/* scheme, host and port */
 	int64_t since;
 	bool used;		/* it has answered something before */
@@ -31,6 +32,10 @@ enum { CONN_NOTHING = -2 };
 ssize_t conn_some(struct conn *c, void *to, size_t n, struct request *r);
 bool conn_more(const struct conn *c);	/* there's some without waiting */
 
+/* This thread waits for long: another one does the rest meanwhile. */
+void net_stand_in(void);
+/* This server can't do HTTP/2 after all. The key is as in struct conn. */
+void net_old(const char *key);
 /* Tell the main thread that there's something for it. */
 void net_wake(void);
 

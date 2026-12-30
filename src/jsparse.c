@@ -434,7 +434,7 @@ number(struct parse *p)
 
 		p->tok.type = T_NUM;
 		if (base == 10)
-			d = strtod(b.p, NULL);
+			d = js_strtod(b.p, NULL);
 		else if (b.n > 12) {
 			p->tok.v = js_num(js_big_num(js_big_read(p->J, b.p,
 			    b.n, base)));

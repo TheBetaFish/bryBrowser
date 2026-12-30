@@ -225,7 +225,8 @@ doc_drop(struct page *p)
 	p->letters = NULL;
 	css_free(p->own_faces);
 	p->own_faces = NULL;
-	arena_free(&p->styles);
+	css_kept_free(p->styles);
+	p->styles = NULL;
 	doc_free(p->doc);
 	p->doc = NULL;
 	free(p->text);
@@ -1167,14 +1168,12 @@ style(struct page *p)
 	struct sheet **s = xmalloc(sizeof(*s) * (size_t)(p->nslots + 2));
 	struct node *n;
 	int k = 0;
-	struct arena old = p->styles;	/* to see what's different */
 
 	layout_free(p->layout);
 	p->layout = NULL;
 	if (p->moves == NULL)
 		p->moves = motions_new();
 	motions_time(p->moves, now_ms());
-	memset(&p->styles, 0, sizeof(p->styles));
 	sheets_sort(p);
 	sheets_in_order(p, -1, s, &k);
 	p->around = (struct surround){ p->wide, p->h, p->zoom, about.dark };
@@ -1186,7 +1185,6 @@ style(struct page *p)
 		s[k++] = p->own_faces;
 	typecase_rules(p->letters, s, k, &p->around);
 	css_style(p->doc, s, k, &p->around, &p->styles, p->moves, page_was);
-	arena_free(&old);
 	p->dark = css_dark(p->doc);
 	free(s);
 	for (n = p->doc->root; n != NULL; n = node_next(n, NULL)) {

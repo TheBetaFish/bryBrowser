@@ -19,6 +19,7 @@
 #include <unistd.h>
 
 #include "cookies.h"
+#include "h2.h"
 #include "netint.h"
 #include "picture.h"
 #include "recall.h"
@@ -93,6 +94,8 @@ conn_free(struct conn *c)
 {
 	if (c == NULL)
 		return;
+	if (c->stream != NULL)
+		h2_leave(c->stream, false);
 	tls_free(c->tls);
 	if (c->fd >= 0)
 		close(c->fd);
@@ -128,6 +131,12 @@ conn_keep(struct conn *c)
 	struct conn *old;
 	int i, oldest = 0;
 
+	if (c->stream != NULL) {	/* It has been the last of it. */
+		h2_leave(c->stream, true);
+		c->stream = NULL;
+		conn_free(c);
+		return;
+	}
 	c->since = now_ms();
 	c->used = true;
 	pthread_mutex_lock(&lock);
@@ -214,6 +223,18 @@ dial(const char *host, int port, struct request *r, char **error)
 	return fd;
 }
 
+void
+net_stand_in(void)
+{
+	bool more;
+
+	pthread_mutex_lock(&lock);
+	more = todo != NULL;
+	pthread_mutex_unlock(&lock);
+	if (more)
+		stand_in();
+}
+
 /* What a connection is used for right now */
 struct talk {
 	struct conn *c;
@@ -270,6 +291,8 @@ conn_read(struct conn *c, void *to, size_t n, struct request *r)
 {
 	struct talk w = { c, r, r->flow ? WAIT_FLOW : WAIT_READ };
 
+	if (c->stream != NULL)
+		return h2_read(c, to, n, r, w.ms);
 	return c->tls != NULL ? tls_read(c->tls, &w, to, n) :
 	    wire_get(&w, to, n);
 }
@@ -279,6 +302,8 @@ conn_write(struct conn *c, const char *p, size_t n, struct request *r)
 {
 	struct talk w = { c, r, WAIT_READ };
 
+	if (c->stream != NULL)
+		return h2_write(c, p, n);
 	return c->tls != NULL ? tls_write(c->tls, &w, p, n) :
 	    wire_send(&w, p, n);
 }
@@ -296,7 +321,8 @@ conn_some(struct conn *c, void *to, size_t n, struct request *r)
 bool
 conn_more(const struct conn *c)
 {
-	return c->tls != NULL && tls_more(c->tls);
+	return c->stream != NULL ? h2_here(c->stream) : c->tls != NULL &&
+	    tls_more(c->tls);
 }
 
 /* ---- What's wanted as it comes ---- */
@@ -463,6 +489,41 @@ proxy_for(const struct url *u, struct url *proxy)
 	return true;
 }
 
+/* What's known about servers: whether they do HTTP/2. One can push out
+ * another, which only takes a little longer then. */
+enum { SERVER_NEW, SERVER_OLD, SERVER_H2, SERVER_FAILED, SERVER_ASKED };
+static struct { uint64_t key; int is; } servers[512];
+static pthread_cond_t server_known = PTHREAD_COND_INITIALIZER;
+
+/* set isn't -1: that's what it is from now on, but it's only asked if it's
+ * worth to wait for that. The answer is what it was. */
+static int
+server_is(const char *key, int set)
+{
+	uint64_t h = 14695981039346656037u;
+	int i, was;
+
+	for (; *key != '\0'; key++)
+		h = (h ^ (uint8_t)*key) * 1099511628211u;
+	i = (int)(h >> 40) % COUNT(servers);
+	pthread_mutex_lock(&lock);
+	was = servers[i].key == h ? servers[i].is : SERVER_NEW;
+	if (set != -1 && (set != SERVER_ASKED || was == SERVER_NEW || was ==
+	    SERVER_H2)) {
+		servers[i].key = h;
+		servers[i].is = set;
+		pthread_cond_broadcast(&server_known);
+	}
+	pthread_mutex_unlock(&lock);
+	return was;
+}
+
+void
+net_old(const char *key)
+{
+	server_is(key, SERVER_OLD);
+}
+
 struct conn *
 conn_open(const struct url *u, const char *key, struct request *r,
     char **error)
@@ -503,6 +564,8 @@ conn_open(const struct url *u, const char *key, struct request *r,
 	if (!https)
 		return c;
 	c->tls = tls_new(u->host, &way);
+	if (!r->live && server_is(key, -1) != SERVER_OLD)
+		tls_offer_h2(c->tls);
 	if (!tls_connect(c->tls, &(struct talk){ c, r, WAIT_CONNECT })) {
 		bool unsafe;
 		const char *why = tls_error(c->tls, &unsafe);
@@ -520,6 +583,59 @@ conn_open(const struct url *u, const char *key, struct request *r,
 bad:
 	conn_free(c);
 	return NULL;
+}
+
+/* One that's there, or a new one. fresh: not one that has been idle */
+static struct conn *
+conn_get(const struct url *u, const char *key, struct request *r, bool fresh,
+    char **error)
+{
+	struct conn *c = NULL;
+	struct timespec t;
+	int is;
+
+	if (strcmp(u->scheme, "https") != 0) {
+		if (!fresh)
+			c = conn_kept(key);
+		return c != NULL ? c : conn_open(u, key, r, error);
+	}
+	for (;;) {
+		if ((c = h2_more(key)) != NULL)
+			return c;
+		if (!fresh && (c = conn_kept(key)) != NULL)
+			return c;
+		/* While somebody finds out what it is, wait for that: there
+		 * may be no need for another connection. */
+		is = server_is(key, SERVER_ASKED);
+		if (is != SERVER_ASKED)
+			break;
+		net_stand_in();
+		clock_gettime(CLOCK_REALTIME, &t);
+		t.tv_nsec += 100000000;
+		if (t.tv_nsec >= 1000000000) {
+			t.tv_nsec -= 1000000000;
+			t.tv_sec++;
+		}
+		pthread_mutex_lock(&lock);
+		pthread_cond_timedwait(&server_known, &lock, &t);
+		pthread_mutex_unlock(&lock);
+		if (r->stop)
+			return NULL;
+	}
+	c = conn_open(u, key, r, error);
+	if (c != NULL && tls_took_h2(c->tls)) {
+		h2_start(c);
+		c = h2_more(key);
+		server_is(key, SERVER_H2);
+		if (c == NULL)
+			*error = xprintf("The connection to %s broke off.",
+			    u->host);
+	} else if (is != SERVER_OLD)
+		/* If it didn't work, the others needn't wait for each other
+		 * to find that out. */
+		server_is(key, c != NULL ? SERVER_OLD : r->stop ? SERVER_NEW :
+		    SERVER_FAILED);
+	return c;
 }
 
 /* ---- One request ---- */
@@ -660,10 +776,7 @@ ask_once(struct request *r, const char *url, bool post, bool fresh,
 		    site_of(outer.host) : "local";
 	secure = strcmp(u.scheme, "https") == 0;
 	snprintf(key, sizeof(key), "%s %s %d", u.scheme, u.host, u.port);
-	if (!fresh)
-		c = conn_kept(key);
-	if (c == NULL)
-		c = conn_open(&u, key, r, &r->error);
+	c = conn_get(&u, key, r, fresh, &r->error);
 	if (c == NULL)
 		return FAILED;
 

@@ -84,7 +84,7 @@ struct page {
 	int nslots;
 	struct entry **used;
 	int nused, used_room;
-	struct arena styles;
+	struct kept *styles;
 	struct typecase *letters;
 	struct sheet *own_faces;	/* fonts that scripts brought */
 	struct layout *layout;

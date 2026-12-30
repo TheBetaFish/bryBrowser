@@ -13,7 +13,7 @@ LIBS	= $(BDELIB) -lm -lpthread
 JS	= src/jsheap.o src/jsparse.o src/jscode.o src/jsrun.o src/jslib.o \
 	  src/jsnum.o src/jstext.o src/jsregexp.o src/jsmore.o src/jsasync.o \
 	  src/jsdate.o src/zone.o
-OBJS	= src/base.o src/url.o src/inflate.o src/net.o src/sock.o \
+OBJS	= src/base.o src/url.o src/inflate.o src/net.o src/h2.o src/sock.o \
 	  src/tls.o src/cert.o \
 	  src/hash.o src/cipher.o src/public.o src/picture.o src/jpeg.o \
 	  src/webp.o src/shape.o src/svg.o src/brotli.o src/typeface.o src/letters.o src/html.o src/css.o src/style.o src/boxes.o \
@@ -23,7 +23,7 @@ OBJS	= src/base.o src/url.o src/inflate.o src/net.o src/sock.o \
 	  src/recall.o src/own.o src/view.o src/tab.o src/kin.o src/vault.o src/inner.o $(JS)
 HDRS	= src/base.h src/cert.h src/colors.h src/crypto.h src/css.h src/cssint.h \
 	  src/curves.h src/dom.h src/edit.h src/entities.h src/font.h src/keeper.h src/letters.h src/typeface.h src/layout.h src/layoutint.h \
-	  src/net.h src/page.h src/paint.h src/picture.h src/roots.h src/shape.h \
+	  src/net.h src/h2.h src/page.h src/paint.h src/picture.h src/roots.h src/shape.h \
 	  src/js.h src/jsint.h src/tls.h src/unicode.h src/usual.h src/webptab.h \
 	  src/canvas.h src/choose.h src/jsdom.h src/motion.h src/web.h src/world.h src/wire.h src/cell.h src/zone.h \
 	  src/cookies.h src/fetch.h src/recall.h src/own.h src/tab.h src/view.h \
@@ -90,6 +90,11 @@ fuzztls: tests/fuzztls.c $(HDRS)
 	$(CC) $(FLAGS) $(REAL) -fsanitize=address,undefined -o $@ \
 	    tests/fuzztls.c src/hash.c src/cipher.c src/public.c src/base.c \
 	    -lpthread
+
+# And for HTTP/2: ./fuzzh2 1 100000
+fuzzh2: tests/fuzzh2.c $(HDRS)
+	$(CC) $(FLAGS) -fsanitize=address,undefined -o $@ tests/fuzzh2.c \
+	    src/base.c -lpthread
 
 install: bryBrowser
 	install -d $(DESTDIR)$(PREFIX)/bin $(DESTDIR)$(PREFIX)/share/bde/apps

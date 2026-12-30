@@ -18,6 +18,11 @@ struct tls_way {
 };
 
 struct tls *tls_new(const char *host, const struct tls_way *way);
+void tls_offer_h2(struct tls *t);	/* before connecting: HTTP/2, too */
+bool tls_took_h2(const struct tls *t);
+/* From now on another way, where get may return TLS_NOTHING instead of waiting:
+ * then tls_some() does so, too. */
+void tls_use(struct tls *t, const struct tls_way *way);
 /* with is what the way gets. It can be another one each time. */
 bool tls_connect(struct tls *t, void *with);
 ssize_t tls_read(struct tls *t, void *with, void *to, size_t n);

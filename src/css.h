@@ -190,10 +190,13 @@ int css_faces(const struct sheet *s);
 const struct face_rule *css_face(const struct sheet *s, int i,
     const struct surround *around);
 
-/* Give every element its style. The memory is the arena's. */
+/* Give every element its style. What didn't change since the last time stays:
+ * that's what's kept, which begins as NULL. */
 struct motions;
+struct kept;
+void css_kept_free(struct kept *k);
 void css_style(struct doc *d, struct sheet *const *sheets, int n,
-    const struct surround *around, struct arena *a, struct motions *moving,
+    const struct surround *around, struct kept **keep, struct motions *moving,
     bool (*visited)(const char *url));
 /* The style of a box that no element stands for */
 struct style *css_plain(const struct style *parent, struct arena *a,

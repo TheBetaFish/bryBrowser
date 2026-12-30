@@ -384,6 +384,8 @@ struct js {
 	uint32_t natoms, atoms_size;
 	jsv names[N_COUNT], syms[S_COUNT];
 	jsv letters[256];		/* strings of one unit */
+	jsv pairs[128][128];		/* names of two, or 0 */
+	struct js_shape *args_shape[2];	/* of arguments */
 	jsv words[80];
 	jsv keep[32];			/* the last large js_bytes */
 	int keep_at;
@@ -624,6 +626,10 @@ jsv js_iter_next(js *J, jsv self, int n, jsv *a);
 
 jsv js_binary(js *J, int op, jsv a, jsv b);
 char *js_num_text(double d, char out[40]);
+double js_strtod(const char *s, char **end);	/* quick for short ones */
+/* o[key] = v, as in {key: v}: quick if others have gone that way */
+void js_have(js *J, struct js_obj *o, jsv key, jsv v);
+struct js_arr *js_arr_of(js *J, const jsv *v, int n);
 jsv js_num_str(js *J, double d);
 double js_text_num(js *J, jsv s);
 

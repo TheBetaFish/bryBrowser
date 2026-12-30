@@ -184,6 +184,48 @@ for (const k in inside)
 is([1, 2, 3].map(() => typeof given.a + given.b + given.a()).join(), "function21,function21,function21", "a bound getter, more than once");
 
 const order = [];
+/* Long chains, once much has been thrown away */
+{
+	let last = null, text = "", next = {}, n = 0, keep = null;
+	const first = next, weak = new WeakMap();
+
+	for (let i = 0; i < 100000; i++) {
+		last = { last, i };
+		text += "ab"[i & 1];
+		if (i < 1000) {
+			weak.set(next, next = { i });
+			keep = next;
+		}
+	}
+	for (let i = 0; i < 700000; i++)
+		({ a: [i] });
+	for (let p = last; p; p = p.last)
+		n += p.i;
+	for (let p = weak.get(first); p; p = weak.get(p))
+		n++;
+	for (let i = 0; i < text.length; i++)
+		n += text.charCodeAt(i);
+	is(n + " " + keep.i, 4999950000 + 1000 + 9750000 + " 999", "chains");
+}
+/* The quick ways, and where they end */
+{
+	const a = new Int16Array(3), get = { get a() { return 7; }, b: 2 };
+
+	a[0] = 70000;
+	a[1] = -1.9;
+	a[7] = 5;
+	is([a[0], a[1], a[7], a[-1], a["-0"], a[0.5]].join(), "4464,-1,,,,",
+	    "numbers in a row");
+	is(JSON.stringify({ x: 0, ...get, ...[5], ...null, ..."hi" }),
+	    '{"0":"h","1":"i","x":0,"a":7,"b":2}', "...");
+	is([5e-324, 1e21, 0.1 + 0.2, 1.005, -1234.5678, 1e-7].join(),
+	    "5e-324,1e+21,0.30000000000000004,1.005,-1234.5678,1e-7", "digits");
+	is(JSON.stringify(JSON.parse('{"a":1,"a":2,"1":5,"b":-1.5e-3}')),
+	    '{"1":5,"a":2,"b":-0.0015}', "JSON");
+	is((function (a, ...r) { r.push(9); return r + "/" + arguments.length; })(
+	    ...[1, 2], ...new Set([3])), "2,3,9/3", "arguments");
+}
+
 (async () => {
 	order.push(1);
 	await null;

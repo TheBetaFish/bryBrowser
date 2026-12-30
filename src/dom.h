@@ -61,6 +61,11 @@ struct node {
 	size_t text_len;
 	struct node *parent, *first, *last, *next, *prev;
 	struct style *style, *before, *after;
+	/* When its style was looked at the last time, and when it was made. 0:
+	 * it doesn't fit any more. The hash is of what it's made from. */
+	uint32_t styled, remade;
+	uint64_t made_from;
+	bool dark;			/* the color scheme, from here on */
 	struct box *box;		/* its first one */
 	struct node *form;		/* that a field belongs to */
 	/* What the user did */

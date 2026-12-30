@@ -193,6 +193,7 @@ struct sheet {
 	int nframes;
 	struct face_at *faces;
 	int nfaces;
+	uint64_t id;
 	bool odd;		/* there was a selector that makes no sense */
 	bool tests_seen[T_MIXED + 1];	/* some selector has it */
 };
@@ -1605,11 +1606,13 @@ rules_read(struct sheet *s, const char *p, const char *end,
 struct sheet *
 css_parse(const char *text, size_t n, const char *base, const char *media)
 {
+	static uint64_t ids;
 	struct sheet *s = xcalloc(1, sizeof(*s));
 	const struct media *outer = NULL;
 	struct buf b = { 0 };
 	size_t i, from = 0;
 
+	s->id = ++ids;
 	s->base = xstrdup(base);
 	/* Comments go first. */
 	buf_add(&b, "", 0);
@@ -1702,7 +1705,8 @@ css_inline(const char *text, struct arena *a, int *count)
 }
 
 /* ---- Finding the rules for an element ----
- * Each selector waits in one place: with its id, else a class, else its tag. */
+ * Each selector waits in one place: with its id, else a class, else the name
+ * of an attribute, else its tag. */
 
 struct entry {
 	const struct selector *sel;
@@ -1711,6 +1715,7 @@ struct entry {
 	int order;
 	const char *key;
 	int next;			/* + 1, or 0 */
+	uint16_t need[3];		/* + 1: bits of the crowd */
 };
 
 struct finder {
@@ -1727,6 +1732,102 @@ slot(const struct finder *f, const char *key)
 	uintptr_t v = (uintptr_t)key;
 
 	return (unsigned)((v >> 4) * 2654435761u) & (unsigned)(f->size - 1);
+}
+
+static int
+crowd_bit(const char *key)
+{
+	return (int)(((uintptr_t)key >> 4) * 11400714819323198485u >> 55);
+}
+
+static void
+crowd_put(struct crowd *c, const char *key)
+{
+	int bit = crowd_bit(key);
+
+	c->bits[bit / 64] |= (uint64_t)1 << bit % 64;
+}
+
+void
+crowd_add(struct crowd *c, const struct node *n)
+{
+	int i;
+
+	crowd_put(c, n->name);
+	if (n->id != NULL)
+		crowd_put(c, n->id);
+	for (i = 0; i < n->nclasses; i++)
+		crowd_put(c, n->classes[i]);
+}
+
+/* What has to be around an element so that it can fit at all */
+static void
+needs(struct entry *e)
+{
+	const struct selector *s = e->sel;
+	int i, k, n = 0;
+
+	for (i = 1; i < s->n; i++) {
+		const struct part *p = &s->parts[i];
+
+		if (s->parts[i - 1].how == '+' || s->parts[i - 1].how == '~')
+			continue;	/* it's only beside something */
+		if (p->id != NULL && n < COUNT(e->need))
+			e->need[n++] = (uint16_t)(crowd_bit(p->id) + 1);
+		for (k = 0; k < p->nclasses && n < COUNT(e->need); k++)
+			e->need[n++] = (uint16_t)(crowd_bit(p->classes[k]) +
+			    1);
+		if (p->tag != NULL && p->id == NULL && p->nclasses == 0 &&
+		    n < COUNT(e->need))
+			e->need[n++] = (uint16_t)(crowd_bit(p->tag) + 1);
+	}
+	while (n < COUNT(e->need))
+		e->need[n++] = 0;
+}
+
+static bool
+is_around(const struct entry *e, const struct crowd *c)
+{
+	int i;
+
+	for (i = 0; i < COUNT(e->need) && e->need[i] != 0; i++)
+		if (!(c->bits[(e->need[i] - 1) / 64] >> (e->need[i] - 1) % 64 &
+		    1))
+			return false;
+	return true;
+}
+
+static const char for_root[] = ":root", for_none[] = "";
+
+static const char *
+key_of(const struct part *p)
+{
+	const struct test *t;
+	const char *key;
+
+	if (p->id != NULL)
+		return p->id;
+	if (p->nclasses > 0)
+		return p->classes[0];
+	for (t = p->tests; t != NULL; t = t->next)
+		if (t->kind == T_ATTR)
+			return t->name;
+	for (t = p->tests; t != NULL; t = t->next)
+		if (t->kind == T_ROOT || t->kind == T_NEVER)
+			return t->kind == T_ROOT ? for_root : for_none;
+	if (p->tag != NULL)
+		return p->tag;
+	for (t = p->tests; t != NULL; t = t->next)
+		if (t->kind == T_IS && t->n == 1 &&
+		    (key = key_of(&t->list[0].parts[0])) != NULL)
+			return key;
+	return NULL;
+}
+
+uint64_t
+sheet_id(const struct sheet *s)
+{
+	return s->id;
 }
 
 struct finder *
@@ -1772,11 +1873,11 @@ finder_new(struct sheet *const *sheets, int nsheets,
 				e->rule = r;
 				e->base = s->base;
 				e->order = f->n;
-				e->key = p->id != NULL ? p->id :
-				    p->nclasses > 0 ? p->classes[0] : p->tag;
+				e->key = key_of(p);
 				at = e->key == NULL ? &f->rest :
 				    &f->first[slot(f, e->key)];
 				e->next = *at;
+				needs(e);
 				*at = f->n;
 			}
 		}
@@ -1789,6 +1890,8 @@ finder_new(struct sheet *const *sheets, int nsheets,
 void
 finder_free(struct finder *f)
 {
+	if (f == NULL)
+		return;
 	free(f->e);
 	free(f->first);
 	free(f);
@@ -1808,12 +1911,13 @@ by_weight(const void *a, const void *b)
 
 static void
 look(const struct finder *f, const struct match *m, int at, const char *key,
-    const struct node *n, struct found *out, int *count, int room)
+    const struct crowd *around, const struct node *n, struct found *out, int *count, int room)
 {
 	while (at != 0) {
 		const struct entry *e = &f->e[at - 1];
 
-		if (e->key == key && *count < room && fits(m, e->sel, 0, n)) {
+		if (e->key == key && *count < room && is_around(e, around) &&
+		    fits(m, e->sel, 0, n)) {
 			struct found *r = &out[(*count)++];
 
 			r->decls = e->rule->decls;
@@ -1830,20 +1934,27 @@ look(const struct finder *f, const struct match *m, int at, const char *key,
 
 int
 finder_find(const struct finder *f, const struct doc *d,
-    bool (*visited)(const char *), const struct node *n, struct found *out,
-    int room)
+    bool (*visited)(const char *), const struct crowd *around,
+    const struct node *n, struct found *out, int room)
 {
 	struct match m = { visited, d, NULL };
 	int count = 0, i;
 
-	look(f, &m, f->rest, NULL, n, out, &count, room);
-	look(f, &m, f->first[slot(f, n->name)], n->name, n, out, &count, room);
+	look(f, &m, f->rest, NULL, around, n, out, &count, room);
+	look(f, &m, f->first[slot(f, n->name)], n->name, around, n, out,
+	    &count, room);
 	for (i = 0; i < n->nclasses; i++)
-		look(f, &m, f->first[slot(f, n->classes[i])], n->classes[i], n,
-		    out, &count, room);
+		look(f, &m, f->first[slot(f, n->classes[i])], n->classes[i],
+		    around, n, out, &count, room);
 	if (n->id != NULL)
-		look(f, &m, f->first[slot(f, n->id)], n->id, n, out, &count,
-		    room);
+		look(f, &m, f->first[slot(f, n->id)], n->id, around, n, out,
+		    &count, room);
+	if (n->parent == NULL || n->parent->type != NODE_ELEMENT)
+		look(f, &m, f->first[slot(f, for_root)], for_root, around, n,
+		    out, &count, room);
+	for (i = 0; i < n->nattrs; i++)
+		look(f, &m, f->first[slot(f, n->attrs[i].name)],
+		    n->attrs[i].name, around, n, out, &count, room);
 	qsort(out, (size_t)count, sizeof(*out), by_weight);
 	return count;
 }

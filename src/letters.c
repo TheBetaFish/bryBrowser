@@ -186,6 +186,12 @@ typecase_use(struct typecase *t)
 	here = t;
 }
 
+int
+typecase_turn(void)
+{
+	return here != NULL ? here->turn : 0;
+}
+
 static void
 rule_say(struct buf *b, const struct face_rule *r, const char *base)
 {

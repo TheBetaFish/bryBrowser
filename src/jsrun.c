@@ -215,7 +215,7 @@ js_text_num(js *J, jsv v)
 	k = p[0] == '+' || p[0] == '-';
 	if (!is_digit(p[k]) && !(p[k] == '.' && is_digit(p[k + 1])))
 		return NAN;
-	d = strtod(p, &end);
+	d = js_strtod(p, &end);
 	return *end == '\0' ? d : NAN;
 }
 
@@ -322,6 +322,74 @@ js_index_arg(js *J, jsv v, double len, double none)
 	return d < len ? d : len;
 }
 
+static const double tens[] = { 1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9,
+	1e10, 1e11, 1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19, 1e20, 1e21,
+	1e22 };
+
+/* With few digits, both parts are exact, and so it's rounded only once. */
+double
+js_strtod(const char *s, char **end)
+{
+	const char *p = s;
+	uint64_t v = 0;
+	int n = 0, e = 0, x = 0;
+	bool minus = *p == '-', less, any = false;
+	double d;
+
+	if (*p == '-' || *p == '+')
+		p++;
+	for (; is_digit(*p); p++, any = true)
+		if (v != 0 || *p != '0') {
+			if (++n > 18)
+				return strtod(s, end);
+			v = v * 10 + (uint64_t)(*p - '0');
+		}
+	if (*p == '.')
+		for (p++; is_digit(*p); p++, any = true) {
+			if (v != 0 || *p != '0')
+				n++;
+			if (n > 18)
+				return strtod(s, end);
+			v = v * 10 + (uint64_t)(*p - '0');
+			e--;
+		}
+	if (!any)
+		return strtod(s, end);
+	if (lower(*p) == 'e') {
+		less = p[1] == '-';
+		p += p[1] == '-' || p[1] == '+' ? 2 : 1;
+		if (!is_digit(*p))
+			return strtod(s, end);
+		for (; is_digit(*p); p++)
+			if (x < 10000)
+				x = x * 10 + *p - '0';
+		e += less ? -x : x;
+	}
+	if (v > (uint64_t)1 << 53 || (v != 0 && (e > 22 || e < -22)))
+		return strtod(s, end);
+	d = (double)v;
+	if (v != 0)
+		d = e < 0 ? d / tens[-e] : d * tens[e];
+	if (end != NULL)
+		*end = (char *)p;
+	return minus ? -d : d;
+}
+
+static char *
+digits_say(char *p, uint64_t v, int least)
+{
+	char back[24];
+	int n = 0;
+
+	while (v > 0 || n < least) {
+		back[n++] = (char)('0' + v % 10);
+		v /= 10;
+	}
+	while (n > 0)
+		*p++ = back[--n];
+	return p;
+}
+
 /* The shortest digits that are still the same number, the way JavaScript wants
  * them */
 char *
@@ -337,10 +405,33 @@ js_num_text(double d, char out[40])
 	if (isinf(d))
 		return strcpy(out, d < 0 ? "-Infinity" : "Infinity");
 	if (fabs(d) < 1e15 && d == (double)(int64_t)d) {
-		snprintf(out, 40, "%lld", (long long)d);
+		if (d < 0)
+			*p++ = '-';
+		*digits_say(p, (uint64_t)fabs(d), 1) = '\0';
 		return out;
 	}
-	for (precision = 14; precision < 17; precision++) {
+	/* Most have only few digits. With up to 15, no two are the same number,
+	 * so the first that fits is right. */
+	if (fabs(d) >= 1e-6 && fabs(d) < 1e15)
+		for (i = 1; i < 21; i++) {
+			double x = floor(fabs(d) * tens[i] + 0.5);
+
+			if (x >= 1e15)
+				break;
+			if (x / tens[i] != fabs(d))
+				continue;
+			if (d < 0)
+				*p++ = '-';
+			x = floor(fabs(d));
+			p = digits_say(p, (uint64_t)x, 1);
+			*p++ = '.';
+			x = floor(fabs(d) * tens[i] + 0.5) - x * tens[i];
+			*digits_say(p, (uint64_t)x, i) = '\0';
+			return out;
+		}
+	/* The very smallest have fewer digits to tell them apart. */
+	for (precision = fabs(d) < 2.3e-308 ? 0 : 14; precision < 17;
+	    precision++) {
 		snprintf(digits, sizeof(digits), "%.*e", precision, d);
 		if (precision == 16 || strtod(digits, NULL) == d)
 			break;
@@ -2175,12 +2266,30 @@ registers(js *J, struct js_code *c, struct js_fn *fn, jsv *reg, int argc,
 	int i;
 
 	if (c->args_slot >= 0) {
+		struct js_shape **like = &J->args_shape[c->strict];
 		struct js_arr *a = js_obj_make(J, OBJ_ARGS, sizeof(*a),
 		    J->protos[P_OBJECT]);
 
 		a->c.flags |= OBJ_ODD;
-		for (i = 0; i < argc; i++)
-			js_push(J, a, argv[i]);
+		if (argc > 0) {
+			a->v = js_memory(J, NULL, 0, sizeof(jsv) *
+			    (size_t)argc);
+			memcpy(a->v, argv, sizeof(jsv) * (size_t)argc);
+			a->room = a->n = a->length = (uint32_t)argc;
+		}
+		args = a;
+		/* They all look the same. */
+		if (*like != NULL && (*like)->proto == J->protos[P_OBJECT]) {
+			a->slot = js_memory(J, NULL, 0, sizeof(jsv) * 4);
+			a->c.len = 4;
+			i = 0;
+			a->slot[i++] = js_num(argc);
+			if (!c->strict)
+				a->slot[i++] = js_from_obj(fn);
+			a->slot[i++] = J->array_values;
+			a->shape = *like;
+			goto rest;
+		}
 		js_add(J, (struct js_obj *)a, NAME(length), js_num(argc), PW |
 		    PC);
 		if (!c->strict)
@@ -2188,17 +2297,18 @@ registers(js *J, struct js_code *c, struct js_fn *fn, jsv *reg, int argc,
 			    js_from_obj(fn), PW | PC);
 		js_add(J, (struct js_obj *)a, SYM(iterator), J->array_values,
 		    PW | PC);
-		args = a;
+		if (!a->shape->c.more)
+			*like = a->shape;
 	}
-	if (c->rest_slot >= 0) {
-		rest = js_arr_new(J, 0);
-		for (i = c->nparams; i < argc; i++)
-			js_push(J, rest, argv[i]);
-	}
+rest:
+	if (c->rest_slot >= 0)
+		rest = js_arr_of(J, argv + c->nparams, argc - c->nparams);
 	if (argc > c->nparams)
 		argc = c->nparams;
-	if (reg != argv && argc > 0)
-		memmove(reg, argv, sizeof(jsv) * (size_t)argc);
+	/* Never one that's behind them in the same place */
+	if (reg != argv)
+		for (i = 0; i < argc; i++)
+			reg[i] = argv[i];
 	for (i = argc; i < c->nlocals; i++)
 		reg[i] = JS_UNDEF;
 	if (args != NULL)
@@ -2946,6 +3056,52 @@ method(js *J, jsv of, jsv key, jsv v, int kind)
 }
 
 /* { ...from } */
+/* What most of them are: without functions to call, or numbers to sort. False
+ * if it's not one. */
+static bool
+copy_plain(js *J, struct js_obj *to, struct js_obj *o, const jsv *not, int nnot)
+{
+	struct js_shape *s = o->shape;
+	const struct js_prop *p = s->t != NULL ? s->t->p : NULL;
+	uint32_t i;
+	bool all = true;
+	int k;
+
+	if (js_class(o) != OBJ_PLAIN || js_class(to) != OBJ_PLAIN || o == to ||
+	    ((o->c.flags | to->c.flags) & (OBJ_NUMBERED | OBJ_ODD)))
+		return false;
+	for (i = 0; i < s->n; i++) {
+		if (p[i].key != JS_HOLE && ((p[i].flags & PG) || js_is_sym(
+		    p[i].key)))
+			return false;
+		all = all && p[i].key != JS_HOLE && p[i].flags == (PW | PE |
+		    PC);
+	}
+	if (all && nnot == 0 && !s->c.more && to->shape->n == 0 &&
+	    !to->shape->c.more && to->shape->proto == s->proto &&
+	    !(to->c.flags & OBJ_IS_PROTO) && to->c.len == 0) {
+		if (s->n > COUNT(to->room)) {
+			to->slot = js_memory(J, NULL, 0, sizeof(jsv) * s->n);
+			to->c.len = s->n;
+		}
+		if (s->n > 0)
+			memcpy(to->slot, o->slot, sizeof(jsv) * s->n);
+		to->shape = s;
+		return true;
+	}
+	for (i = 0; i < s->n; i++) {
+		jsv key = s->t->p[i].key;
+
+		if (key == JS_HOLE || !(s->t->p[i].flags & PE))
+			continue;
+		for (k = 0; k < nnot && not[k] != key; k++)
+			;
+		if (k == nnot)
+			js_have(J, to, key, o->slot[i]);
+	}
+	return true;
+}
+
 void
 js_copy(js *J, struct js_obj *to, jsv from, const jsv *not, int nnot)
 {
@@ -2957,6 +3113,8 @@ js_copy(js *J, struct js_obj *to, jsv from, const jsv *not, int nnot)
 	if (js_is_none(from))
 		return;
 	o = js_to_obj(J, from);
+	if (copy_plain(J, to, o, not, nnot))
+		return;
 	keys = js_keys(J, o);
 	for (i = 0; i < keys->n; i++) {
 		struct js_desc d;
@@ -3161,6 +3319,29 @@ delegate(js *J, jsv *reg, jsv got, bool async)
 	(void)async;
 	js_shut(J, &reg[0], reg[1], false);
 	js_type_error(J, "The iterator does not provide a 'throw' method");
+}
+
+/* One of numbers, if it's there: both can be read without asking anybody. */
+static inline uint8_t *
+number_at(jsv of, jsv k, enum typed *type)
+{
+	static const uint8_t bits[] = { 0, 0, 0, 1, 1, 2, 2, 2, 3 };
+	struct js_typed *t;
+	double d;
+	size_t i;
+
+	if (!js_is_num(k) || !js_is(of, OBJ_TYPED))
+		return NULL;
+	t = js_ptr(of);
+	d = js_double(k);
+	*type = t->type;
+	if (t->type > TY_F64 || !(d >= 0 && d < 4294967295.0))
+		return NULL;
+	i = (size_t)d;
+	if ((double)i != d || i >= t->n || t->at + (t->n << bits[t->type]) >
+	    t->buf->n)
+		return NULL;
+	return t->buf->p + t->at + (i << bits[t->type]);
 }
 
 static jsv
@@ -3416,6 +3597,8 @@ execute(js *J, struct js_frame *base)
 	}
 	L_GETX: {
 		jsv o = sp[-2], k = sp[-1], v;
+		enum typed type;
+		uint8_t *at;
 
 		if (js_is_num(k) && js_is(o, OBJ_ARRAY)) {
 			struct js_arr *a = js_ptr(o);
@@ -3427,6 +3610,25 @@ execute(js *J, struct js_frame *base)
 				sp[-1] = a->v[(uint32_t)d];
 				GO;
 			}
+		}
+		if ((at = number_at(o, k, &type)) != NULL) {
+			union { int16_t i16; uint16_t u16; int32_t i32; uint32_t
+			    u32; float f; double d; } u;
+			double d;
+
+			switch (type) {
+			case TY_I8: d = *(int8_t *)at; break;
+			case TY_I16: memcpy(&u, at, 2); d = u.i16; break;
+			case TY_U16: memcpy(&u, at, 2); d = u.u16; break;
+			case TY_I32: memcpy(&u, at, 4); d = u.i32; break;
+			case TY_U32: memcpy(&u, at, 4); d = u.u32; break;
+			case TY_F32: memcpy(&u, at, 4); d = (double)u.f; break;
+			case TY_F64: memcpy(&u, at, 8); d = u.d; break;
+			default: d = *at; break;
+			}
+			sp--;
+			sp[-1] = js_num(d);
+			GO;
 		}
 		v = get_index(J, o, k);
 		sp--;
@@ -3455,6 +3657,8 @@ execute(js *J, struct js_frame *base)
 	}
 	L_SETX: {
 		jsv o = sp[-3], k = sp[-2];
+		enum typed type;
+		uint8_t *at;
 
 		if (js_is_num(k) && js_is(o, OBJ_ARRAY)) {
 			struct js_arr *a = js_ptr(o);
@@ -3466,6 +3670,29 @@ execute(js *J, struct js_frame *base)
 				sp -= 3;
 				GO;
 			}
+		}
+		if (js_is_num(sp[-1]) && (at = number_at(o, k, &type)) !=
+		    NULL && type != TY_U8C) {
+			double d = js_double(sp[-1]);
+			float x = (float)d;
+
+			if (type == TY_F64)
+				memcpy(at, &d, 8);
+			else if (type == TY_F32)
+				memcpy(at, &x, 4);
+			else {
+				uint32_t i = (uint32_t)int_of(d);
+				uint16_t few = (uint16_t)i;
+
+				if (type <= TY_U8)
+					*at = (uint8_t)i;
+				else if (type <= TY_U16)
+					memcpy(at, &few, 2);
+				else
+					memcpy(at, &i, 4);
+			}
+			sp -= 3;
+			GO;
 		}
 		set_index(J, o, k, sp[-1], f->code->strict);
 		sp -= 3;
@@ -3622,6 +3849,27 @@ execute(js *J, struct js_frame *base)
 			js_type_error(J, "%s is not iterable (cannot read "
 			    "property Symbol(Symbol.iterator))", js_say(J,
 			    sp[-1]));
+		if (simple_array(J, sp[-1])) {
+			struct js_arr *x = js_ptr(sp[-1]);
+			uint32_t i;
+
+			for (i = 0; i < x->n && x->v[i] != JS_HOLE; i++)
+				;
+			if (i == x->length && a->n == a->length) {
+				if (a->n + i > a->room) {
+					a->v = js_memory(J, a->v, a->room *
+					    sizeof(jsv), (a->n + (size_t)i) *
+					    sizeof(jsv));
+					a->room = a->n + i;
+				}
+				if (i > 0)
+					memcpy(a->v + a->n, x->v, i *
+					    sizeof(jsv));
+				a->length = a->n += i;
+				sp--;
+				GO;
+			}
+		}
 		js_walk(J, &k, sp[-1]);
 		while (js_walk_next(J, &k, &v)) {
 			js_push(J, a, v);
@@ -3748,6 +3996,25 @@ execute(js *J, struct js_frame *base)
 
 		if (!js_calls(sp[-3]))
 			no_function(J, f, sp[-3], "a function");
+		if (js_is(sp[-3], OBJ_FN) && f->gen == NULL && a->n < 1000 &&
+		    sp + a->n < J->stack_end - 1024) {
+			struct js_fn *fn = js_ptr(sp[-3]);
+
+			if (fn->code != NULL && !fn->is_class && !fn->code->
+			    async && !fn->code->generator) {
+				int n = (int)a->n, i;
+
+				/* From here on as if they had been written
+				 * there */
+				for (i = 0; i < n; i++)
+					sp[i - 1] = a->v[i];
+				f->sp = sp - 3;
+				f = enter(J, fn, sp[-2], n, sp - 1, JS_UNDEF,
+				    sp - 1);
+				LOAD();
+				GO;
+			}
+		}
 		r = js_call(J, sp[-3], sp[-2], (int)a->n, a->v);
 		sp -= 2;
 		sp[-1] = r;

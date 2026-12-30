@@ -7,6 +7,7 @@
 /tests/try
 /tests/tls/
 /fuzztls
+/fuzzh2
 /tests/js
 /src/web.h
 /tests/lock

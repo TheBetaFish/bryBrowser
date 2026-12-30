@@ -40,6 +40,7 @@ void css_keys(struct arena *a, const char *text, size_t n, struct frames *f);
 struct ctx {
 	const struct surround *around;
 	struct arena *a;
+	struct pool *pool;		/* or NULL */
 	struct style *st;		/* being made */
 	const struct style *parent;
 	const char *base;		/* for addresses */
@@ -59,9 +60,13 @@ struct finder;
 struct finder *finder_new(struct sheet *const *sheets, int n,
     const struct surround *around);
 void finder_free(struct finder *f);
+/* What the elements around one are: a bit for each name, id and class */
+struct crowd { uint64_t bits[8]; };
+void crowd_add(struct crowd *c, const struct node *n);
+uint64_t sheet_id(const struct sheet *s);	/* no two have the same */
 int finder_find(const struct finder *f, const struct doc *d,
-    bool (*visited)(const char *), const struct node *n, struct found *out,
-    int room);
+    bool (*visited)(const char *), const struct crowd *around,
+    const struct node *n, struct found *out, int room);
 
 const char *css_scan(const char *p, const char *end, const char *stop);
 struct decl *css_inline(const char *text, struct arena *a, int *n);

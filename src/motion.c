@@ -550,6 +550,7 @@ frames_make(struct motion *m, const struct frames *from, struct ctx *c,
 		m->props = xmalloc((size_t)count);
 	memset(m->props, 0, (size_t)count);
 	own.a = &m->made;
+	own.pool = NULL;	/* It would share what goes with the frames. */
 	for (i = 0; i < from->nkeys; i++) {
 		const struct key *key = &from->keys[i];
 		struct style *st = arena_get(&m->made, sizeof(*st));

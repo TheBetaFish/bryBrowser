@@ -1268,7 +1268,7 @@ FN(parse_float)
 		}
 	}
 	t[k] = '\0';
-	d = strtod(t, NULL);
+	d = js_strtod(t, NULL);
 	return js_num(d);
 }
 

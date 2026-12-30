@@ -1,0 +1,14 @@
+<!DOCTYPE html>
+<!-- SPDX-License-Identifier: 0BSD -->
+<title>Many at once</title>
+<p id=o>-</p>
+<script>
+(async () => {
+	const all = await Promise.all(Array.from({ length: 60 }, async (_, i) =>
+		await (await fetch('/n' + i)).text() === 'n' + i));
+	const body = new Uint8Array(200000).map((_, i) => i);
+	const up = await (await fetch('/up', { method: 'POST', body })).text();
+
+	o.textContent = 'right ' + all.filter(x => x).length + ', ' + up;
+})().catch(e => o.textContent = 'bad ' + e);
+</script>

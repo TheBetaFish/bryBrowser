@@ -1376,7 +1376,14 @@ quote(struct json *w, jsv v)
 	uint32_t i;
 
 	buf_char(b, '"');
-	for (i = 0; i < s->c.len; i++) {
+	i = 0;
+	if (!s->c.more) {	/* What needs no change, all at once */
+		while (i < s->c.len && s->p8[i] >= 32 && s->p8[i] < 128 &&
+		    s->p8[i] != '"' && s->p8[i] != '\\')
+			i++;
+		buf_add(b, s->p8, i);
+	}
+	for (; i < s->c.len; i++) {
 		uint32_t c = js_unit_at(s, i), d;
 
 		if (c == '"' || c == '\\') {
@@ -1495,28 +1502,39 @@ write_json(struct json *w, jsv holder, jsv key, jsv v)
 			some = true;
 		}
 	} else {
-		struct js_arr *keys = w->only != NULL ? w->only : js_keys(J,
-		    o);
+		/* Most are plain, and stay as they are while it's written. */
+		struct js_shape *s = w->only == NULL && js_class(o) ==
+		    OBJ_PLAIN && !(o->c.flags & (OBJ_NUMBERED | OBJ_ODD)) &&
+		    !o->shape->c.more ? o->shape : NULL;
+		struct js_arr *keys = s != NULL ? NULL : w->only != NULL ?
+		    w->only : js_keys(J, o);
 		uint32_t k;
 
 		buf_char(&w->b, '{');
-		for (k = 0; k < keys->n; k++) {
+		for (k = 0; k < (s != NULL ? s->n : keys->n); k++) {
 			struct js_desc d;
 			size_t was = w->b.n;
-			jsv x;
+			jsv x, name = s != NULL ? s->t->p[k].key : keys->v[k];
 
-			if (js_is_sym(keys->v[k]))
+			if (js_is_sym(name) || name == JS_HOLE)
 				continue;
-			if (w->only == NULL && (!js_own(J, o, keys->v[k], &d)
-			    || !(d.flags & PE)))
-				continue;
-			x = js_get(J, v, keys->v[k]);
+			if (s != NULL && o->shape == s) {
+				if (!(s->t->p[k].flags & PE))
+					continue;
+				x = s->t->p[k].flags & PG ? js_get(J, v, name) :
+				    o->slot[k];
+			} else {
+				if (w->only == NULL && (!js_own(J, o, name, &d)
+				    || !(d.flags & PE)))
+					continue;
+				x = js_get(J, v, name);
+			}
 			if (some)
 				buf_char(&w->b, ',');
 			new_line(w);
-			quote(w, js_key_str(J, keys->v[k]));
+			quote(w, js_key_str(J, name));
 			buf_str(&w->b, w->ngap > 0 ? ": " : ":");
-			if (!write_json(w, v, keys->v[k], x)) {
+			if (!write_json(w, v, name, x)) {
 				w->b.n = was;
 				w->b.p[was] = '\0';
 			} else
@@ -1722,7 +1740,6 @@ json_value(struct reader *r)
 		}
 		for (;;) {
 			jsv k, v;
-			int slot;
 
 			if (json_next(r) != '"')
 				json_bad(r);
@@ -1731,11 +1748,7 @@ json_value(struct reader *r)
 				json_bad(r);
 			r->i++;
 			v = json_value(r);
-			slot = js_find(J, o, k);
-			if (slot >= 0)
-				o->slot[slot] = v;
-			else
-				js_add(J, o, k, v, PW | PE | PC);
+			js_have(J, o, k, v);
 			c = json_next(r);
 			if (c != ',' && c != '}')
 				json_bad(r);
@@ -1791,6 +1804,15 @@ json_value(struct reader *r)
 				json_bad(r);
 			while (DIGIT())
 				r->i++;
+		}
+		if (r->i - from < 60) {
+			char few[64];
+			uint32_t k;
+
+			for (k = from; k < r->i; k++)
+				few[k - from] = (char)js_unit_at(r->s, k);
+			few[k - from] = '\0';
+			return js_num(js_strtod(few, NULL));
 		}
 		return js_num(js_text_num(J, js_part(J, r->text, from, r->i)));
 	}

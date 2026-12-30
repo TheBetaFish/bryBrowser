@@ -477,6 +477,67 @@ calc_sum(struct calc *c)
  * time. */
 static float root_size = 16;
 
+/* ---- What styles are made of is there only once ----
+ * So two of them are the same if their bytes are. */
+
+struct pool {
+	struct { uint64_t hash; const void *p; size_t n; } *v;
+	int n, size;			/* a power of 2, or 0 */
+};
+
+/* These bytes, and always the same place for the same ones. copy: they don't
+ * stay where they are. */
+static const void *
+pooled(struct pool *k, struct arena *a, const void *p, size_t n, bool copy)
+{
+	uint64_t h = 14695981039346656037u ^ n, v;
+	unsigned i;
+	size_t at;
+
+	if (k == NULL)
+		return copy ? arena_text(a, p, n) : p;
+	for (at = 0; at + 8 <= n; at += 8) {
+		memcpy(&v, (const char *)p + at, 8);
+		h = (h ^ v) * 11400714819323198485u;
+		h ^= h >> 32;
+	}
+	for (; at < n; at++)
+		h = (h ^ ((const uint8_t *)p)[at]) * 1099511628211u;
+	h ^= h >> 32;
+	if (k->n * 2 >= k->size) {
+		struct pool old = *k;
+		int m;
+
+		k->size = old.size > 0 ? old.size * 2 : 256;
+		k->v = xcalloc((size_t)k->size, sizeof(*k->v));
+		for (m = 0; m < old.size; m++) {
+			if (old.v[m].p == NULL)
+				continue;
+			for (i = (unsigned)old.v[m].hash; k->v[i &
+			    (unsigned)(k->size - 1)].p != NULL; i++)
+				;
+			k->v[i & (unsigned)(k->size - 1)] = old.v[m];
+		}
+		free(old.v);
+	}
+	for (i = (unsigned)h & (unsigned)(k->size - 1); k->v[i].p != NULL;
+	    i = (i + 1) & (unsigned)(k->size - 1))
+		if (k->v[i].hash == h && k->v[i].n == n && memcmp(k->v[i].p, p,
+		    n) == 0)
+			return k->v[i].p;
+	k->v[i].hash = h;
+	k->v[i].n = n;
+	k->v[i].p = copy ? arena_text(a, p, n) : p;
+	k->n++;
+	return k->v[i].p;
+}
+
+static const char *
+text_in(struct ctx *c, const char *s, size_t n)
+{
+	return pooled(c->pool, c->a, s, n, true);
+}
+
 static bool
 value_read(const struct style *st, const struct surround *around, float root,
     struct span s, struct value *v)
@@ -1221,7 +1282,7 @@ call_font_family(struct ctx *c, const struct prop *p, struct span v)
 	(void)p;
 	c->st->mono = false;
 	c->st->icons = false;
-	c->st->family = arena_text(c->a, v.s, v.n);
+	c->st->family = text_in(c, v.s, v.n);
 	while (span_next(&v, &one, ',')) {
 		char *name = css_string(one);
 		bool known = same(name, "sans-serif") || same(name, "serif") ||
@@ -1438,7 +1499,7 @@ call_list(struct ctx *c, const struct prop *p, struct span v)
 static const char *
 keep(struct ctx *c, struct span v)
 {
-	return arena_text(c->a, v.s, v.n);
+	return text_in(c, v.s, v.n);
 }
 
 /* An address is about where the style sheet is, not the page. */
@@ -1481,7 +1542,7 @@ call_bg_image(struct ctx *c, const struct prop *p, struct span v)
 		buf_str(&b, image != NULL ? image : "none");
 	}
 	if (b.n > 0)
-		c->st->bg_image = arena_text(c->a, b.p, b.n);
+		c->st->bg_image = text_in(c, b.p, b.n);
 	buf_free(&b);
 	return true;
 }
@@ -1598,6 +1659,7 @@ backs(struct ctx *c)
 		k[i].repeat = st->bg_repeats != NULL ? repeat_read(list_at(
 		    st->bg_repeats, i)) : W_repeat;
 	}
+	st->back = pooled(c->pool, c->a, k, sizeof(*k) * (size_t)n, false);
 }
 
 /* url(...) or some-gradient(...) */
@@ -1688,10 +1750,10 @@ call_background(struct ctx *c, const struct prop *p, struct span v)
 			buf_str(&repeat, "repeat");
 	}
 	if (any) {
-		c->st->bg_image = arena_text(c->a, image.p, image.n);
-		c->st->bg_place = arena_text(c->a, place.p, place.n);
-		c->st->bg_sizes = arena_text(c->a, size.p, size.n);
-		c->st->bg_repeats = arena_text(c->a, repeat.p, repeat.n);
+		c->st->bg_image = text_in(c, image.p, image.n);
+		c->st->bg_place = text_in(c, place.p, place.n);
+		c->st->bg_sizes = text_in(c, size.p, size.n);
+		c->st->bg_repeats = text_in(c, repeat.p, repeat.n);
 	}
 	buf_free(&image);
 	buf_free(&place);
@@ -1759,7 +1821,8 @@ call_shadow(struct ctx *c, const struct prop *p, struct span v)
 		k->blur = fminf(x[2], 300);
 		k->spread = x[3];
 	}
-	*to = s;
+	*to = pooled(c->pool, c->a, s, sizeof(*s) + sizeof(s->s[0]) *
+	    (size_t)s->n, false);
 	return true;
 }
 
@@ -3501,14 +3564,130 @@ make(struct job *j, const struct node *n, const struct style *parent,
 static struct sheet *usual_sheet;
 static bool page_dark;
 
+/* What stays from one time to the next one: the styles, as long as what they're
+ * made from is the same */
+struct kept {
+	struct arena a;
+	struct pool pool;
+	size_t size;			/* of all styles, when they were new */
+	uint32_t run;
+	uint64_t *ids;			/* of the sheets */
+	int nids;
+	struct surround around;
+	const struct doc *d;
+	char *base;
+	bool dark;
+	struct finder *usual, *own;
+	struct vars *known;
+	struct { const struct node *n; struct crowd c; } *above;
+	int room;
+};
+
+void
+css_kept_free(struct kept *k)
+{
+	if (k == NULL)
+		return;
+	arena_free(&k->a);
+	free(k->pool.v);
+	finder_free(k->usual);
+	finder_free(k->own);
+	free(k->ids);
+	free(k->base);
+	free(k->above);
+	free(k);
+}
+
+/* Is there anything that all styles depend on, and that's different now? */
+static bool
+all_new(struct kept *k, const struct doc *d, struct sheet *const *sheets, int n,
+    const struct surround *around, bool dark)
+{
+	bool other = k->nids != n, all;
+	const struct known_var *v;
+	int i, at = 0;
+
+	all = k->usual == NULL || k->around.width != around->width ||
+	    k->around.height != around->height || k->around.zoom !=
+	    around->zoom || k->around.dark != around->dark || k->d != d ||
+	    k->dark != dark || strcmp(k->base, d->base) != 0 || k->a.total >
+	    k->size * 3 + (1 << 20);
+	/* There may be new ones between the others, as long as those are still
+	 * there: styles have parts of them. */
+	for (i = 0; i < n; i++)
+		if (at < k->nids && k->ids[at] == sheet_id(sheets[i]))
+			at++;
+		else {
+			other = true;
+			all = all || css_vars(sheets[i], &v) > 0;
+		}
+	all = all || at < k->nids;
+	if (!other && !all)
+		return false;
+	k->nids = n;
+	k->ids = xrealloc(k->ids, sizeof(*k->ids) * (size_t)(n + 1));
+	for (i = 0; i < n; i++)
+		k->ids[i] = sheet_id(sheets[i]);
+	k->around = *around;
+	finder_free(k->usual);
+	finder_free(k->own);
+	k->usual = finder_new(&usual_sheet, 1, around);
+	k->own = finder_new(sheets, n, around);
+	return all;
+}
+
+static uint64_t
+stir(uint64_t h, uint64_t v)
+{
+	h = (h ^ v) * 11400714819323198485u;
+	return h ^ h >> 29;
+}
+
+static uint64_t
+found_mix(uint64_t h, const struct found *f, int n)
+{
+	int i;
+
+	for (i = 0; i < n; i++)
+		h = stir(stir(h, (uintptr_t)f[i].decls), (uint64_t)f[i].pseudo);
+	return stir(h, (uint64_t)n);
+}
+
+/* It came out the same as before: so everything inside can stay, too. */
+static bool
+still(struct style *st, const struct style *was)
+{
+	const struct vars *v = st->vars, *w = was->vars;
+	bool same_all;
+	int i;
+
+	if (v != w && v != NULL && w != NULL && v->of == st && v->outer ==
+	    w->outer && v->size == w->size) {
+		for (i = 0; i < v->size; i++)
+			if (v->v[i].name != w->v[i].name || (v->v[i].name !=
+			    NULL && strcmp(v->v[i].value, w->v[i].value) != 0))
+				return false;
+		st->vars = w;
+	}
+	same_all = memcmp(st, was, sizeof(*st)) == 0;
+	st->vars = v;
+	return same_all;
+}
+
 void
 css_style(struct doc *d, struct sheet *const *sheets, int nsheets,
-    const struct surround *around, struct arena *a, struct motions *moving,
+    const struct surround *around, struct kept **keep, struct motions *moving,
     bool (*visited)(const char *))
 {
+	static uint32_t runs;
 	struct job *j = xcalloc(1, sizeof(*j));
+	struct arena old = { 0 };
+	struct kept *kept;
 	struct node *n;
 	const char *v;
+	uint32_t last;
+	bool fresh;
+	int up = 0;
 
 	first_make();
 	first_style.font_size = 16 * around->zoom;
@@ -3517,20 +3696,21 @@ css_style(struct doc *d, struct sheet *const *sheets, int nsheets,
 	if (usual_sheet == NULL)
 		usual_sheet = css_parse(usual_css, sizeof(usual_css) - 1, "",
 		    NULL);
+	if (*keep == NULL)
+		*keep = xcalloc(1, sizeof(**keep));
+	kept = *keep;
 	last_around = *around;
 	last_around.dark = false;
 	root_size = first_style.font_size;
 	j->c.around = around;
-	j->c.a = a;
+	j->c.a = &kept->a;
+	j->c.pool = &kept->pool;
 	j->c.root_size = root_size;
 	j->d = d;
 	j->visited = visited;
 	j->moving = moving;
 	if (moving != NULL)
 		motion_begin(moving, sheets, nsheets);
-	j->usual = finder_new(&usual_sheet, 1, around);
-	j->own = finder_new(sheets, nsheets, around);
-	known_make(a, sheets, nsheets);
 	for (n = d->root; n != NULL; n = node_next(n, NULL))
 		if (n->tag == TAG_meta && (v = node_attr(n, "name")) != NULL &&
 		    same(v, "color-scheme") &&
@@ -3540,23 +3720,76 @@ css_style(struct doc *d, struct sheet *const *sheets, int nsheets,
 			call_scheme(c, NULL, span_of(v));
 			last_around.dark = c->dark;
 		}
+	fresh = all_new(kept, d, sheets, nsheets, around, j->c.dark);
+	if (fresh) {
+		old = kept->a;		/* to see what's different */
+		memset(&kept->a, 0, sizeof(kept->a));
+		free(kept->pool.v);
+		memset(&kept->pool, 0, sizeof(kept->pool));
+		kept->d = d;
+		kept->dark = j->c.dark;
+		free(kept->base);
+		kept->base = xstrdup(d->base);
+		known_make(&kept->a, sheets, nsheets);
+		kept->known = known;
+	} else
+		known = kept->known;
+	last = kept->run;
+	kept->run = runs = runs == UINT32_MAX ? 1 : runs + 1;
 	for (n = d->root; n != NULL; n = node_next(n, NULL)) {
 		const struct style *parent;
 		int nusual, nfound, i;
 		bool before = false, after = false;
 		const struct style *was = n->style, *was_before = n->before,
 		    *was_after = n->after;
+		const struct crowd none = { 0 };
+		uint64_t from, start = (uint64_t)typecase_turn() << 1 |
+		    j->c.dark;
 
-		n->style = n->before = n->after = NULL;
-		if (n->type != NODE_ELEMENT)
+		if (n->type != NODE_ELEMENT) {
+			n->style = n->before = n->after = NULL;
 			continue;
+		}
 		parent = n->parent->style != NULL ? n->parent->style :
 		    &first_style;
-		nusual = finder_find(j->usual, d, visited, n, j->usual_found,
+		while (up > 0 && kept->above[up - 1].n != n->parent)
+			up--;
+		if (up + 1 >= kept->room) {
+			kept->room = kept->room * 2 + 32;
+			kept->above = xrealloc(kept->above,
+			    sizeof(*kept->above) * (size_t)kept->room);
+		}
+		kept->above[up].n = n;
+		kept->above[up].c = up > 0 ? kept->above[up - 1].c : none;
+		nusual = finder_find(kept->usual, d, visited,
+		    &kept->above[up].c, n, j->usual_found,
 		    COUNT(j->usual_found));
-		nfound = finder_find(j->own, d, visited, n, j->found,
-		    FOUND_MOST);
+		nfound = finder_find(kept->own, d, visited, &kept->above[up].c,
+		    n, j->found, FOUND_MOST);
+		crowd_add(&kept->above[up++].c, n);
+		from = found_mix(found_mix(start, j->usual_found, nusual),
+		    j->found, nfound);
+		/* There may be frames for an animation now. */
+		if (!fresh && was != NULL && !n->moves && was->anim_names ==
+		    NULL && n->styled != 0 &&
+		    n->styled == last && n->made_from == from &&
+		    n->parent->remade != kept->run &&
+		    (was_before == NULL || was_before->anim_names == NULL) &&
+		    (was_after == NULL || was_after->anim_names == NULL)) {
+			n->styled = kept->run;
+			j->c.dark = n->dark;
+			if (n->tag == TAG_html) {
+				j->c.root_size = root_size = was->font_size;
+				last_around.dark = n->dark;
+			}
+			continue;
+		}
+		n->styled = n->remade = kept->run;
+		n->made_from = from;
+		n->before = n->after = NULL;
+		n->style = NULL;
 		n->style = make(j, n, parent, nusual, nfound, 0, was);
+		n->dark = j->c.dark;
 		for (i = 0; i < nusual; i++) {
 			before = before || j->usual_found[i].pseudo == 'b';
 			after = after || j->usual_found[i].pseudo == 'a';
@@ -3564,6 +3797,10 @@ css_style(struct doc *d, struct sheet *const *sheets, int nsheets,
 		for (i = 0; i < nfound; i++) {
 			before = before || j->found[i].pseudo == 'b';
 			after = after || j->found[i].pseudo == 'a';
+		}
+		if (!fresh && was != NULL && !n->moves && still(n->style, was)) {
+			n->style = (struct style *)was;
+			n->remade = 0;
 		}
 		if (n->style->display == W_none)
 			continue;
@@ -3580,9 +3817,10 @@ css_style(struct doc *d, struct sheet *const *sheets, int nsheets,
 				n->after = NULL;
 		}
 	}
+	if (fresh)
+		kept->size = kept->a.total;
+	arena_free(&old);
 	page_dark = j->c.dark;
-	finder_free(j->usual);
-	finder_free(j->own);
 	known = NULL;
 	free(j);
 }

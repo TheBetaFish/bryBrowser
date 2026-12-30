@@ -186,9 +186,38 @@ fold(uint32_t c, bool u)
 	if (c < 128)
 		return c >= 'a' && c <= 'z' ? c - 32 : c;
 	r = js_upper(c);
-	if (u)
-		return js_upper(js_lower(r));
+	if (u)			/* The dotless i isn't the same as others. */
+		return c == 0x131 ? c : js_upper(js_lower(r));
 	return r < 128 ? c : r;
+}
+
+/* The same for what most sets are of: ASCII, and maybe spaces. False if there's
+ * more in it. */
+static bool
+set_fold_few(struct re *r, struct re_set *s)
+{
+	bool has_s = set_has(s->r, s->n, 's') || set_has(s->r, s->n, 'S');
+	bool has_k = set_has(s->r, s->n, 'k') || set_has(s->r, s->n, 'K');
+	uint32_t n = s->n, i, c;
+
+	for (i = 0; i < n; i++) {
+		uint32_t from = s->r[i * 2], to = s->r[i * 2 + 1];
+
+		if (to > 127 && !(from >= 0x2000 && to <= 0x206f) && !(from ==
+		    to && (from == 0xa0 || from == 0x1680 || from == 0x3000 ||
+		    from == 0xfeff)))
+			return false;
+	}
+	for (i = 0; i < n; i++)
+		for (c = s->r[i * 2]; c <= s->r[i * 2 + 1] && c < 128; c++)
+			if ((c | 32) >= 'a' && (c | 32) <= 'z')
+				set_add(r, s, c ^ 32, c ^ 32);
+	if (r->u && has_s)
+		set_add(r, s, 0x17f, 0x17f);
+	if (r->u && has_k)
+		set_add(r, s, 0x212a, 0x212a);
+	set_sort(s);
+	return true;
 }
 
 /* All that would be the same but for their case */
@@ -200,6 +229,8 @@ set_fold(struct re *r, struct re_set *s)
 	int i;
 
 	set_sort(s);
+	if (set_fold_few(r, s))
+		return;
 	for (i = 0; (i = js_case_runs(&c, i)) != 0;)
 		if (set_has(s->r, s->n, c)) {
 			uint32_t k = fold(c, r->u);

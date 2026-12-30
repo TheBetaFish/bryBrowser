@@ -93,7 +93,7 @@ struct tls {
 	char host[256];
 	const char *error;
 	char text[96];
-	bool unsafe, open, ended, broken;
+	bool unsafe, open, ended, broken, dry, offer_h2, h2;
 
 	const struct suite *suite;
 	bool new;			/* TLS 1.3 */
@@ -298,6 +298,11 @@ raw_get(struct tls *t, size_t n)
 	}
 	while (t->to - t->from < n) {
 		k = t->way.get(t->with, t->raw + t->to, sizeof(t->raw) - t->to);
+		if (k == TLS_NOTHING && t->open) {
+			t->dry = true;
+			t->dull--;
+			return false;
+		}
 		if (k <= 0) {
 			/* Many just hang up, without a word. */
 			if (k == 0 && t->open && t->to == t->from)
@@ -714,10 +719,16 @@ say_hello(struct tls *t, struct bytes cookie)
 	end(&b, in, 2);
 	end(&b, ext, 2);
 	put(&b, ALPN, 2);
-	put(&b, 11, 2);
-	put(&b, 9, 2);
+	ext = begin(&b, 2);
+	in = begin(&b, 2);
+	if (t->offer_h2) {
+		put(&b, 2, 1);
+		buf_str(&b, "h2");
+	}
 	put(&b, 8, 1);
 	buf_str(&b, "http/1.1");
+	end(&b, in, 2);
+	end(&b, ext, 2);
 	put(&b, EXTENDED_SECRET, 2);
 	put(&b, 0, 2);
 	put(&b, RENEGOTIATION, 2);
@@ -757,6 +768,22 @@ struct hello {
 	struct bytes share, cookie;
 	const struct suite *suite;
 };
+
+/* What we'll speak: one of what we've said */
+static bool
+read_protocol(struct tls *t, struct bytes b)
+{
+	struct bytes list = get_part(&b, 2), one = get_part(&list, 1);
+
+	if (list.bad || !all_read(&b) || !all_read(&list))
+		return fail(t, DECODE, "it sent something broken");
+	t->h2 = one.n == 2 && memcmp(one.p, "h2", 2) == 0;
+	if (t->h2 ? !t->offer_h2 : one.n != 8 || memcmp(one.p, "http/1.1", 8)
+	    != 0)
+		return fail(t, ILLEGAL,
+		    "it answered something that wasn't asked");
+	return true;
+}
 
 static bool
 read_hello(struct tls *t, struct bytes b, struct hello *h)
@@ -820,7 +847,10 @@ read_hello(struct tls *t, struct bytes b, struct hello *h)
 			break;
 		case SERVER_NAME:
 		case POINTS:
+			break;
 		case ALPN:
+			if (!read_protocol(t, e))
+				return false;
 			break;
 		default:
 			return fail(t, NOT_ASKED,
@@ -968,7 +998,7 @@ connect_new(struct tls *t, struct hello *h)
 	    next_in[HASH_MOST];
 	int hash = t->suite->hash, type;
 	size_t n = (size_t)hash, k;
-	struct bytes m, b, all;
+	struct bytes m, b, all, one;
 	struct buf out = { 0 };
 	bool ok = false;
 
@@ -993,7 +1023,9 @@ connect_new(struct tls *t, struct hello *h)
 	all = get_part(&b, 2);
 	while (all.n > 0) {
 		k = get(&all, 2);
-		get_part(&all, 2);
+		one = get_part(&all, 2);
+		if (k == ALPN && !read_protocol(t, one))
+			goto end;
 		if (k != SERVER_NAME && k != GROUPS && k != ALPN) {
 			fail(t, NOT_ASKED,
 			    "it answered something that wasn't asked");
@@ -1238,6 +1270,24 @@ tls_new(const char *host, const struct tls_way *way)
 	return t;
 }
 
+void
+tls_offer_h2(struct tls *t)
+{
+	t->offer_h2 = true;
+}
+
+bool
+tls_took_h2(const struct tls *t)
+{
+	return t->h2;
+}
+
+void
+tls_use(struct tls *t, const struct tls_way *way)
+{
+	t->way = *way;
+}
+
 bool
 tls_connect(struct tls *t, void *with)
 {
@@ -1324,8 +1374,9 @@ read_data(struct tls *t, void *with, void *to, size_t n, bool once)
 
 	t->with = with;
 	while (t->data_n == 0) {
+		t->dry = false;
 		if (!t->open || !get_record(t, &type, &p, &k))
-			return t->ended && !t->broken ? 0 : -1;
+			return t->dry && !t->broken ? TLS_NOTHING : t->ended && !t->broken ? 0 : -1;
 		if (type == HANDSHAKE) {
 			add_message(t, p, k);
 			while (take_message(t, &type, &m))

@@ -97,6 +97,8 @@ void *
 js_cell(js *J, enum cell_kind kind, size_t size)
 {
 	struct cell *c;
+	uint64_t *p;
+	size_t n;
 	int i;
 
 #ifdef JS_STRESS		/* for tests: find what isn't held */
@@ -113,7 +115,9 @@ js_cell(js *J, enum cell_kind kind, size_t size)
 		block_add(J, i);
 	c = J->free[i];
 	J->free[i] = *(struct cell **)(void *)(c + 1);
-	memset(c, 0, sizes[i]);
+	/* They're all made of 16 bytes at a time. */
+	for (p = (uint64_t *)(void *)c, n = sizes[i]; n > 0; n -= 16, p += 2)
+		p[0] = p[1] = 0;
 	c->kind = (uint8_t)kind;
 	J->used += sizes[i];
 	return c;
@@ -149,12 +153,9 @@ js_mark_cell(js *J, void *p)
 {
 	struct cell *c = p;
 
-	if (c == NULL || c->mark)
-		return;
-	c->mark = 1;
-	/* Short text has nothing inside. */
-	if (c->kind == CELL_BYTES || (c->kind == CELL_STR && (c->flags &
-	    STR_ROPE) == 0))
+	/* Its mark isn't looked at here: that would be a wait for the memory
+	 * each time. */
+	if (c == NULL)
 		return;
 	if (J->ngray == J->gray_room) {
 		J->gray_room = J->gray_room > 0 ? J->gray_room * 2 : 4096;
@@ -353,8 +354,28 @@ mark_inside(js *J, struct cell *c)
 static void
 mark_all(js *J)
 {
-	while (J->ngray > 0)
-		mark_inside(J, J->gray[--J->ngray]);
+	/* Those next in turn: their memory is on its way while others are
+	 * looked at. It's over once there have been none all around. */
+	struct cell *soon[16] = { NULL }, *c;
+	int at = 0, none = 0;
+
+	/* The last one looked at may have brought more. */
+	while (none < COUNT(soon) || J->ngray > 0) {
+		c = soon[at];
+		soon[at] = J->ngray > 0 ? J->gray[--J->ngray] : NULL;
+		if (soon[at] != NULL)
+			__builtin_prefetch(soon[at]);
+		none = soon[at] == NULL ? none + 1 : 0;
+		at = (at + 1) % COUNT(soon);
+		if (c == NULL || c->mark)
+			continue;
+		c->mark = 1;
+		/* Short text has nothing inside. */
+		if (c->kind == CELL_BYTES || (c->kind == CELL_STR &&
+		    (c->flags & STR_ROPE) == 0))
+			continue;
+		mark_inside(J, c);
+	}
 }
 
 static bool
@@ -526,6 +547,7 @@ sweep(js *J)
 			s->nkids = n;
 		}
 	/* First the names, which look at their text. */
+	memset(J->pairs, 0, sizeof(J->pairs));
 	for (i = 0; i < J->atoms_size; i++)
 		if (J->atoms[i] != NULL && J->atoms[i] != (struct js_str *)1 &&
 		    !J->atoms[i]->c.mark)
@@ -605,6 +627,8 @@ js_collect(js *J)
 	js_mark(J, J->regexp_ctor);
 	js_mark_cell(J, J->re_names);
 	js_mark(J, J->error);
+	js_mark_cell(J, J->args_shape[0]);
+	js_mark_cell(J, J->args_shape[1]);
 	js_mark(J, J->target);
 	js_mark_cell(J, J->callee);
 	for (i = J->job_at; i < J->njobs; i++)
@@ -628,8 +652,8 @@ js_collect(js *J)
 	mark_all(J);
 	mark_weak(J);
 	sweep(J);
-	J->limit = J->used * 2 > (size_t)32 << 20 ? J->used * 2 :
-	    (size_t)32 << 20;
+	J->limit = J->used * 2 > (size_t)64 << 20 ? J->used * 2 :
+	    (size_t)64 << 20;
 	if (J->limit > J->most)
 		J->limit = J->used + (J->most - J->used) / 2;
 	J->collecting = false;
@@ -1013,8 +1037,17 @@ jsv
 js_atom_text(js *J, const char *s, size_t n)
 {
 	uint32_t h = 2166136261u, i;
+	jsv *few = NULL, v;
 
-	/* Most are there already. */
+	/* Most names in scripts have been made short. */
+	if (n == 1 && (s[0] & 0x80) == 0)
+		return J->letters[(uint8_t)s[0]];
+	if (n == 2 && ((s[0] | s[1]) & 0x80) == 0) {
+		few = &J->pairs[(uint8_t)s[0]][(uint8_t)s[1]];
+		if (*few != 0)
+			return *few;
+	}
+	/* Most of the others are there already. */
 	for (i = 0; i < n && (s[i] & 0x80) == 0; i++)
 		h = (h ^ (uint8_t)s[i]) * 16777619u;
 	h ^= h >> 15;
@@ -1026,10 +1059,16 @@ js_atom_text(js *J, const char *s, size_t n)
 
 			if (t != (struct js_str *)1 && t->hash == h &&
 			    t->c.len == n && !t->c.more && memcmp(t->p8, s,
-			    n) == 0)
+			    n) == 0) {
+				if (few != NULL)
+					*few = js_from_str(t);
 				return js_from_str(t);
+			}
 		}
-	return js_atom(J, js_text_n(J, s, n));
+	v = js_atom(J, js_text_n(J, s, n));
+	if (few != NULL)
+		*few = v;
+	return v;
 }
 
 void *
@@ -1339,6 +1378,30 @@ js_add(js *J, struct js_obj *o, jsv key, jsv v, uint32_t flags)
 }
 
 void
+js_have(js *J, struct js_obj *o, jsv key, jsv v)
+{
+	struct js_shape *s = o->shape;
+	uint32_t i;
+
+	if (js_class(o) != OBJ_PLAIN || (o->c.flags & (OBJ_FIXED | OBJ_ODD))) {
+		js_def(J, o, key, v, PW | PE | PC);
+		return;
+	}
+	if (!s->c.more && s->n < slots_room(o) && !(o->c.flags & OBJ_IS_PROTO))
+		for (i = 0; i < s->nkids && i < 8; i++)
+			if (s->kids[i]->kid_key == key && s->kids[i]->
+			    kid_flags == (PW | PE | PC)) {
+				o->slot[s->n] = v;
+				o->shape = s->kids[i];
+				return;
+			}
+	if (js_find(J, o, key) < 0)
+		js_add(J, o, key, v, PW | PE | PC);
+	else
+		js_def(J, o, key, v, PW | PE | PC);
+}
+
+void
 js_remove(js *J, struct js_obj *o, int slot)
 {
 	struct js_shape *s = shape_own(J, o, true);
@@ -1432,6 +1495,18 @@ js_arr_new(js *J, uint32_t room)
 	return a;
 }
 
+struct js_arr *
+js_arr_of(js *J, const jsv *v, int n)
+{
+	struct js_arr *a = js_arr_new(J, n > 0 ? (uint32_t)n : 0);
+
+	if (n > 0) {
+		memcpy(a->v, v, sizeof(*v) * (size_t)n);
+		a->n = a->length = (uint32_t)n;
+	}
+	return a;
+}
+
 void
 js_push(js *J, struct js_arr *a, jsv v)
 {
@@ -1512,7 +1587,7 @@ js_new_at(const void *base, size_t most)
 		J->c_most = limit.rlim_cur;
 	J->c_most -= J->c_most / 4;
 	J->most = most;
-	J->limit = (size_t)32 << 20;
+	J->limit = (size_t)64 << 20;
 	J->registry = J->regexps = J->regexp_ctor = J->error = J->target = JS_UNDEF;
 	J->eval_fn = J->direct_fn = J->eval_out = JS_UNDEF;
 	J->throw_type_error = J->array_values = J->promise_ctor =

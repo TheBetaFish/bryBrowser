@@ -15,6 +15,7 @@ struct typecase *typecase_new(void);
 void typecase_free(struct typecase *t);
 /* This one counts from now on; NULL is none. */
 void typecase_use(struct typecase *t);
+int typecase_turn(void);	/* another one when the rules are others */
 void typecase_rules(struct typecase *t, struct sheet *const *sheets, int n,
     const struct surround *around);
 

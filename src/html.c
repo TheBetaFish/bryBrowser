@@ -46,7 +46,8 @@ node_attr(const struct node *n, const char *name)
 	int i;
 
 	for (i = 0; i < n->nattrs; i++)
-		if (strcmp(n->attrs[i].name, name) == 0)
+		if (n->attrs[i].name[0] == name[0] && strcmp(n->attrs[i].name,
+		    name) == 0)
 			return n->attrs[i].value;
 	return NULL;
 }
@@ -1601,6 +1602,7 @@ node_set(struct doc *d, struct node *n, const char *name, const char *value)
 	struct attr *all;
 	int i;
 
+	n->styled = 0;
 	for (i = 0; i < n->nattrs && strcmp(n->attrs[i].name, name) != 0; i++)
 		;
 	if (value == NULL) {
