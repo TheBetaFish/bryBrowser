@@ -65,6 +65,13 @@ struct store {			/* localStorage and sessionStorage */
 	char *key, *value;
 };
 
+/* A place in the document: a byte of a text, or a number among what's in an
+ * element */
+struct where {
+	struct node *node;
+	size_t at;
+};
+
 struct page {
 	int npast;		/* how many places its tab can go to */
 	char *state;		/* from history.pushState(), or NULL */
@@ -119,6 +126,10 @@ struct page {
 	struct node *focus, *hover, *pressed;
 	struct spot sel_a, sel_b;	/* where it began and where it is */
 	bool selected;
+	struct where sel[2];	/* the same in the document: see choose.h */
+	bool chosen;		/* that's what counts */
+	bool chose;		/* and scripts weren't told yet */
+	bool cursor_moved;
 	struct range *found;	/* what's searched for */
 	int nfound, found_at;
 	int64_t next;		/* when a picture moves */
@@ -183,6 +194,7 @@ void page_to(struct page *p, const char *frag);
 void page_draw(struct page *p, struct image *im, bool cursor, bool focused,
     struct places *places);
 struct sight page_sight(struct page *p);
+bool page_edits(const struct page *p);	/* the focus is on what's edited */
 void page_find(struct page *p, const char *what);
 void page_found(struct page *p, int by);	/* the next one */
 void page_show(struct page *p, const struct node *n);

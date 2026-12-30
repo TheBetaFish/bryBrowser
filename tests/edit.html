@@ -1,0 +1,199 @@
+<!DOCTYPE html>
+<!-- SPDX-License-Identifier: 0BSD -->
+<title>Editing</title>
+<style>body { font: 16px sans-serif; margin: 8px } #e { width: 300px }
+.pre { white-space: pre-wrap }</style>
+<div id=e contenteditable></div>
+<input id=f value="field">
+<pre id=o></pre>
+<script>
+'use strict';
+let n = 0;
+const s = getSelection(), say = v => { o.textContent += ++n + ' ' + v + '\n'; };
+const run = document.execCommand.bind(document);
+// Where the cursor is, as | in the HTML
+function shown() {
+	const out = e.cloneNode(true), way = [];
+	if (!e.contains(s.focusNode))
+		return e.innerHTML;
+	for (let k = s.focusNode; k !== e; k = k.parentNode)
+		way.unshift([...k.parentNode.childNodes].indexOf(k));
+	let k = out;
+	for (const i of way)
+		k = k.childNodes[i];
+	if (k.nodeType === 3)
+		k.insertData(s.focusOffset, '|');
+	else
+		k.insertBefore(document.createTextNode('|'), k.childNodes[
+			s.focusOffset] ?? null);
+	return out.innerHTML.replace(/\u00a0|&nbsp;/g, '_').replace(/\n/g, '/');
+}
+// Put this there, with the cursor at | or from | to the second one.
+function put(html, pre) {
+	e.className = pre ? 'pre' : '';
+	e.setAttribute('contenteditable', '');
+	e.innerHTML = html;
+	e.focus();
+	const at = [];
+	const w = document.createTreeWalker(e, 4);
+	while (w.nextNode())
+		for (let i; (i = w.currentNode.data.indexOf('|')) >= 0;) {
+			const t = w.currentNode;
+			t.deleteData(i, 1);
+			at.push([t, i]);
+		}
+	for (const p of at)
+		if (!p[0].length) {
+			const up = p[0].parentNode;
+			p.splice(0, 2, up, [...up.childNodes].indexOf(p[0]), p[0]);
+		}
+	for (const p of at)
+		p[2]?.remove();
+	const [a, b = a] = at;
+	s.setBaseAndExtent(a[0], a[1], b[0], b[1]);
+}
+function test(html, name, v, pre) {
+	put(html, pre);
+	for (const c of [].concat(name))
+		run(c, false, v);
+	say(shown());
+}
+const back = 'delete', on = 'forwardDelete', enter = 'insertParagraph', line =
+	'insertLineBreak', type = 'insertText';
+
+test('one |', type, 'a b');
+test('<p>|<br></p>', type, 'a');
+test('<p>one| two</p>', type, 'X');
+test('<p>o|ne tw|o</p>', type, 'X');
+test('<p>one|</p>', type, ' ');
+test('<p>one&nbsp;|</p>', type, 'x');
+test('<p>one|</p>', type, ' ', true);
+test('<p>o<b>n|e</b></p><p>t<i>w|o</i> three</p>', type, 'X');
+test('<p>ab|c</p>', back);
+test('<p>a|bc</p>', on);
+test('<p>a|</p>', back);
+test('<p>one</p><p>|two</p>', back);
+test('<p>one|</p><p>two</p>', on);
+test('<p>one</p><p>|<br></p>', back);
+test('<p><br></p><p>|two</p>', back);
+test('<p>\ud83d\ude00\ud83d\udc4d\ud83c\udffd|x</p>', back);
+test('<p>e\u0301|</p>', back);
+test('<p>a<br>|b</p>', back);
+test('<p>a<img>|b</p>', back);
+test('<p>a<span contenteditable=false>@you</span>|b</p>', back);
+test('<p>|a</p>', back);
+test('|abc|', back);
+test('<p>|one</p><p>two|</p>', back);
+test('<ul><li>a</li><li>|b</li></ul>', back);
+test('<p>on|e</p>', enter);
+test('<p>one|</p>', enter);
+test('<p>|one</p>', enter);
+test('<p>a<b>b|c</b></p>', enter);
+test('one|', enter);
+test('on|e', enter);
+test('a<br>b|c<br>d', enter);
+test('|', [enter, enter]);
+test('<ul><li>a|</li></ul>', enter);
+test('<ul><li>a|</li><li>b</li></ul>', [enter, enter]);
+test('<h1>Title|</h1>', enter);
+test('<p>on|e</p>', line);
+test('<p>one|</p>', line);
+test('<p>one|</p>', [line, line]);
+test('<p>one|</p>', 'insertHTML', '<b>x</b>y');
+put('<p>a|</p>');
+run(type, false, 'b');
+run(enter);
+run(type, false, 'c');
+run('undo');
+say(shown());
+run('undo');
+say(shown());
+run('redo');
+say(shown());
+
+// Moving about
+function go(html, ...how) {
+	put(html);
+	for (const h of how)
+		s.modify(...h);
+	say(shown());
+}
+const m = 'move', f2 = 'forward', b2 = 'backward';
+go('<p>a|bc</p>', [m, f2, 'character']);
+go('<p>abc|</p><p>d</p>', [m, f2, 'character']);
+go('<p>a</p><p>|d</p>', [m, b2, 'character']);
+go('<p>a<b>b|</b>c</p>', [m, f2, 'character']);
+go('<p>one |two three</p>', [m, f2, 'word']);
+go('<p>one two| three</p>', [m, b2, 'word'], [m, b2, 'word']);
+go('<p>one</p><p>t|wo</p>', [m, b2, 'line']);
+go('<p>o|ne</p><p>two</p>', [m, f2, 'line'], [m, f2, 'line']);
+go('<p>one t|wo</p>', [m, b2, 'lineboundary']);
+go('<p>one</p><p>t|wo</p><p>x</p>', [m, f2, 'documentboundary']);
+put('<p>one t|wo</p>');
+s.modify('extend', b2, 'word');
+say([s.anchorOffset, s.focusOffset, s.type, s.direction, String(s)]);
+s.collapseToStart();
+say([s.anchorOffset, s.isCollapsed, s.type]);
+
+// What scripts are told, and what they can keep from happening
+const seen = [];
+for (const k of ['beforeinput', 'input'])
+	e.addEventListener(k, v => {
+		seen.push(k[0] + ':' + v.inputType + ':' + v.data);
+		const [r] = v.getTargetRanges();
+		if (r)
+			seen.push(r.startOffset + '-' + r.endOffset);
+		if (v.data === 'no')
+			v.preventDefault();
+	});
+put('<p>ab|</p>');
+run(type, false, 'c');
+run(type, false, 'no');
+run(back);
+run(enter);
+say(seen.join(' '));
+say(shown());
+
+// The selection goes along with changes.
+put('<p>one|</p>');
+e.prepend(document.createElement('hr'));
+e.lastChild.firstChild.insertData(0, 'xx');
+say(shown());
+e.lastChild.remove();
+say([s.focusNode === e, s.focusOffset]);
+put('<p>a|b|c</p>');
+const r = s.getRangeAt(0);
+say([r === s.getRangeAt(0), String(r), r.startOffset, r.endOffset]);
+r.setEnd(r.endContainer, 3);
+say([String(s), s.focusOffset]);
+s.removeAllRanges();
+say([s.rangeCount, s.type, s.anchorNode]);
+s.selectAllChildren(e);
+say([String(s), s.containsNode(e.firstChild)]);
+
+// Where text is
+put('<p style="margin:0">aaa|<br>bbb</p>');
+const box = r => [r.left > 0, r.top, r.width > 0, r.height > 10];
+const at = (n, i, j) => {
+	const r2 = document.createRange();
+	r2.setStart(n, i);
+	r2.setEnd(n, j);
+	return r2;
+};
+const [a1, , b1] = e.firstChild.childNodes;
+const one = at(a1, 0, 1).getBoundingClientRect(), two = at(a1, 1, 2)
+	.getBoundingClientRect(), low = at(b1, 0, 1).getBoundingClientRect();
+say([one.left === e.getBoundingClientRect().left, two.left === one.right,
+	low.top >= one.bottom - 4, one.width > 5]);
+say([at(a1, 0, 3).getClientRects().length, at(a1, 2, 2).getClientRects()[0]
+	.width, at(a1, 2, 2).getClientRects()[0].left === two.right]);
+const p = document.caretPositionFromPoint(two.right + 1, two.top + 5);
+say([p.offsetNode === a1, p.offset]);
+say([document.caretRangeFromPoint(low.right + 1, low.top + 5).startOffset]);
+f.focus();
+f.setSelectionRange(1, 3);
+run(type, false, 'X');
+say(f.value);
+say([e.isContentEditable, f.isContentEditable, document
+	.queryCommandSupported('insertText')]);
+</script>

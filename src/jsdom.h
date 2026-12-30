@@ -89,6 +89,9 @@ static inline struct world *world_of(js *J) { return J->host; }
 /* jsdom.c */
 extern const struct js_host_class node_class, style_class, looks_class,
     list_class;
+/* A place in a text, from bytes to what scripts count, and back */
+double text_units(const char *s, size_t n);
+size_t text_bytes(const char *s, size_t n, double units);
 jsv dom_wrap(struct world *w, struct node *n);	/* or null */
 struct node *dom_node(js *J, jsv v);		/* or NULL */
 struct node *dom_self(js *J, jsv v);		/* throws */

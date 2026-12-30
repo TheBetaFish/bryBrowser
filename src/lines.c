@@ -85,40 +85,46 @@ collapses(const struct style *st)
 /* The text as it's shown: spaces that don't count are gone, and letters are big
  * or small as the style wants. */
 static void
-text_ready(struct place *p, struct box *b)
+text_show(const char *text, size_t len, const struct style *st,
+    struct buf *out, int *map)
 {
-	const char *s = b->text, *end = s + b->text_len;
-	const struct style *st = b->style;
-	struct buf out = { 0 };
+	const char *s = text, *end = s + len;
 	bool word = false, one = collapses(st), line = st->white_space ==
 	    W_pre_line;
 	int column = 0;
+	size_t mapped = 0;
+	int from = 0;
 
-	b->done = true;
-	buf_add(&out, "", 0);
-	while (s < end) {
-		uint32_t c = utf8_get(&s, end);
+	buf_add(out, "", 0);
+	for (;;) {
+		uint32_t c;
 
+		while (map != NULL && mapped < out->n)
+			map[mapped++] = from;
+		from = (int)(s - text);
+		if (s == end)
+			break;
+		c = utf8_get(&s, end);
 		if (c == '\r')
 			continue;
 		if ((one && (c == '\n' || c == '\t' || c == '\f')) || (line &&
 		    c == '\t'))
 			c = ' ';
-		if (c == ' ' && (one || line) && out.n > 0 &&
-		    out.p[out.n - 1] == ' ')
+		if (c == ' ' && (one || line) && out->n > 0 &&
+		    out->p[out->n - 1] == ' ')
 			continue;
 		if (c == '\n')
 			column = 0;
 		else if (c == '\t') {
 			do
-				buf_char(&out, ' ');
+				buf_char(out, ' ');
 			while (++column % 8 != 0);
 			continue;
 		} else
 			column++;
 		if (st->text_transform == W_uppercase) {
 			if (c == 0xdf) {
-				buf_str(&out, "SS");
+				buf_str(out, "SS");
 				continue;
 			}
 			c = to_upper(c);
@@ -128,8 +134,40 @@ text_ready(struct place *p, struct box *b)
 			c = to_upper(c);
 		word = c > 127 || is_alpha((int)c) || is_digit((int)c) ||
 		    c == '\'';
-		buf_utf8(&out, c);
+		buf_utf8(out, c);
 	}
+	if (map != NULL)
+		map[mapped] = from;
+}
+
+int *
+text_map(const struct box *b)
+{
+	const struct node *n = b->node;
+	struct buf out = { 0 };
+	int *map;
+
+	if (n == NULL || n->type != NODE_TEXT || n->text == NULL)
+		return NULL;
+	/* Eight for a tab are the most that one can become. */
+	map = xmalloc(sizeof(*map) * (n->text_len * 8 + 1));
+	text_show(n->text, n->text_len, b->style, &out, map);
+	if (out.n != (size_t)b->text_len || memcmp(out.p, b->text, out.n) !=
+	    0) {
+		free(map);
+		map = NULL;
+	}
+	buf_free(&out);
+	return map;
+}
+
+static void
+text_ready(struct place *p, struct box *b)
+{
+	struct buf out = { 0 };
+
+	b->done = true;
+	text_show(b->text, (size_t)b->text_len, b->style, &out, NULL);
 	b->text = arena_text(p->a, out.p, out.n);
 	b->text_len = (int)out.n;
 	buf_free(&out);
@@ -159,7 +197,7 @@ bits_text(struct place *p, struct bits *t, struct box *b)
 	while (s < end) {
 		from = s;
 		if (*s == '\n') {
-			bit_add(t, BIT_BREAK, b);
+			bit_add(t, BIT_BREAK, b)->start = (int)(s - b->text);
 			t->can = t->space = true;
 			s++;
 			continue;
@@ -547,7 +585,17 @@ line_done(struct line *l, struct bit *bits, int from, int to, float y, float x0,
 			x += r->w;
 			continue;
 		}
-		if (r->kind == BIT_BREAK || r->len == 0)
+		if (r->kind == BIT_BREAK) {
+			q = piece_add(l->out, PIECE_BREAK, r->box);
+			q->start = r->start;
+			q->x = l->left + x;
+			q->y = l->top + y;
+			q->h = h;
+			q->base = l->top + base + (r->box->kind == BOX_TEXT ?
+			    shift_of(r->box, l->b) : 0);
+			continue;
+		}
+		if (r->len == 0)
 			continue;
 		q = l->out->n > 0 ? &l->out->v[l->out->n - 1] : NULL;
 		if (i > from && q != NULL && l->out->n > area && q->kind ==

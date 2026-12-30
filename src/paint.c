@@ -2174,6 +2174,16 @@ paint(struct image *im, struct sight *s)
 		free(p->px);
 		free(p);
 	}
+	if (s->caret[2] > 0) {
+		float x0 = fmaxf(s->caret[0], s->caret_cut[0]), y0 = fmaxf(
+		    s->caret[1], s->caret_cut[1]), x1 = fminf(s->caret[0] +
+		    s->caret[2], s->caret_cut[2]), y1 = fminf(s->caret[1] +
+		    s->caret[3], s->caret_cut[3]);
+
+		if (x1 > x0 && y1 > y0)
+			fill(im, roundf(x0), roundf(y0), x1 - x0, roundf(y1 -
+			    y0), s->caret_color);
+	}
 	/* A frame around what Tab went to */
 	for (i = 0; s->focus != NULL && i < l->nitems; i++) {
 		const struct item *t = &l->items[i];

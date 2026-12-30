@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: 0BSD */
+#include "choose.h"
 #include "cell.h"
 #include "font.h"
 #include "inner.h"
@@ -43,7 +44,7 @@ static struct {
 	bool leaving;			/* it has asked for another page */
 
 	int x, y, down_x, down_y;
-	bool down, selecting, in_field, moved;
+	bool down, selecting, in_field, in_edit, moved;
 	unsigned buttons;
 	struct node *under;		/* where the button went down */
 	char *over;			/* the link under the mouse */
@@ -453,6 +454,20 @@ tell_typed(struct node *n, const char *text)
 	tell_text("input", n, text);
 }
 
+/* A key or the mouse in what can be edited: false if that was for it. What
+ * comes of it is up to web.js. */
+static bool
+tell_edit(const char *type, const char *key, int x, int y, unsigned mods,
+    int clicks)
+{
+	struct happening h = { .type = type, .at = me.p->focus, .key = key,
+	    .x = (float)x, .y = (float)y, .mods = mods, .clicks = clicks };
+
+	if (me.p->world == NULL)
+		return true;
+	return world_event(me.p->world, &h);
+}
+
 /* Something else is under the mouse. */
 static void
 mouse_over(struct node *n, const struct bde_event *e)
@@ -715,6 +730,8 @@ use(struct node *at, bool tab)
 			p->later = 0;
 			return true;
 		}
+		if (edit_host(n) != NULL && n->tag == TAG_a)
+			return true;
 		if (n->tag == TAG_a || n->tag == TAG_area || n->tag ==
 		    TAG_embed) {
 			url = page_link(p, n);
@@ -746,7 +763,8 @@ focus_next(bool back)
 		    n->style->visibility == W_visible && (order == NULL ||
 		    order[0] != '-') && ((n->tag == TAG_a &&
 		    node_attr(n, "href") != NULL) || n->tag == TAG_summary ||
-		    (order != NULL && p->world != NULL) ||
+		    (order != NULL && p->world != NULL) || (edit_host(n) ==
+		    n && p->world != NULL) ||
 		    (field_kind(n) != FIELD_NONE && field_kind(n) !=
 		    FIELD_HIDDEN && !field_off(n)));
 
@@ -792,8 +810,11 @@ selected(void)
 {
 	struct page *p = me.p;
 	struct buf b = { 0 };
-	struct spot a = p->sel_a, z = p->sel_b, t;
+	struct spot a, z, t;
 
+	choose_spots(p);
+	a = p->sel_a;
+	z = p->sel_b;
 	if (p->focus != NULL && is_text(p->focus)) {
 		char *s = edit_selected(&field_get(p->focus)->edit);
 
@@ -881,11 +902,16 @@ command(int c)
 	switch (c) {
 	case DO_COPY:
 	case DO_CUT:
+		/* Scripts may have something else for it. */
+		if (!tell_text(c == DO_COPY ? "copy" : "cut", p->focus, NULL))
+			break;
 		if ((s = selected()) == NULL)
 			break;
 		copy(s);
 		free(s);
-		if (c == DO_CUT && (e = typing(&w, &h, &st)) != NULL) {
+		if (c == DO_CUT && page_edits(p))
+			tell_edit("edit", "Cut", 0, 0, 0, 0);
+		else if (c == DO_CUT && (e = typing(&w, &h, &st)) != NULL) {
 			edit_put(e, "", 0);
 			typed(e, w, h, st);
 			tell_typed(p->focus, NULL);
@@ -895,7 +921,10 @@ command(int c)
 		if ((e = typing(&w, &h, &st)) != NULL) {
 			e->from = 0;
 			e->at = e->text.n;
-		} else if (p->layout != NULL && p->layout->texts > 0) {
+		} else if (page_edits(p) && !tell_edit("edit", "All", 0, 0, 0,
+		    0))
+			;
+		else if (p->layout != NULL && p->layout->texts > 0) {
 			struct item *t = item_of_text(p->layout,
 			    p->layout->texts - 1);
 
@@ -903,6 +932,7 @@ command(int c)
 			p->sel_b = (struct spot){ p->layout->texts - 1, t !=
 			    NULL ? t->piece->len : 0 };
 			p->selected = true;
+			choose_nodes(p);
 		}
 		p->need_draw = true;
 		break;
@@ -929,7 +959,7 @@ page_menu(int x, int y)
 	char *s = selected(), *link = n != NULL ? page_link(me.p, n) : NULL;
 	struct buf *b = wire_begin(&me.to, FROM_MENU);
 
-	put_int(b, n != NULL && is_text(n));
+	put_int(b, n != NULL && (is_text(n) || edit_host(n) != NULL));
 	put_int(b, s != NULL);
 	put_text(b, link);
 	put_text(b, n != NULL && n->tag == TAG_img ? n->pic_url : NULL);
@@ -1028,6 +1058,33 @@ click(struct node *n, const struct bde_event *e, bool follow)
 		use(n, (e->mods & BDE_CTRL) != 0);
 }
 
+/* False if that was for what's edited */
+static bool
+edit(const struct bde_event *e)
+{
+	struct buf b = { 0 };
+	const char *name = NULL;
+	bool ok;
+	int i;
+
+	for (i = 0; i < COUNT(key_names); i++)
+		if (e->key == key_names[i].key)
+			name = key_names[i].name;
+	if (name == NULL) {
+		uint32_t c = (e->mods & (BDE_CTRL | BDE_ALT | BDE_SUPER)) !=
+		    0 ? e->plain : e->key;
+
+		if (c < 32 || c >= 0x110000)
+			return true;
+		buf_utf8(&b, c);
+		buf_add(&b, "", 0);
+		name = b.p;
+	}
+	ok = tell_edit("edit", name, 0, 0, e->mods, 0);
+	buf_free(&b);
+	return ok;
+}
+
 static void
 key(const struct bde_event *e)
 {
@@ -1042,7 +1099,7 @@ key(const struct bde_event *e)
 	t = typing(&w, &h, &st);
 	if (e->key == 27) {
 		page_focus(p, NULL);
-		p->selected = false;
+		choose_none(p);
 		p->need_draw = true;
 		return;
 	}
@@ -1065,6 +1122,8 @@ key(const struct bde_event *e)
 		}
 		return;
 	}
+	if (page_edits(p) && !edit(e))
+		return;
 	if (p->focus != NULL) {
 		if (t != NULL && e->key == '\r') {
 			struct node *form = field_form(p->focus);
@@ -1216,8 +1275,9 @@ press(const struct bde_event *e)
 		n = node_of(t);
 		for (to = n; to != NULL; to = to->parent)
 			if (node_attr(to, "tabindex") != NULL ||
+			    edit_host(to) == to ||
 			    (to->tag == TAG_a && node_attr(to, "href")
-			    != NULL) || (field_kind(to) != FIELD_NONE &&
+			    != NULL && edit_host(to) == NULL) || (field_kind(to) != FIELD_NONE &&
 			    !field_off(to)))
 				break;
 		if (to != p->focus)
@@ -1225,7 +1285,15 @@ press(const struct bde_event *e)
 		t = item_at(e->x, e->y);
 		n = node_of(t);
 	}
-	p->selected = false;
+	if (page_edits(p) && n != NULL && edit_host(n) == p->focus) {
+		me.in_edit = true;
+		tell_edit("place", NULL, e->x, e->y, e->mods, e->clicks);
+		return;
+	}
+	if (p->world != NULL && n != NULL && !is_text(n) && node_up(n,
+	    TAG_button) != NULL)
+		return;			/* What's selected stays so. */
+	choose_none(p);
 	p->need_draw = true;
 	if (p->focus != NULL && p->focus != n && p->world == NULL)
 		page_focus(p, NULL);
@@ -1267,6 +1335,7 @@ press(const struct bde_event *e)
 			p->sel_a.at = a;
 			p->sel_b.at = z;
 			p->selected = z > a;
+			choose_nodes(p);
 			me.selecting = false;
 		}
 	}
@@ -1280,7 +1349,10 @@ drag(int x, int y)
 
 	if (abs(x - me.down_x) + abs(y - me.down_y) > 5)
 		me.moved = true;
-	if (me.in_field && p->focus != NULL) {
+	if (me.in_edit && page_edits(p)) {
+		if (me.moved)
+			tell_edit("stretch", NULL, x, y, 0, 1);
+	} else if (me.in_field && p->focus != NULL) {
 		if (field_kind(p->focus) == FIELD_RANGE)
 			range_click(p->focus, x);
 		else
@@ -1295,6 +1367,10 @@ drag(int x, int y)
 		    &p->sel_b))
 			p->selected = p->sel_a.text != p->sel_b.text ||
 			    p->sel_a.at != p->sel_b.at;
+		if (p->selected)
+			choose_nodes(p);
+		else
+			p->chosen = false;
 		p->need_draw = true;
 	}
 }
@@ -1313,7 +1389,7 @@ release(const struct bde_event *e)
 	}
 	page_press(p, NULL);
 	me.under = NULL;
-	me.down = me.selecting = me.in_field = false;
+	me.down = me.selecting = me.in_field = me.in_edit = false;
 	if (p->world != NULL) {
 		int id = p->doc_id;
 
@@ -1795,6 +1871,8 @@ hear(struct msg *m)
 		break;
 	case TO_PASTE:
 		s = get_line(r);
+		if (!tell_text("paste", p->focus, s))
+			break;
 		if ((f = typing(&w, &h, &st)) != NULL) {
 			edit_put(f, s, strlen(s));
 			typed(f, w, h, st);
@@ -2150,8 +2228,13 @@ work(void)
 		p->need_draw = false;
 		me.dirty = true;
 	}
-	if (me.shown && me.in_use && me.focused && typing(&w, &h, &st) !=
-	    NULL) {
+	if (p->cursor_moved) {
+		p->cursor_moved = false;
+		me.blink = now_ms();
+		me.dirty = true;
+	}
+	if (me.shown && me.in_use && me.focused && (typing(&w, &h, &st) !=
+	    NULL || page_edits(p))) {
 		static int64_t at;
 
 		now = now_ms();

@@ -1112,7 +1112,7 @@ draw_inside(struct walk *w, struct box *b, struct view *v, struct pile *pile)
 			if (q->box->style->visibility != W_visible)
 				continue;
 			t = item_add(w, q->kind == PIECE_TEXT ? ITEM_TEXT :
-			    ITEM_AREA, q->box, v, v->x + q->x, v->y + q->y,
+			    q->kind == PIECE_BREAK ? ITEM_BREAK : ITEM_AREA, q->box, v, v->x + q->x, v->y + q->y,
 			    q->w, q->h);
 			t->piece = q;
 			if (q->kind == PIECE_TEXT)

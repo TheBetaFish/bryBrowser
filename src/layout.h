@@ -16,7 +16,8 @@ enum box_kind {
 };
 
 /* A piece of a line. Positions are from the block that the line is in. */
-enum piece_kind { PIECE_TEXT, PIECE_AREA, PIECE_BOX };
+enum piece_kind { PIECE_TEXT, PIECE_AREA, PIECE_BOX,
+	PIECE_BREAK };			/* the end of a line, for a cursor */
 struct piece {
 	enum piece_kind kind;
 	struct box *box;
@@ -62,6 +63,7 @@ struct box {
 /* Things to draw, in order. Positions are on the page, or in the window for
  * fixed ones. */
 enum item_kind { ITEM_BOX, ITEM_AREA, ITEM_TEXT, ITEM_THING, ITEM_MARK,
+	ITEM_BREAK,
 	/* What's in between is drawn on its own first, and then turned... */
 	ITEM_OPEN, ITEM_SHUT };
 struct item {
@@ -124,6 +126,9 @@ bool layout_into(const struct layout *l, int group, float x, float y,
     float scroll_x, float scroll_y, float *to_x, float *to_y);
 void matrix_at(const float *m, float x, float y, float *to_x, float *to_y);
 void layout_free(struct layout *l);
+/* For each byte of a text as it's shown, and its end: which one of the
+ * document it's from. free() it; NULL if that has changed meanwhile */
+int *text_map(const struct box *b);
 /* Items for all elements, not only for those that there's something to see of */
 extern bool layout_all;
 

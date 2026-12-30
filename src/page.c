@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: 0BSD */
 #include "world.h"
+#include "choose.h"
 #include "inner.h"
 
 #include <math.h>
@@ -1396,6 +1397,42 @@ page_size(struct page *p, float w, float h, float zoom)
 	p->later = 0;
 }
 
+/* The cursor in what's edited */
+static void
+cursor_put(struct page *p, struct sight *s)
+{
+	const struct item *in;
+	bool fixed;
+	int i;
+
+	if (!page_edits(p) || !p->chosen || p->sel[0].node != p->sel[1].node ||
+	    p->sel[0].at != p->sel[1].at || edit_host(p->sel[0].node) !=
+	    p->focus || !choose_where(p, p->sel[0], s->caret, &fixed, &in))
+		return;
+	s->caret[2] = fmaxf(roundf(p->zoom), 1);
+	for (i = 0; i < 4; i++)
+		s->caret_cut[i] = in != NULL && in->group == 0 ? in->clip[i] :
+		    i < 2 ? -1e9f : 1e9f;
+	/* At the end of a line that's full, it may just stand out. */
+	s->caret_cut[2] += s->caret[2] * 2;
+	if (!fixed)
+		for (i = 0; i < 2; i++) {
+			float by = i == 0 ? p->x : p->y;
+
+			s->caret[i] -= by;
+			s->caret_cut[i] -= by;
+			s->caret_cut[i + 2] -= by;
+		}
+	s->caret_color = p->focus->style != NULL ? p->focus->style->color :
+	    0xff000000;
+}
+
+bool
+page_edits(const struct page *p)
+{
+	return p->focus != NULL && edit_host(p->focus) == p->focus;
+}
+
 void
 page_draw(struct page *p, struct image *im, bool cursor, bool focused,
     struct places *places)
@@ -1405,6 +1442,7 @@ page_draw(struct page *p, struct image *im, bool cursor, bool focused,
 	int n = 0, i;
 
 	keep_up(p);
+	choose_spots(p);
 	for (i = 0; i < p->nfound; i++) {
 		g[n] = p->found[i];
 		g[n++].color = i == p->found_at ? 0xd0ff9a2e : 0x80ffd84a;
@@ -1423,6 +1461,8 @@ page_draw(struct page *p, struct image *im, bool cursor, bool focused,
 	s.cursor = cursor;
 	if (!focused)
 		s.focus = NULL;
+	else if (cursor)
+		cursor_put(p, &s);
 	s.places = places;
 	/* What's behind a frame is seen through it, but if that can be dark and
 	 * this page doesn't know of such things, it has to be white. */

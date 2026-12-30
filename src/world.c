@@ -156,8 +156,14 @@ fire(js *J, void *with)
 bool
 world_event(struct world *w, const struct happening *h)
 {
+	static const struct happening moved = { .type = "selectionchange" };
 	struct fired f = { h, true };
 
+	/* Nobody should do anything before they know what's selected. */
+	if (w->p->chose && !w->dead) {
+		w->p->chose = false;
+		world_event(w, &moved);
+	}
 	world_call(w, fire, &f, NULL);
 	return f.ok;
 }
@@ -521,6 +527,11 @@ world_work(struct world *w, int64_t now)
 		simple_event(w, "scroll", n);
 		did = true;
 	}
+	if (!w->dead && w->p->chose) {
+		w->p->chose = false;
+		simple_event(w, "selectionchange", NULL);
+		did = true;
+	}
 	if (!w->dead && w->looking && w->p->laid) {
 		w->p->laid = false;
 		world_call(w, laid, NULL, NULL);
@@ -545,7 +556,8 @@ world_when(const struct world *w)
 	s = script_next((struct world *)w, &order);
 	if (s != NULL || (w->ready == READ_LOADING && !order) || (w->ready ==
 	    READ_THERE && !page_files(w->p) && !script_left(w)) || (w->looking &&
-	    w->p->laid) || w->p->resized || w->p->lit || w->p->scrolled || w->p->scrolled_in != NULL)
+	    w->p->laid) || w->p->resized || w->p->lit || w->p->scrolled ||
+	    w->p->scrolled_in != NULL || w->p->chose)
 		return 1;
 	return w->wake;
 }

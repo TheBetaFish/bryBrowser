@@ -1,0 +1,68 @@
+1 one a b|
+2 <p>a|</p>
+3 <p>oneX| two</p>
+4 <p>oX|o</p>
+5 <p>one_|</p>
+6 <p>one_x|</p>
+7 <p>one |</p>
+8 <p>o<b>nX|</b><i>o</i> three</p>
+9 <p>a|c</p>
+10 <p>a|c</p>
+11 <p>|<br></p>
+12 <p>one|two</p>
+13 <p>one|two</p>
+14 <p>one|</p>
+15 <p>|two</p>
+16 <p>😀|x</p>
+17 <p>|<br></p>
+18 <p>a|b</p>
+19 <p>a|b</p>
+20 <p>a|b</p>
+21 <p>|a</p>
+22 |
+23 <p>|<br></p>
+24 <ul><li>a|b</li></ul>
+25 <p>on</p><p>|e</p>
+26 <p>one</p><p>|<br></p>
+27 <p><br></p><p>|one</p>
+28 <p>a<b>b</b></p><p><b>|c</b></p>
+29 <div>one</div><div>|<br></div>
+30 <div>on</div><div>|e</div>
+31 a<br><div>b</div><div>|c<br></div>d
+32 <div><br></div><div><br></div><div>|<br></div>
+33 <ul><li>a</li><li>|<br></li></ul>
+34 <ul><li>a</li></ul><div>|<br></div><ul><li>b</li></ul>
+35 <h1>Title</h1><div>|<br></div>
+36 <p>on<br>|e</p>
+37 <p>one<br>|<br></p>
+38 <p>one<br><br>|<br></p>
+39 <p>one<b>x</b>y|</p>
+40 <p>ab</p><p>|<br></p>
+41 <p>ab|</p>
+42 <p>ab</p><p>|<br></p>
+43 <p>ab|c</p>
+44 <p>abc</p><p>|d</p>
+45 <p>a|</p><p>d</p>
+46 <p>a<b>b</b>c|</p>
+47 <p>one two| three</p>
+48 <p>|one two three</p>
+49 <p>o|ne</p><p>two</p>
+50 <p>one</p><p>two|</p>
+51 <p>|one two</p>
+52 <p>one</p><p>two</p><p>x|</p>
+53 5,4,Range,backward,t
+54 4,true,Caret
+55 b:insertText:c 2-2 i:insertText:c b:insertText:no 3-3 b:deleteContentBackward:null 2-3 i:deleteContentBackward:null b:insertParagraph:null 2-2 i:insertParagraph:null
+56 <p>ab</p><p>|<br></p>
+57 <hr><p>xxone|</p>
+58 true,1
+59 true,b,1,2
+60 bc,3
+61 0,None,
+62 abc,true
+63 true,true,true,true
+64 1,0,true
+65 true,2
+66 1
+67 fXld
+68 true,false,true

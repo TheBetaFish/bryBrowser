@@ -3,7 +3,7 @@
 # Pages that test themselves: their last lines must be those of the .txt file.
 # usage: sh tests/scripts.sh ./bryBrowser
 b=$1; d=$(dirname "$0"); bad=0; n=0
-for f in scripts moving paths canvas letters; do
+for f in scripts moving paths canvas letters edit; do
 	out=$("$b" -w 1500 -t "$d/$f.html" 2>/dev/null | sed -n '/^1 [^ ]* /,$p')
 	want=$(cat "$d/$f.txt")
 	n=$((n + $(wc -l < "$d/$f.txt")))

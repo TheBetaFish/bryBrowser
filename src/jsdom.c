@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 
+#include "choose.h"
 #include "cssint.h"
 #include "inner.h"
 #include "layout.h"
@@ -326,6 +327,7 @@ take_out(struct world *w, struct node *n)
 	if (from == NULL)
 		return;
 	there = dom_connected(w, n);
+	choose_out(w->p, n);
 	node_take(n);
 	gone(w, n, there);
 	inside_changed(w, from);
@@ -372,8 +374,10 @@ put_in(struct world *w, struct node *to, struct node *n, struct node *before)
 			struct node *m = n->first;
 
 			js_push(J, all, dom_wrap(w, m));
+			choose_out(w->p, m);
 			node_take(m);
 			node_put(to, m, before);
+			choose_in(w->p, m);
 		}
 		inside_changed(w, to);
 		if (w->watching)
@@ -392,6 +396,7 @@ put_in(struct world *w, struct node *to, struct node *n, struct node *before)
 		before = NULL;		/* a script has moved it just now */
 	prev = before != NULL ? before->prev : to->last;
 	node_put(to, n, before);
+	choose_in(w->p, n);
 	inside_changed(w, to);
 	if (w->watching) {
 		in = js_arr_new(J, 1);
@@ -415,6 +420,7 @@ empty(struct world *w, struct node *n)
 	while ((k = n->first) != NULL) {
 		if (out != NULL)
 			js_push(J, out, dom_wrap(w, k));
+		choose_out(w->p, k);
 		node_take(k);
 		gone(w, k, there);
 	}
@@ -429,12 +435,17 @@ static void
 text_set(struct world *w, struct node *n, jsv v)
 {
 	jsv was = JS_UNDEF, a[7];
+	const char *text;
 	js *J = w->J;
+	size_t len;
 
 	if (w->watching)
 		was = js_text_n(J, n->text != NULL ? n->text : "",
 		    n->text_len);
-	n->text = dom_keep(w, v, &n->text_len);
+	text = dom_keep(w, v, &len);
+	choose_text(w->p, n, text, len);
+	n->text = text;
+	n->text_len = len;
 	w->version++;
 	if (n->parent != NULL && n->type == NODE_TEXT)
 		inside_changed(w, n->parent);
@@ -2265,8 +2276,8 @@ enum { FIELD_IS_VALUE, FIELD_IS_CHECKED, FIELD_IS_PICKED, FIELD_IS_FROM,
 	FIELD_IS_TO, FIELD_IS_LABEL };
 
 /* A place in the text, from bytes to what scripts count */
-static double
-units_to(const char *s, size_t n)
+double
+text_units(const char *s, size_t n)
 {
 	const char *p = s, *end = s + n;
 	double k = 0;
@@ -2276,8 +2287,8 @@ units_to(const char *s, size_t n)
 	return k;
 }
 
-static size_t
-bytes_to(const char *s, size_t n, double units)
+size_t
+text_bytes(const char *s, size_t n, double units)
 {
 	const char *p = s, *end = s + n;
 
@@ -2323,7 +2334,7 @@ FN(fn_field)
 	case FIELD_IS_FROM:
 	case FIELD_IS_TO:
 		f = field_get(e);
-		return js_num(units_to(f->edit.text.p != NULL ?
+		return js_num(text_units(f->edit.text.p != NULL ?
 		    f->edit.text.p : "", (js_to_num(J, ARG(1)) ==
 		    FIELD_IS_FROM) == (f->edit.at < f->edit.from) ?
 		    f->edit.at : f->edit.from));
@@ -2392,10 +2403,10 @@ FN(fn_set_field)
 		dom_changed(w);
 		break;
 	case FIELD_IS_FROM:
-		f->edit.from = bytes_to(f->edit.text.p != NULL ?
+		f->edit.from = text_bytes(f->edit.text.p != NULL ?
 		    f->edit.text.p : "", f->edit.text.n, i);
 		if (n > 3)
-			f->edit.at = bytes_to(f->edit.text.p != NULL ?
+			f->edit.at = text_bytes(f->edit.text.p != NULL ?
 			    f->edit.text.p : "", f->edit.text.n, js_to_num(J,
 			    ARG(3)));
 		break;
@@ -2838,4 +2849,5 @@ dom_install(struct world *w, struct js_obj *to)
 
 	js_defs(w->J, to, all, COUNT(all));
 	canvas_install(w, to);
+	choose_install(w, to);
 }

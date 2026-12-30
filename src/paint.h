@@ -40,6 +40,9 @@ struct sight {
 	int nranges;
 	struct node *focus;
 	bool cursor;		/* it's there, not in between two blinks */
+	float caret[4];		/* where it is in what's edited, if it's wide */
+	float caret_cut[4];
+	uint32_t caret_color;
 	bool dark;
 	uint32_t accent;
 	float zoom;
