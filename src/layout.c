@@ -892,12 +892,14 @@ struct over {				/* drawn on top of the others */
 	struct box *box;
 	struct view view;
 	int z;
+	int items;			/* so many has one that's below */
 	bool done;
 };
 
 struct pile {
 	struct over *v;
 	int n, room;
+	int below;			/* so many of those have to be drawn */
 };
 
 struct walk {
@@ -1051,46 +1053,71 @@ draw_child(struct walk *w, struct box *b, const struct box *around,
 	o->box = b;
 	o->view = k;
 	o->z = b->style->z_auto ? 0 : b->style->z;
+	o->items = 0;
 	o->done = false;
+	pile->below += o->z < 0;
+}
+
+static int
+pile_next(const struct pile *pile, bool below)
+{
+	int i, best = -1;
+
+	for (i = 0; i < pile->n; i++)
+		if (!pile->v[i].done && (!below || pile->v[i].z < 0) && (best <
+		    0 || pile->v[i].z < pile->v[best].z))
+			best = i;
+	return best;
 }
 
 static void
-draw_pile(struct walk *w, struct pile *pile, bool below)
+pile_draw(struct walk *w, struct pile *pile, int i)
 {
-	for (;;) {
-		int i, best = -1;
-		struct over o;
+	struct over o = pile->v[i];	/* there may be more by then */
 
-		for (i = 0; i < pile->n; i++)
-			if (!pile->v[i].done && (!below || pile->v[i].z < 0) &&
-			    (best < 0 || pile->v[i].z < pile->v[best].z))
-				best = i;
-		if (best < 0)
-			return;
-		pile->v[best].done = true;
-		o = pile->v[best];
-		draw_box(w, o.box, o.view, pile);
-	}
+	pile->v[i].done = true;
+	pile->below -= o.z < 0;
+	draw_box(w, o.box, o.view, pile);
 }
 
 /* Those below go first: draw them last, and then turn it around. */
 static void
-pile_end(struct walk *w, struct pile *pile, int start)
+draw_below(struct walk *w, struct pile *pile, int start)
 {
-	int from = w->l->nitems, k;
+	while (pile->below > 0) {
+		int from = w->l->nitems, best = pile_next(pile, true), at =
+		    start, i, k;
+		struct item *t;
 
-	draw_pile(w, pile, true);
-	k = w->l->nitems - from;
-	if (k > 0 && from > start) {
-		struct item *t = xmalloc(sizeof(*t) * (size_t)k);
-
+		pile_draw(w, pile, best);
+		k = w->l->nitems - from;
+		for (i = 0; i < pile->n; i++)
+			if (pile->v[i].z < 0 && pile->v[i].done && i != best &&
+			    pile->v[i].z <= pile->v[best].z)
+				at += pile->v[i].items;
+		pile->v[best].items = k;
+		if (k == 0 || at >= from)
+			continue;
+		t = xmalloc(sizeof(*t) * (size_t)k);
 		memcpy(t, w->l->items + from, sizeof(*t) * (size_t)k);
-		memmove(w->l->items + start + k, w->l->items + start,
-		    sizeof(*t) * (size_t)(from - start));
-		memcpy(w->l->items + start, t, sizeof(*t) * (size_t)k);
+		memmove(w->l->items + at + k, w->l->items + at, sizeof(*t) *
+		    (size_t)(from - at));
+		memcpy(w->l->items + at, t, sizeof(*t) * (size_t)k);
 		free(t);
 	}
-	draw_pile(w, pile, false);
+}
+
+static void
+pile_end(struct walk *w, struct pile *pile, int start)
+{
+	int i;
+
+	draw_below(w, pile, start);
+	while ((i = pile_next(pile, false)) >= 0) {
+		pile_draw(w, pile, i);
+		/* One that isn't a wall can hold some that go below it. */
+		draw_below(w, pile, start);
+	}
 	free(pile->v);
 }
 
@@ -1112,8 +1139,8 @@ draw_inside(struct walk *w, struct box *b, struct view *v, struct pile *pile)
 			if (q->box->style->visibility != W_visible)
 				continue;
 			t = item_add(w, q->kind == PIECE_TEXT ? ITEM_TEXT :
-			    q->kind == PIECE_BREAK ? ITEM_BREAK : ITEM_AREA, q->box, v, v->x + q->x, v->y + q->y,
-			    q->w, q->h);
+			    q->kind == PIECE_BREAK ? ITEM_BREAK : ITEM_AREA,
+			    q->box, v, v->x + q->x, v->y + q->y, q->w, q->h);
 			t->piece = q;
 			if (q->kind == PIECE_TEXT)
 				t->text_order = w->l->texts++;

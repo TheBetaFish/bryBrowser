@@ -76,4 +76,5 @@ static const char usual_css[] =
 "rt{font-size:.6em}"
 "video{border:1px solid #999;background:#8882}"
 "iframe{border:2px inset #eee}"
-"wbr{display:inline}";
+"wbr{display:inline}"
+"@media (scripting){noscript{display:none!important}}";

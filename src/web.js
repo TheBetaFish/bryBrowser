@@ -6150,10 +6150,61 @@ function laid() {
 		o._look();
 	$.look(looking.size > 0);
 }
+// Who waits for marks and the like
+const timing = new Set();
+let timed = false;
+class PerformanceObserverEntryList {
+	#all;
+	constructor(key, all) { closed(key); this.#all = all; }
+	getEntries() { return [...this.#all]; }
+	getEntriesByType(t) { return this.#all.filter(m => m.entryType === t); }
+	getEntriesByName(k, t) {
+		return this.#all.filter(m => m.name === k && (t === undefined ||
+			m.entryType === t));
+	}
+}
 class PerformanceObserver {
-	static supportedEntryTypes = freeze(['mark', 'measure', 'navigation',
-		'resource']);
-	observe() {} disconnect() {} takeRecords() { return []; }
+	static supportedEntryTypes = freeze(['mark', 'measure', 'navigation']);
+	#f; #kinds = new Set(); #new = [];
+	constructor(f) {
+		if (typeof f !== 'function')
+			throw new TypeError('parameter 1 is not of type ' +
+				"'Function'.");
+		this.#f = f;
+	}
+	observe(how) {
+		if (!how?.type && !how?.entryTypes)
+			throw new TypeError("An observe() call must include " +
+				"either entryTypes or type arguments.");
+		for (const k of how.type ? [how.type] : how.entryTypes) {
+			this.#kinds.add(text(k));
+			if (how.buffered || k === 'navigation')
+				for (const e of performance.getEntriesByType(k))
+					this._add(e);
+		}
+		timing.add(this);
+	}
+	disconnect() { timing.delete(this); this.#new = []; }
+	takeRecords() { return this.#new.splice(0); }
+	_add(e) {
+		if (!this.#kinds.has(e.entryType))
+			return;
+		this.#new.push(e);
+		if (timed)
+			return;
+		timed = true;
+		window.setTimeout(() => {
+			timed = false;
+			for (const o of timing)
+				o._tell();
+		}, 0);
+	}
+	_tell() {
+		const all = this.takeRecords();
+		if (all.length)
+			this.#f.call(this, new PerformanceObserverEntryList(
+				TRUSTED, all), this);
+	}
 }
 
 // ---- Addresses ----
@@ -10258,6 +10309,31 @@ const zero = Date.now();
 class PerformanceEntry {
 	toJSON() { return { ...this }; }
 }
+class PerformanceMark extends PerformanceEntry {
+	constructor(name, how) {
+		super();
+		assign(this, { name: text(name), entryType: 'mark',
+			startTime: how?.startTime ?? performance.now(),
+			duration: 0, detail: how?.detail ?? null });
+	}
+}
+class PerformanceMeasure extends PerformanceEntry {}
+class PerformanceResourceTiming extends PerformanceEntry {}
+// How the page itself came: when is known of the end only.
+class PerformanceNavigationTiming extends PerformanceResourceTiming {}
+const came = assign(new PerformanceNavigationTiming(), {
+	name: working ? '' : $.url(false), entryType: 'navigation',
+	initiatorType: 'navigation', type: 'navigate', startTime: 0,
+	duration: 0, redirectCount: 0, workerStart: 0, redirectStart: 0,
+	redirectEnd: 0, fetchStart: 0, domainLookupStart: 0, domainLookupEnd: 0,
+	connectStart: 0, connectEnd: 0, secureConnectionStart: 0,
+	requestStart: 0, responseStart: 0, responseEnd: 0, transferSize: 0,
+	encodedBodySize: 0, decodedBodySize: 0, responseStatus: 200,
+	nextHopProtocol: 'http/1.1', deliveryType: '', serverTiming: [],
+	renderBlockingStatus: 'non-blocking', unloadEventStart: 0,
+	unloadEventEnd: 0, domInteractive: 0, domContentLoadedEventStart: 0,
+	domContentLoadedEventEnd: 0, domComplete: 0, loadEventStart: 0,
+	loadEventEnd: 0, activationStart: 0 });
 class Performance extends EventTarget {
 	constructor(key) { closed(key); super(); }
 	now() { return $.now() - begun; }
@@ -10270,26 +10346,29 @@ class Performance extends EventTarget {
 		requestStart: zero, connectStart: zero, connectEnd: zero,
 		domainLookupStart: zero, domainLookupEnd: zero }; }
 	get navigation() { return { type: 0, redirectCount: 0 }; }
-	#add(name, entryType, startTime, duration, detail) {
-		const e = assign(new PerformanceEntry(), { name: text(name),
-			entryType, startTime, duration, detail });
+	#add(e) {
 		marks.push(e);
 		if (marks.length > 1000)
 			marks = marks.slice(500);
+		for (const o of timing)
+			o._add(e);
 		return e;
 	}
-	mark(name, how) {
-		return this.#add(name, 'mark', how?.startTime ?? this.now(), 0,
-			how?.detail ?? null);
-	}
+	mark(name, how) { return this.#add(new PerformanceMark(name, how)); }
 	measure(name, a, b) {
 		const at2 = v => typeof v === 'number' ? v : marks.findLast(m =>
 			m.name === v)?.startTime ?? 0;
+		let detail = null, long;
 		if (typeof a === 'object' && a !== null)
-			[a, b] = [a.start, a.end];
-		const from = a === undefined ? 0 : at2(a), to = b === undefined
-			? this.now() : at2(b);
-		return this.#add(name, 'measure', from, to - from, null);
+			({ start: a, end: b, detail = null, duration: long } =
+				a);
+		const to = b !== undefined ? at2(b) : long !== undefined && a
+			!== undefined ? at2(a) + long : this.now();
+		const from = a !== undefined ? at2(a) : long !== undefined ? to
+			- long : 0;
+		return this.#add(assign(new PerformanceMeasure(), { name:
+			text(name), entryType: 'measure', startTime: from,
+			duration: to - from, detail }));
 	}
 	clearMarks(k) {
 		marks = marks.filter(m => m.entryType !== 'mark' || (k !==
@@ -10301,11 +10380,13 @@ class Performance extends EventTarget {
 	}
 	clearResourceTimings() {}
 	setResourceTimingBufferSize() {}
-	getEntries() { return [...marks]; }
-	getEntriesByType(t) { return marks.filter(m => m.entryType === t); }
+	getEntries() { return working ? [...marks] : [came, ...marks]; }
+	getEntriesByType(t) {
+		return this.getEntries().filter(m => m.entryType === t);
+	}
 	getEntriesByName(k, t) {
-		return marks.filter(m => m.name === k && (t === undefined ||
-			m.entryType === t));
+		return this.getEntries().filter(m => m.name === k && (t ===
+			undefined || m.entryType === t));
 	}
 	toJSON() { return { timeOrigin: zero }; }
 }
@@ -10569,7 +10650,8 @@ give(Node, CharacterData, Text, CDATASection, Comment, Attr, NamedNodeMap,
 	IDBVersionChangeEvent, DOMStringList,
 	Selection, StaticRange, DataTransfer, DataTransferItemList, MutationRecord, MutationObserver, IntersectionObserver,
 	IntersectionObserverEntry, ResizeObserver, ResizeObserverEntry,
-	PerformanceObserver, URL, URLSearchParams, Location, History, Blob,
+	PerformanceObserver, PerformanceObserverEntryList, URL,
+	URLSearchParams, Location, History, Blob,
 	File, FileList, FileReader, TextEncoder, TextDecoder, ReadableStream,
 	ReadableStreamDefaultReader, ReadableStreamBYOBReader,
 	ReadableStreamDefaultController, ReadableByteStreamController,
@@ -10583,7 +10665,9 @@ give(Node, CharacterData, Text, CDATASection, Comment, Attr, NamedNodeMap,
 	Response, XMLHttpRequestEventTarget, XMLHttpRequestUpload,
 	XMLHttpRequest, WebSocket, MessagePort, MessageChannel,
 	BroadcastChannel, Worker, Storage, MediaQueryList, Crypto, SubtleCrypto,
-	PerformanceEntry, Performance, Navigator, Screen, BarProp, Window);
+	PerformanceEntry, PerformanceMark, PerformanceMeasure,
+	PerformanceResourceTiming, PerformanceNavigationTiming, Performance,
+	Navigator, Screen, BarProp, Window);
 hidden(window, 'NodeFilter', NodeFilter);
 hidden(window, 'CSS', CSS);
 hidden(window, 'WebKitMutationObserver', MutationObserver);
@@ -10964,12 +11048,173 @@ if (typeof Intl === 'undefined') {
 	Intl.DisplayNames = class DisplayNames extends base() {
 		of(k) { return k; }
 	};
+	// What people who speak it most likely write with, and where. Latin
+	// letters aren't named here.
+	const likely = {}, usual = {};
+	for (const x of (`en-US de-DE fr-FR es-ES it-IT pt-BR nl-NL sv-SE da-DK
+		nb-NO nn-NO no-NO fi-FI is-IS pl-PL cs-CZ sk-SK hu-HU ro-RO
+		hr-HR sl-SI bs-BA sq-AL et-EE lv-LV lt-LT tr-TR az-AZ vi-VN
+		id-ID ms-MY fil-PH tl-PH sw-TZ af-ZA zu-ZA xh-ZA ca-ES eu-ES
+		gl-ES cy-GB ga-IE gd-GB mt-MT lb-LU eo-001 la-VA uz-UZ tk-TM
+		so-SO ha-NG yo-NG ig-NG rw-RW mg-MG mi-NZ sm-WS haw-US jv-ID
+		su-ID ht-HT ku-TR ` + `ru-Cyrl-RU uk-Cyrl-UA be-Cyrl-BY
+		bg-Cyrl-BG sr-Cyrl-RS mk-Cyrl-MK kk-Cyrl-KZ ky-Cyrl-KG
+		tg-Cyrl-TJ mn-Cyrl-MN tt-Cyrl-RU el-Grek-GR ka-Geor-GE
+		hy-Armn-AM he-Hebr-IL yi-Hebr-UA ar-Arab-EG fa-Arab-IR
+		ur-Arab-PK ps-Arab-AF sd-Arab-PK ug-Arab-CN ckb-Arab-IQ
+		dv-Thaa-MV hi-Deva-IN mr-Deva-IN ne-Deva-NP sa-Deva-IN
+		bn-Beng-BD as-Beng-IN pa-Guru-IN gu-Gujr-IN or-Orya-IN
+		ta-Taml-IN te-Telu-IN kn-Knda-IN ml-Mlym-IN si-Sinh-LK
+		th-Thai-TH lo-Laoo-LA my-Mymr-MM km-Khmr-KH bo-Tibt-CN
+		am-Ethi-ET ti-Ethi-ET ko-Kore-KR ja-Jpan-JP
+		zh-Hans-CN`).split(/\s+/)) {
+		const [l, w, r] = x.split('-');
+		likely[l] = r ? [l, w, r] : [l, 'Latn', w];
+	}
+	// Some places aren't like the others.
+	for (const x of `zh-TW-Hant zh-HK-Hant zh-MO-Hant pa-PK-Arab uz-AF-Arab
+		az-IR-Arab mn-CN-Mong sr-ME-Latn kk-CN-Arab`.split(/\s+/)) {
+		const [l, r, w] = x.split('-');
+		usual[l + r] = w;
+	}
+	const placeOf = { zhHant: 'TW', paArab: 'PK', uzArab: 'AF', azArab:
+		'IR', mnMong: 'CN' };
+	const mostly = { US: 'en', CN: 'zh', TW: 'zh', HK: 'zh', JP: 'ja', KR:
+		'ko', DE: 'de', FR: 'fr', IT: 'it', ES: 'es', MX: 'es', BR:
+		'pt', PT: 'pt', RU: 'ru', IN: 'hi', EG: 'ar', SA: 'ar', IL:
+		'he', IR: 'fa', TR: 'tr', GR: 'el', TH: 'th', UA: 'uk' };
+	const wrote = { Hans: 'zh', Hant: 'zh', Jpan: 'ja', Kore: 'ko', Cyrl:
+		'ru', Arab: 'ar', Hebr: 'he', Grek: 'el', Deva: 'hi', Thai:
+		'th' };
+	const right = new Set(['Arab', 'Hebr', 'Thaa', 'Syrc', 'Nkoo', 'Adlm']);
+	const keysOf = { ca: 'calendar', co: 'collation', hc: 'hourCycle', kf:
+		'caseFirst', kn: 'numeric', nu: 'numberingSystem' };
+	const big = x => x[0].toUpperCase() + x.slice(1).toLowerCase();
+	const joined = (...a) => a.filter(Boolean).join('-');
 	Intl.Locale = class Locale {
-		constructor(l) {
-			const [language, region] = text(l).split('-');
-			assign(this, { language, region, baseName: text(l) });
+		#p = {};
+		constructor(l, how) {
+			if (typeof l !== 'string' && typeof l !== 'object' ||
+			    l === null)
+				throw new TypeError('First argument to Intl.' +
+					'Locale constructor can\'t be empty ' +
+					'or missing');
+			languages(l instanceof Intl.Locale ? l.toString() :
+				text(l));
+			const parts = text(l).split('-'), p = this.#p;
+			p.language = parts.shift().toLowerCase();
+			if (/^[a-z]{4}$/i.test(parts[0]))
+				p.script = big(parts.shift());
+			if (/^([a-z]{2}|[0-9]{3})$/i.test(parts[0]))
+				p.region = parts.shift().toUpperCase();
+			p.variants = [];
+			while (parts[0]?.length > 3)
+				p.variants.push(parts.shift().toLowerCase());
+			p.more = {};
+			p.rest = [];
+			while (parts.length) {
+				const x = parts.shift().toLowerCase();
+				let k;
+				if (x !== 'u') {
+					p.rest.push(x);
+					while (parts.length && (x === 'x' ||
+					    parts[0].length > 1))
+						p.rest.push(parts.shift()
+							.toLowerCase());
+					continue;
+				}
+				for (; parts[0]?.length > 1; parts.shift()) {
+					const y = parts[0].toLowerCase();
+					if (y.length === 2)
+						p.more[k = y] = '';
+					else if (k)
+						p.more[k] = joined(p.more[k],
+							y);
+				}
+			}
+			for (const k of ['language', 'script', 'region'])
+				if (how?.[k] !== undefined)
+					p[k] = k === 'language' ? text(how[k])
+						.toLowerCase() : k === 'script'
+						? big(text(how[k])) :
+						text(how[k]).toUpperCase();
+			for (const [k, name] of Object.entries(keysOf))
+				if (how?.[name] !== undefined)
+					p.more[k] = how[name] === true ? '' :
+						text(how[name]);
 		}
-		toString() { return this.baseName; }
+		get language() { return this.#p.language; }
+		get script() { return this.#p.script; }
+		get region() { return this.#p.region; }
+		get variants() { return joined(...this.#p.variants) ||
+			undefined; }
+		get baseName() {
+			const p = this.#p;
+			return joined(p.language, p.script, p.region,
+				...p.variants);
+		}
+		get calendar() { return this.#p.more.ca; }
+		get collation() { return this.#p.more.co; }
+		get hourCycle() { return this.#p.more.hc; }
+		get caseFirst() { return this.#p.more.kf; }
+		get numberingSystem() { return this.#p.more.nu; }
+		get numeric() {
+			const v = this.#p.more.kn;
+			return v !== undefined && v !== 'false';
+		}
+		#with(language, script, region) {
+			const l = new Locale(this);
+			assign(l.#p, { language, script, region });
+			return l;
+		}
+		#full() {
+			let { language: l, script: w, region: r } = this.#p;
+			if (l === 'und')
+				l = mostly[r] ?? wrote[w] ?? 'en';
+			const k = likely[l];
+			w ??= usual[l + r] ?? k?.[1];
+			r ??= placeOf[l + w] ?? k?.[2];
+			return [l, w, r];
+		}
+		maximize() { return this.#with(...this.#full()); }
+		minimize() {
+			const [l, w, r] = this.#full(), all = joined(l, w, r);
+			for (const [a, b] of [[], [undefined, r], [w]]) {
+				const t = this.#with(l, a, b);
+				if (joined(...t.#full()) === all)
+					return t;
+			}
+			return this.#with(l, w, r);
+		}
+		getTextInfo() {
+			return { direction: right.has(this.#full()[1]) ? 'rtl' :
+				'ltr' };
+		}
+		get textInfo() { return this.getTextInfo(); }
+		getWeekInfo() {
+			const r = this.#full()[2];
+			return { firstDay: /^(US|CA|MX|BR|JP|KR|TW|HK|IN|IL|ZA|PH)$/
+				.test(r) ? 7 : /^(EG|IR|AF)$/.test(r) ? 6 : 1,
+				weekend: /^(EG|SA|IL)$/.test(r) ? [5, 6] : [6,
+				7], minimalDays: 1 };
+		}
+		get weekInfo() { return this.getWeekInfo(); }
+		getCalendars() { return [this.calendar ?? 'gregory']; }
+		getCollations() { return ['emoji', 'eor']; }
+		getHourCycles() {
+			return [this.hourCycle ?? (/^(US|CA|AU|NZ|IN|EG|PH|KR)$/
+				.test(this.#full()[2]) ? 'h12' : 'h23')];
+		}
+		getNumberingSystems() {
+			return [this.numberingSystem ?? 'latn'];
+		}
+		toString() {
+			const more = Object.keys(this.#p.more).sort().map(k =>
+				joined(k, this.#p.more[k]));
+			return joined(this.baseName, more.length ? 'u' : '',
+				...more, ...this.#p.rest);
+		}
+		get [Symbol.toStringTag]() { return 'Intl.Locale'; }
 	};
 	Intl.getCanonicalLocales = languages;
 	Intl.supportedValuesOf = () => [];
@@ -10987,7 +11232,9 @@ if (working) {
 		DOMRectReadOnly DOMRect DOMPoint DOMMatrix Path2D CanvasGradient
 		CanvasPattern TextMetrics ImageData OffscreenCanvas ImageBitmap
 		OffscreenCanvasRenderingContext2D createImageBitmap
-		PerformanceObserver PerformanceEntry Performance URL
+		PerformanceObserver PerformanceObserverEntryList
+		PerformanceEntry PerformanceMark PerformanceMeasure
+		PerformanceResourceTiming Performance URL
 		URLSearchParams Blob File FileList FileReader TextEncoder
 		TextDecoder ReadableStream ReadableStreamDefaultReader
 		ReadableStreamBYOBReader ReadableStreamDefaultController
@@ -11059,6 +11306,10 @@ const both = (at2, down, up, how) => {
 					relatedTarget: other }), true, true);
 	}
 };
+// The ways to change what's in a field, as view.c has them
+const input_types = ['insertText', 'insertLineBreak', 'deleteContentBackward',
+	'deleteContentForward', 'deleteByCut', 'insertFromPaste',
+	'deleteWordBackward', 'deleteWordForward'];
 const pointer = { pointerId: 1, pointerType: 'mouse', isPrimary: true };
 function fire(type, target, other, x, y, button, buttons, detail, m, key, code,
 	dx, dy) {
@@ -11107,20 +11358,21 @@ function fire(type, target, other, x, y, button, buttons, detail, m, key, code,
 			'Semicolon', "'": 'Quote', '[': 'BracketLeft', ']':
 			'BracketRight', '\\': 'Backslash', '`': 'Backquote' })[
 			key] ?? '';
-		const press2 = type === 'keypress';
+		const press2 = type === 'keypress', char = key === 'Enter' ? 13
+			: key.codePointAt(0);
 		return send(new KeyboardEvent(type, { ...how, ...held, key,
-			code: c, keyCode: press2 ? key.charCodeAt(0) : code,
-			charCode: press2 ? key.charCodeAt(0) : 0, repeat:
+			code: c, keyCode: press2 ? char : code, charCode: press2
+			? char : 0, repeat:
 			detail > 0 }), target ?? document.body ?? document);
 	}
 	case 'beforeinput':
 		return send(new InputEvent(type, { ...how, data: key ?? null,
-			inputType: key === undefined ? 'deleteContentBackward' :
-			'insertText' }));
+			inputType: input_types[code] }));
 	case 'input':
-		return send(new InputEvent(type, { bubbles: true, composed:
-			true, data: key ?? null, inputType: key === undefined ?
-			'deleteContentBackward' : 'insertText' }));
+		return send(input_types[code] ? new InputEvent(type, { bubbles:
+			true, composed: true, data: key ?? null, inputType:
+			input_types[code] }) : new Event(type, { bubbles: true,
+			composed: true }));
 	case 'change': case 'select':
 		return send(new Event(type, { bubbles: true }));
 	case 'copy': case 'cut': {
@@ -11184,14 +11436,20 @@ function fire(type, target, other, x, y, button, buttons, detail, m, key, code,
 		return dispatch(window, new UIEvent(type, { view: window }),
 			true, true);
 	case 'DOMContentLoaded':
+		came.domInteractive = came.domContentLoadedEventStart =
+			performance.now();
 		dispatch(document, new Event('readystatechange'), true, true);
-		return dispatch(document, new Event(type, { bubbles: true }),
-			true, true);
+		dispatch(document, new Event(type, { bubbles: true }), true,
+			true);
+		came.domContentLoadedEventEnd = performance.now();
+		return;
 	case 'load':
 		if (target)
 			return send(new Event(type));
+		came.domComplete = came.loadEventStart = performance.now();
 		dispatch(document, new Event('readystatechange'), true, true);
 		dispatch(window, new Event(type), true, true);
+		came.loadEventEnd = came.duration = performance.now();
 		return dispatch(window, new PageTransitionEvent('pageshow'),
 			true, true);
 	case 'toggle':

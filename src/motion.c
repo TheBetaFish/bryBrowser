@@ -742,7 +742,8 @@ motion_style(struct motions *all, struct ctx *c, struct node *n, char pseudo,
 /* The letters inside have the same color, unless they have their own. */
 static void
 color_down(struct node *n, uint32_t was, uint32_t is, bool see, uint8_t was_seen,
-    uint8_t seen, void (*colored)(struct node *svg))
+    uint8_t seen, void (*colored)(struct page *p, struct node *svg),
+    struct page *p)
 {
 	struct node *k;
 
@@ -773,10 +774,10 @@ color_down(struct node *n, uint32_t was, uint32_t is, bool see, uint8_t was_seen
 		}
 		if (k->tag == TAG_svg && same_color && k->pic_own && colored !=
 		    NULL)
-			colored(k);
+			colored(p, k);
 		if (same_color || same_seen)
 			color_down(k, was, is, same_seen, was_seen, seen,
-			    colored);
+			    colored, p);
 	}
 }
 
@@ -796,7 +797,8 @@ weight_of(const struct motion *m)
 
 enum moves
 motions_tick(struct motions *all, int64_t now, const struct surround *around,
-    void (*colored)(struct node *svg))
+    void (*colored)(struct page *p, struct node *svg),
+    struct page *p)
 {
 	struct motion *m, *k, *next;
 	struct arena old = all->made;
@@ -848,7 +850,7 @@ motions_tick(struct motions *all, int64_t now, const struct surround *around,
 		if (m->pseudo == 0 && (st->color != color || st->visibility !=
 		    seen))
 			color_down(m->node, color, st->color, st->visibility !=
-			    seen, seen, st->visibility, colored);
+			    seen, seen, st->visibility, colored, p);
 	}
 	for (m = all->first; m != NULL; m = next) {
 		next = m->next;

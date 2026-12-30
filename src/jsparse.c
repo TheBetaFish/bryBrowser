@@ -27,6 +27,7 @@ struct parse {
 	bool strict, module, no_in, in_statics;
 	struct node **refs;
 	size_t nrefs, refs_room;
+	struct fnc *evals;		/* what's for eval() to see */
 	uint32_t *memo;			/* places where no arrow function is */
 	uint32_t nmemo, memo_size;
 	uint32_t cover;			/* where a { a = 1 } is */
@@ -694,6 +695,7 @@ struct saved {
 	int deep, loops, switches;
 	struct label *labels;
 	bool in_statics;
+	struct fnc *evals;
 };
 
 static void
@@ -701,7 +703,7 @@ save(const struct parse *p, struct saved *s)
 {
 	*s = (struct saved){ p->p, p->tok, p->last, p->cover, p->scope, p->fn,
 	    p->strict, p->no_in, p->nrefs, p->deep, p->loops, p->switches,
-	    p->labels, p->in_statics };
+	    p->labels, p->in_statics, p->evals };
 }
 
 static void
@@ -721,6 +723,7 @@ restore(struct parse *p, const struct saved *s)
 	p->switches = s->switches;
 	p->labels = s->labels;
 	p->in_statics = s->in_statics;
+	p->evals = s->evals;
 }
 
 /* What comes after this token, without going there */
@@ -932,6 +935,112 @@ implicit(struct parse *p, int which, uint32_t pos)
 	return n;
 }
 
+/* What an eval() inside of f can see */
+static void
+eval_sees(struct parse *p, struct fnc *f)
+{
+	struct scope *s, *in;
+	struct fnc *g = f->outer;
+	struct var *v;
+	int room = 0;
+
+	for (s = f->scope->outer; s != NULL; s = s->outer)
+		room += s->nvars;
+	f->seen = arena_get(&p->t->arena, sizeof(*f->seen) * (size_t)(room +
+	    1));
+	while (g->arrow && g->outer != NULL)
+		g = g->outer;
+	f->seen[f->nseen++] = g->imp[IMP_THIS];
+	for (s = f->scope->outer; s != NULL; s = s->outer) {
+		if (s->fn->script && s == s->fn->scope)
+			break;			/* found by name */
+		for (v = s->vars; v != NULL; v = v->next) {
+			if (v->name == JS_HOLE || js_var_find(s, v->name) !=
+			    v)
+				continue;
+			for (in = f->scope->outer; in != s && js_var_find(in,
+			    v->name) == NULL; in = in->outer)
+				;
+			if (in != s)
+				continue;	/* another one is nearer */
+			v->captured = v->checked = true;
+			f->seen[f->nseen++] = v;
+		}
+	}
+}
+
+/* The function around the text of an eval(): code has what's in there. */
+static void
+eval_around(struct parse *p, const struct js_code *code)
+{
+	struct fnc *all = arena_get(&p->t->arena, sizeof(*all)), *f = p->fn;
+	int i;
+
+	p->scope = NULL;
+	p->fn = all;
+	all->script = all->simple = all->direct = true;
+	all->name = JS_UNDEF;
+	all->scope = scope_push(p, SC_FN);
+	f->outer = p->fn = arena_get(&p->t->arena, sizeof(*p->fn));
+	p->fn->outer = all;
+	p->fn->simple = p->fn->direct = true;
+	p->fn->name = JS_UNDEF;
+	p->fn->scope = scope_push(p, SC_FN);
+	f->outer->nseen = code->nconsts / 2;
+	f->outer->seen = arena_get(&p->t->arena, sizeof(struct var *) *
+	    (size_t)(f->outer->nseen + 1));
+	for (i = 0; i < f->outer->nseen; i++) {
+		int kind = (int)js_double(code->consts[i * 2 + 1]);
+		struct var *v = var_add(p, p->scope, code->consts[i * 2],
+		    (enum var_kind)(kind & 255), 0);
+
+		v->slot = i;
+		v->captured = true;
+		f->outer->seen[i] = v;
+	}
+	f->outer->imp[IMP_THIS] = f->outer->seen[0];
+	f->outer->derived = ((int)js_double(code->consts[1]) & 256) != 0;
+	p->fn = f;
+	f->script = false;
+	f->arrow = f->direct = true;
+	p->strict = f->strict = code->strict;
+}
+
+/* In old scripts, a var in the text is one of the function around it. One that
+ * isn't there yet has to be a global one. */
+static void
+eval_vars(struct parse *p)
+{
+	struct fnc *f = p->fn, *all = f->outer->outer;
+	struct var *v, *next, *w;
+	struct node *n;
+
+	if (f->strict)
+		return;
+	v = f->scope->vars;
+	f->scope->vars = NULL;
+	f->scope->last = &f->scope->vars;
+	f->scope->hash = NULL;
+	f->scope->hash_size = f->scope->nvars = 0;
+	for (; v != NULL; v = next) {
+		next = v->next;
+		v->next = NULL;
+		if (v->kind != V_VAR && v->kind != V_FN) {
+			*f->scope->last = v;
+			f->scope->last = &v->next;
+			continue;
+		}
+		w = js_var_find(f->outer->scope, v->name);
+		if (w == NULL)
+			w = var_add(p, all->scope, v->name, (enum var_kind)
+			    v->kind, 0);
+		w->fn = v->fn;
+		for (n = f->scope->fns; n != NULL; n = n->next)
+			if (n->var == v)
+				n->var = w;
+	}
+}
+
 static void
 resolve(struct parse *p)
 {
@@ -954,7 +1063,8 @@ resolve(struct parse *p)
 			if ((v = js_var_find(s, n->v)) != NULL)
 				break;
 			if (n->v == p->J->names[N_arguments] && s->kind == SC_FN &&
-			    !s->fn->arrow && !s->fn->script && !s->fn->module) {
+			    !s->fn->arrow && !s->fn->script && !s->fn->module &&
+			    !s->fn->direct) {
 				if (s->fn->imp[IMP_ARGS] == NULL) {
 					v = var_add(p, s, n->v, V_VAR, 0);
 					s->fn->imp[IMP_ARGS] = v;
@@ -977,6 +1087,8 @@ resolve(struct parse *p)
 		    n->pos < v->pos || v->scope->kind == SC_SWITCH))
 			v->checked = true;
 	}
+	for (; p->evals != NULL; p->evals = p->evals->next_eval)
+		eval_sees(p, p->evals);
 }
 
 /* ---- Names ---- */
@@ -1311,6 +1423,24 @@ leave(struct parse *p, struct around a)
 	p->labels = a.labels;
 	p->loops = a.loops;
 	p->switches = a.switches;
+}
+
+/* eval("...") can see all that's there: it gets a function that has it. */
+static void
+eval_here(struct parse *p, struct node *n)
+{
+	struct fnc *f = fn_new(p, n->pos);
+	struct around a;
+
+	f->to = f->from;
+	f->arrow = f->simple = true;
+	a = enter(p, f);
+	implicit(p, IMP_THIS, n->pos);
+	ref(p, p->J->names[N_arguments], n->pos);
+	leave(p, a);
+	f->next_eval = p->evals;
+	p->evals = f;
+	n->fn = f;
 }
 
 /* After the (, up to and with the ) */
@@ -2331,7 +2461,7 @@ new(struct parse *p)
 			unexpected(p);
 		while (f->arrow && f->outer != NULL)
 			f = f->outer;
-		if (f->script || f->module)
+		if (f->script || f->module || f->direct)
 			fail(p, at, "new.target expression is not allowed "
 			    "here");
 		next(p);
@@ -2427,6 +2557,9 @@ name:
 			    type == N_ID ? of->pos : at);
 			n->a = of;
 			n->b = arguments(p);
+			if (of->type == N_ID && of->v == p->J->words[K_eval] &&
+			    flags == 0)
+				eval_here(p, n);
 			break;
 		case T_TEMPL:
 			if (*chain)
@@ -2942,7 +3075,7 @@ fn_note(struct parse *p, struct node *n)
 	if (s == f)
 		return;
 	/* Old scripts expect it outside of the block, too. */
-	if (p->strict || n->fn->async || n->fn->generator)
+	if (p->strict || n->fn->async || n->fn->generator || p->fn->direct)
 		return;
 	for (o = s->outer; ; o = o->outer) {
 		w = js_var_find(o, n->v);
@@ -3107,7 +3240,8 @@ statement_in(struct parse *p, bool decl)
 		take(p, T_SEMI);
 		return n;
 	case K_return:
-		if (p->fn->script || p->fn->module || p->fn->fields)
+		if (p->fn->script || p->fn->module || p->fn->fields ||
+		    p->fn->direct)
 			fail(p, at, "Illegal return statement");
 		n = node(p, N_RETURN, at);
 		next(p);
@@ -3554,7 +3688,7 @@ js_source_pos(struct js_source *s, uint32_t pos, int *line, int *column)
 /* as_function: the text is a single function, for the one who asked. */
 void
 js_parse(js *J, struct js_tree *t, struct js_source *s, bool module_,
-    int as_function)
+    int as_function, const struct js_code *around)
 {
 	struct parse *p = xcalloc(1, sizeof(*p));
 	bool was = J->collecting;
@@ -3605,6 +3739,8 @@ js_parse(js *J, struct js_tree *t, struct js_source *s, bool module_,
 	p->fn->strict = module_;
 	p->fn->name = JS_UNDEF;
 	p->fn->to = (uint32_t)s->n;
+	if (around != NULL)
+		eval_around(p, around);
 	p->fn->scope = scope_push(p, SC_FN);
 	next(p);
 	if (module_)
@@ -3618,6 +3754,8 @@ js_parse(js *J, struct js_tree *t, struct js_source *s, bool module_,
 		p->fn->body = n;
 	} else
 		statements(p, &p->fn->body, T_EOF);
+	if (around != NULL)
+		eval_vars(p);
 	resolve(p);
 	J->collecting = was;
 	free(p->refs);

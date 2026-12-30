@@ -1551,17 +1551,24 @@ FN(doc_current)
 struct said { struct span name, value; bool important; };
 
 /* The declarations in a style="" */
-static int
-said_read(const char *text, struct said *out, int room)
+static struct said *
+said_read(const char *text, int *count)
 {
-	const char *p = text, *end = text + strlen(text);
+	static struct said *out;	/* until the next time */
+	static int room;
+	const char *p = text, *end = text != NULL ? text + strlen(text) : text;
 	int n = 0;
 
-	while (p < end && n < room) {
+	while (p < end) {
 		const char *stop = css_scan(p, end, ";"), *colon = css_scan(p,
 		    stop, ":");
-		struct said *s = &out[n];
+		struct said *s;
 
+		if (n == room) {
+			room = room > 0 ? room * 2 : 32;
+			out = xrealloc(out, sizeof(*out) * (size_t)room);
+		}
+		s = &out[n];
 		if (colon < stop) {
 			const char *v = colon + 1, *z = stop, *b;
 
@@ -1591,7 +1598,8 @@ said_read(const char *text, struct said *out, int room)
 		}
 		p = stop + 1;
 	}
-	return n;
+	*count = n;
+	return out;
 }
 
 /* backgroundColor and background-color as the latter, or NULL if there's no
@@ -1606,10 +1614,10 @@ css_name(js *J, jsv key)
 	    "backface-visibility background-attachment background-origin "
 	    "background-blend-mode "
 	    "border-image break-inside caret-color clip clip-path column-count "
-	    "column-width contain content-visibility cursor direction filter "
+	    "column-width content-visibility cursor direction filter "
 	    "font-variant font-feature-settings font-stretch "
-	    "font-variation-settings hyphens image-rendering isolation "
-	    "justify-items line-clamp mask mask-image mix-blend-mode "
+	    "font-variation-settings hyphens image-rendering "
+	    "justify-items line-clamp mask mask-image "
 	    "object-position orphans overflow-anchor overscroll-behavior "
 	    "page-break-after page-break-before page-break-inside perspective "
 	    "perspective-origin quotes resize rotate "
@@ -1621,7 +1629,7 @@ css_name(js *J, jsv key)
 	    "transform-origin transform-style transition transition-delay "
 	    "transition-duration transition-property "
 	    "transition-timing-function unicode-bidi user-select widows "
-	    "will-change word-spacing writing-mode zoom ";
+	    "word-spacing writing-mode zoom ";
 	char name[80], look[84];
 	const char *s, *bare;
 	size_t n = 0;
@@ -1696,17 +1704,15 @@ from_short(const char *name, const struct said *s)
 	return none;
 }
 
-enum { SAID_MOST = 200 };
-
 static jsv
 said_get(js *J, const struct node *e, const char *name, bool priority)
 {
 	const char *text = node_attr(e, "style");
-	struct said s[SAID_MOST];
+	struct said *s;
 	struct span v;
 	int n, i;
 
-	n = text != NULL ? said_read(text, s, COUNT(s)) : 0;
+	s = said_read(text, &n);
 	for (i = n - 1; i >= 0; i--) {
 		v = span_is(s[i].name, name) ? s[i].value : from_short(name,
 		    &s[i]);
@@ -1728,7 +1734,7 @@ said_set(struct world *w, struct node *e, const char *name, const char *value,
     bool important)
 {
 	const char *text = node_attr(e, "style"), *after;
-	struct said s[SAID_MOST];
+	struct said *s;
 	struct buf b = { 0 }, tidy = { 0 };
 	bool done = *value == '\0', changed = false;
 	int n, i;
@@ -1745,7 +1751,7 @@ said_set(struct world *w, struct node *e, const char *name, const char *value,
 		return;
 	css_tidy(name, (struct span){ value, strlen(value) }, &tidy);
 	value = tidy.p;
-	n = text != NULL ? said_read(text, s, COUNT(s)) : 0;
+	s = said_read(text, &n);
 	buf_add(&b, "", 0);
 	for (i = 0; i < n; i++) {
 		const char *v = s[i].value.s;
@@ -1776,7 +1782,9 @@ said_set(struct world *w, struct node *e, const char *name, const char *value,
 		buf_printf(&b, "%s%s: %s%s;", b.n > 0 ? " " : "", name, value,
 		    important ? " !important" : "");
 	}
-	after = arena_text(&w->d->arena, b.p, b.n);
+	/* The same again needs no room. */
+	changed = changed && (text == NULL || strcmp(text, b.p) != 0);
+	after = changed ? arena_text(&w->d->arena, b.p, b.n) : NULL;
 	buf_free(&b);
 	buf_free(&tidy);
 	if (changed)
@@ -1800,11 +1808,10 @@ style_get(js *J, struct js_obj *o, jsv key)
 	const char *name;
 
 	if (js_is_num(key)) {
-		struct said s[SAID_MOST];
-		const char *text = node_attr(e, "style");
-		int n = text != NULL ? said_read(text, s, COUNT(s)) : 0;
+		int n;
+		struct said *s = said_read(node_attr(e, "style"), &n);
 
-		return js_double(key) < n ? js_text_n(J, s[(int)js_double(key)].
+		return js_double(key) >= 0 && js_double(key) < n ? js_text_n(J, s[(int)js_double(key)].
 		    name.s, s[(int)js_double(key)].name.n) : JS_HOLE;
 	}
 	name = css_name(J, key);
@@ -2071,11 +2078,11 @@ FN(style_set_text)
 FN(style_length)
 {
 	struct node *e = style_node(J, self);
-	const char *v = node_attr(e, "style");
-	struct said s[SAID_MOST];
+	int many;
 
 	UNUSED;
-	return js_num(v != NULL ? said_read(v, s, COUNT(s)) : 0);
+	said_read(node_attr(e, "style"), &many);
+	return js_num(many);
 }
 
 /* ---- Where things are ---- */

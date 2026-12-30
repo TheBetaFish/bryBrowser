@@ -159,6 +159,24 @@ fails(() => { const a = []; a[0] = a; j(a); }, TypeError, "circles");
 	is(keep.every((x) => x.a[0] === x.i && x.s === "text" + x.i), true, "memory");
 }
 
+// eval() sees what's around it; called by another name, it doesn't.
+is((function (a) { let b = 2; return eval("a + b + arguments.length"); })(1), 4, "eval sees variables");
+is((function () { var f = eval("[function () { return late }]")[0], late = 7; return f(); })(), 7, "eval keeps them");
+is((function () { let x = 1; eval("x = 5; let y = 6; x += y"); return x + typeof y; })(), "11undefined", "eval changes them");
+is((function () { return (() => eval("this.k"))(); }).call({ k: 3 }), 3, "eval has this");
+is(new class { #p = 4; get() { return eval("this.#p"); } }().get(), 4, "eval has private fields");
+is((function () { var hid = 1; return (0, eval)("typeof hid"); })(), "undefined", "eval by another name");
+is((function () { "use strict"; eval("var no = 1"); return typeof no; })(), "undefined", "strict eval");
+is([0, 1, 2].map((i) => { let k = i; return eval("() => k"); }).map((f) => f()).join(), "0,1,2", "eval in a loop");
+fails(() => { eval("late2"); let late2; }, ReferenceError, "eval too early");
+fails(() => eval("return 1"), SyntaxError, "eval with return");
+fails(() => { const c = 1; eval("c = 2"); }, TypeError, "eval and const");
+is((0, eval)("let once = 1; once") + (0, eval)("let once = 2; once"), 3, "eval has its own let");
+
+is("\u00e9a\u0300".normalize("NFD").replace(/\p{Diacritic}/gu, ""), "ea", "accents");
+is([..."a,\u200b\u201c."].map((c) => +/\p{DI}/u.test(c) + 2 * /\p{Term}/u.test(c) + 4 * /\p{QMark}/u.test(c)).join(), "0,2,1,4,2", "small properties");
+is("a1. \u0301\u0e01".replace(/\p{sc=Zyyy}/gu, "x") + /\p{Script=Inherited}/u.test("\u0301"), "axxx\u0301\u0e01true", "common letters");
+
 const order = [];
 (async () => {
 	order.push(1);

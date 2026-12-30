@@ -2251,6 +2251,16 @@ call_columns(struct ctx *c, const struct prop *p, struct span v)
 }
 
 #define AT(f) offsetof(struct style, f), sizeof(((struct style *)0)->f)
+/* all: unset, and so on. What it does is in apply(). */
+static bool
+call_all(struct ctx *c, const struct prop *p, struct span v)
+{
+	(void)c;
+	(void)p;
+	(void)v;
+	return false;
+}
+
 #define WORD(name, f, down, words) { name, K_WORD, AT(f), down, words, NULL, 0 }
 #define LEN(name, f, down, words) { name, K_LEN, AT(f), down, words, NULL, 0 }
 #define COLOR(name, f, down, early) \
@@ -2264,6 +2274,7 @@ call_columns(struct ctx *c, const struct prop *p, struct span v)
 #define SIZES "auto none min-content max-content fit-content"
 
 static const struct prop props[] = {
+	PARTS("all", call_all, NULL),
 	CALL("color-scheme", ruby, true, call_scheme, NULL, true),
 	COLOR("color", color, true, true),
 	COLOR("-webkit-text-fill-color", fill, true, false),
@@ -2272,6 +2283,10 @@ static const struct prop props[] = {
 	WORD("-webkit-background-clip", bg_clip, false, "border-box "
 	    "padding-box content-box text"),
 	TEXT("filter", filter),
+	TEXT("isolation", isolation),
+	TEXT("will-change", will_change),
+	TEXT("contain", contain),
+	TEXT("mix-blend-mode", mixed),
 	TEXT("-webkit-filter", filter),
 	TEXT("clip-path", clip_path),
 	TEXT("-webkit-clip-path", clip_path),
@@ -3040,6 +3055,16 @@ apply(struct ctx *c, const struct decl *d, bool early)
 {
 	float size = c->st->font_size;
 
+	if (!d->custom && props[d->prop].call == call_all) {
+		int i;
+
+		for (i = 0; i < COUNT(props); i++)
+			if (props[i].size > 0 && props[i].early == early)
+				set(c, i, span_of(d->value));
+		if (!early)
+			c->st->font_size = size;
+		return;
+	}
 	/* font is more than the size, and all that has its turn later. */
 	if (d->custom || (props[d->prop].early != early && props[d->prop].call
 	    != call_font))
@@ -3372,9 +3397,7 @@ finish(struct ctx *c, const struct node *n, bool pseudo)
 		s->clip_from = s;
 	if (s->floating != W_none || s->position == W_absolute ||
 	    s->position == W_fixed || (!pseudo && n->tag == TAG_html) ||
-	    c->parent->display == W_flex || c->parent->display ==
-	    W_inline_flex || c->parent->display == W_grid ||
-	    c->parent->display == W_inline_grid)
+	    c->parent->items)
 		switch (s->display) {
 		case W_inline: case W_inline_block:
 			s->display = W_block;
@@ -3389,12 +3412,18 @@ finish(struct ctx *c, const struct node *n, bool pseudo)
 			s->display = W_table;
 			break;
 		case W_table_row: case W_table_cell: case W_table_row_group:
-		case W_contents:
 			s->display = W_block;
+			break;
+		case W_contents:	/* has no box to place */
+			if (!pseudo && n->tag == TAG_html)
+				s->display = W_block;
 			break;
 		default:
 			break;
 		}
+	s->items = s->display == W_flex || s->display == W_inline_flex ||
+	    s->display == W_grid || s->display == W_inline_grid ||
+	    (s->display == W_contents && c->parent->items);
 	/* One that scrolls in one direction can't be open in the other. */
 	if (s->overflow_x == W_visible && s->overflow_y != W_visible &&
 	    s->overflow_y != W_clip)
@@ -4406,6 +4435,27 @@ css_apply(struct ctx *c, const struct decl *d, int n)
 			c->st->border_width[i] = 0;
 }
 
+/* Is one of these in it? */
+static bool
+names(const char *s, const char *words)
+{
+	struct span all, one, those, word;
+
+	if (s == NULL)
+		return false;
+	all = (struct span){ s, strlen(s) };
+	while (span_next(&all, &one, ' ')) {
+		if (one.n > 0 && one.s[one.n - 1] == ',')
+			one.n--;
+		those = (struct span){ words, strlen(words) };
+		while (span_next(&those, &word, ' '))
+			if (one.n == word.n && memcmp(one.s, word.s, word.n) ==
+			    0)
+				return true;
+	}
+	return false;
+}
+
 void
 css_settle(struct style *s)
 {
@@ -4414,5 +4464,9 @@ css_settle(struct style *s)
 	if (s->turns)
 		s->move_x = s->move_y = px(0);
 	s->stacks = s->turns || s->transform != NULL || s->filter != NULL ||
-	    s->clip_path != NULL || s->opacity < 1;
+	    s->clip_path != NULL || s->opacity < 1 ||
+	    names(s->isolation, "isolate") ||
+	    names(s->will_change, "transform opacity filter position top") ||
+	    names(s->contain, "strict content paint layout") ||
+	    (s->mixed != NULL && strcmp(s->mixed, "normal") != 0);
 }

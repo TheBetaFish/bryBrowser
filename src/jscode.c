@@ -54,6 +54,7 @@ static void expr(struct cg *c, struct node *n);
 static void effect(struct cg *c, struct node *n);
 static void statement(struct cg *c, struct node *n);
 static void assign(struct cg *c, struct node *to, bool init);
+static void closure(struct cg *c, struct fnc *f);
 static struct js_code *function(struct cg *outer, struct js_tree *t,
     struct fnc *f);
 
@@ -918,6 +919,19 @@ chain(struct cg *c, struct node *n, struct lab *none)
 		OP(PGET);
 		break;
 	case N_CALL:
+		if (n->fn != NULL && !has_spread(n->b)) {
+			int count;
+
+			/* eval(...) */
+			value(c, c->J->direct_fn);
+			OP(UNDEF);
+			id_get(c, n->a, false);
+			closure(c, n->fn);
+			count = args(c, n->b);
+			c->at = n->pos;
+			OPA(CALL, count + 2);
+			break;
+		}
 		callee(c, n->a, none);
 		if (n->flags & F_OPT) {
 			/* function, this */
@@ -2297,6 +2311,28 @@ begin(struct cg *c, struct js_code *k)
 
 	slots(c, f->nparams);
 	k->args_slot = k->rest_slot = -1;
+	if (f->seen != NULL)
+		/* Their names and kinds are all that's needed. */
+		for (i = 0; i < f->nseen; i++) {
+			v = f->seen[i];
+			c->consts = xrealloc(c->consts, sizeof(jsv) *
+			    (size_t)(c->nconsts + 2));
+			c->consts[c->nconsts++] = v->name;
+			c->consts[c->nconsts++] = js_num(v->kind | (i == 0 &&
+			    v->scope->fn->derived ? 256 : 0));
+			up_of(c, v);
+		}
+	if (f->direct) {
+		/* Has the same boxes as the function around it */
+		c->nup = f->outer->nseen;
+		c->up = xcalloc((size_t)c->nup + 1, sizeof(*c->up));
+		c->up_var = xcalloc((size_t)c->nup + 1, sizeof(*c->up_var));
+		memcpy(c->up_var, f->outer->seen, sizeof(*c->up_var) *
+		    (size_t)c->nup);
+		for (v = f->outer->outer->scope->vars; v != NULL; v = v->next)
+			OPA(DECLVAR, constant(c, v->name));
+		c->completion = slots(c, 1);
+	}
 	if (f->module) {
 		/* Its variables are in boxes that are there already. */
 		s->live = true;
@@ -2497,10 +2533,48 @@ js_eval(js *J, const char *text, size_t n, const char *name, int line)
 	struct js_tree t;
 	struct js_code *k;
 
-	js_parse(J, &t, s, false, 0);
+	js_parse(J, &t, s, false, 0, NULL);
 	k = js_compile_tree(J, &t);
 	return js_run(J, js_closure(J, k, NULL), js_from_obj(J->global), 0,
 	    NULL, JS_UNDEF);
+}
+
+/* What's around the text of an eval() that isn't in anything: just this */
+struct js_fn *
+js_eval_out(js *J)
+{
+	struct js_box *b = js_cell(J, CELL_BOX, sizeof(*b));
+	struct js_code *k;
+	bool was = J->collecting;
+	struct js_fn *f;
+
+	J->collecting = true;
+	b->v = js_from_obj(J->global);
+	k = js_cell(J, CELL_CODE, sizeof(*k));
+	k->consts = xcalloc(2, sizeof(jsv));
+	k->consts[0] = JS_HOLE;
+	k->consts[1] = js_num(V_HIDDEN);
+	k->nconsts = 2;
+	k->nup = 1;
+	k->args_slot = k->rest_slot = -1;
+	J->used += js_code_size(k);
+	f = js_closure(J, k, &b);
+	J->collecting = was;
+	return f;
+}
+
+/* The same where eval() is written: around has all variables there. */
+jsv
+js_eval_in(js *J, const char *text, size_t n, struct js_fn *around)
+{
+	struct js_source *s = js_source_new(J, text, n, "eval", 1);
+	struct js_tree t;
+	struct js_code *k;
+
+	js_parse(J, &t, s, false, 0, around->code);
+	k = js_compile_tree(J, &t);
+	return js_run(J, js_closure(J, k, around->up), JS_UNDEF, 0, NULL,
+	    JS_UNDEF);
 }
 
 /* The text of a module: what it wants and gives is noted. */
@@ -2511,7 +2585,7 @@ js_module_compile(js *J, struct js_module *m, struct js_source *s)
 	struct var *v;
 	int n = 0;
 
-	js_parse(J, &t, s, true, 0);
+	js_parse(J, &t, s, true, 0, NULL);
 	for (v = t.fn->scope->vars; v != NULL; v = v->next)
 		n++;
 	m->fresh = xcalloc((size_t)n + 1, 1);
@@ -2556,7 +2630,7 @@ js_function(js *J, const char *kind, int n, jsv *a)
 	buf_str(&b, "\n}");
 	s = js_source_new(J, b.p, b.n, "anonymous", 1);
 	buf_free(&b);
-	js_parse(J, &t, s, false, 1);
+	js_parse(J, &t, s, false, 1, NULL);
 	k = js_compile_tree(J, &t);
 	return js_run(J, js_closure(J, k, NULL), js_from_obj(J->global), 0,
 	    NULL, JS_UNDEF);

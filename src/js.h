@@ -393,6 +393,8 @@ struct js {
 
 	struct js_obj *global;
 	struct js_obj *lexical;		/* let and const outside functions */
+	jsv eval_fn, direct_fn;		/* the latter is for eval() */
+	jsv eval_out;			/* what an eval outside sees */
 	jsv throw_type_error, array_values, promise_ctor, array_ctor;
 	jsv iter_next[4];
 	jsv regexp_exec;
@@ -629,6 +631,8 @@ double js_text_num(js *J, jsv s);
 struct js_source *js_source_new(js *J, const char *text, size_t n,
     const char *name, int line);
 jsv js_eval(js *J, const char *text, size_t n, const char *name, int line);
+struct js_fn *js_eval_out(js *J);
+jsv js_eval_in(js *J, const char *text, size_t n, struct js_fn *around);
 jsv js_function(js *J, const char *kind, int n, jsv *a);
 struct js_gen *js_gen_make(js *J, struct js_fn *fn, jsv self, int n, jsv *a);
 void js_module_compile(js *J, struct js_module *m, struct js_source *s);
@@ -693,6 +697,7 @@ jsv js_subst(js *J, jsv s, jsv match, double at, struct js_arr *caps,
 size_t js_category_runs(const uint32_t **runs);
 const char *js_category_name(uint32_t run);
 const uint32_t *js_script(const char *name, int *n);
+const uint32_t *js_script_nth(int i, int *n);
 int js_case_runs(uint32_t *c, int i);
 void js_regexp_check(js *J, jsv source, jsv flags);
 struct js_iter *js_iter_make(js *J, enum proto p, jsv of, int kind);

@@ -127,8 +127,14 @@ struct fnc {
 	int length, nparams;
 	bool strict, arrow, async, generator, method, getter, setter, derived,
 	    is_ctor, is_expr, simple, script, module, fields, is_async_arrow,
-	    has_with, own_name;
+	    has_with, own_name,
+	    direct;			/* text for an eval() in a function */
 	struct var *imp[4];		/* this, new.target, arguments, itself */
+	/* Stands for all that an eval() inside of it can see: its variables,
+	 * in the order of the boxes it's made with */
+	struct fnc *next_eval;
+	struct var **seen;
+	int nseen;
 	/* While it's compiled */
 	struct cg *cg;
 };
@@ -164,7 +170,7 @@ struct js_tree {
 
 /* Fails with a SyntaxError; then the tree is gone already. */
 void js_parse(js *J, struct js_tree *t, struct js_source *s, bool module,
-    int as_function);
+    int as_function, const struct js_code *around);
 size_t js_code_size(const struct js_code *k);
 struct js_code *js_compile_tree(js *J, struct js_tree *t);
 struct var *js_var_find(struct scope *s, jsv name);

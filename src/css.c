@@ -876,6 +876,16 @@ length_of(const char *p, const char *end, const struct surround *a, float *v)
 	return true;
 }
 
+/* 16/9, or 1.5 */
+static float
+ratio_of(const char *p, const char *end)
+{
+	const char *q = memchr(p, '/', (size_t)(end - p));
+	float over = q != NULL ? (float)atof(q + 1) : 1;
+
+	return over > 0 ? (float)atof(p) / over : 0;
+}
+
 /* What's in one pair of brackets */
 bool css_scripts;
 
@@ -955,6 +965,11 @@ feature(const char *p, const char *end, const struct surround *a)
 		}
 		if (IS("color"))
 			return least ? atof(v) <= 8 : atof(v) >= 8;
+		if (IS("aspect-ratio"))
+			return least ? a->width >= ratio_of(v, end) * a->height
+			    : a->width <= ratio_of(v, end) * a->height;
+		if (IS("monochrome") || IS("color-index"))
+			return least ? atof(v) <= 0 : atof(v) >= 0;
 		have = IS("height") ? a->height / a->zoom : a->width / a->zoom;
 		if ((!IS("width") && !IS("height")) ||
 		    !length_of(v, end, a, &want))
@@ -980,9 +995,29 @@ feature(const char *p, const char *end, const struct surround *a)
 		return css_scripts ? v == end || VALUE("enabled") :
 		    VALUE("none");
 	if (IS("color"))
-		return true;
+		return v == end || atof(v) == 8;
 	if (IS("update"))
-		return VALUE("fast");
+		return v == end || VALUE("fast");
+	if (IS("aspect-ratio"))
+		return v == end || a->width == ratio_of(v, end) * a->height;
+	if (IS("resolution"))
+		return v == end || VALUE("1dppx") || VALUE("1x") ||
+		    VALUE("96dpi");
+	if (IS("monochrome") || IS("grid") || IS("color-index"))
+		return v < end && atof(v) == 0;
+	if (IS("color-gamut"))
+		return v == end || VALUE("srgb");
+	if (IS("dynamic-range") || IS("video-dynamic-range"))
+		return VALUE("standard");
+	if (IS("display-mode"))
+		return VALUE("browser");
+	if (IS("forced-colors") || IS("inverted-colors"))
+		return VALUE("none");
+	if (IS("prefers-contrast") || IS("prefers-reduced-transparency") ||
+	    IS("prefers-reduced-data"))
+		return VALUE("no-preference");
+	if (IS("overflow-block") || IS("overflow-inline"))
+		return v == end || VALUE("scroll");
 	return false;
 #undef IS
 #undef VALUE

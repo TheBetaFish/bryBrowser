@@ -2242,7 +2242,23 @@ FN(eval)
 	if (!js_is_str(ARG(0)))
 		return ARG(0);
 	s = js_utf8(J, a[0], &len);
-	return js_eval(J, s, len, "eval", 1);
+	return js_eval_in(J, s, len, js_ptr(J->eval_out));
+}
+
+/* What eval(...) is made into: the function that it was, one that has all
+ * variables there, and the arguments */
+FN(direct)
+{
+	size_t len;
+	const char *s;
+
+	(void)self;
+	if (a[0] != J->eval_fn)
+		return js_call(J, a[0], JS_UNDEF, n - 2, a + 2);
+	if (!js_is_str(ARG(2)))
+		return ARG(2);
+	s = js_utf8(J, a[2], &len);
+	return js_eval_in(J, s, len, js_ptr(a[1]));
 }
 
 static const char *const uri_kept[] = {
@@ -2405,6 +2421,9 @@ lib_global(js *J)
 	};
 
 	js_defs(J, J->global, fns, COUNT(fns));
+	J->eval_fn = js_get_text(J, js_from_obj(J->global), "eval");
+	J->eval_out = js_from_obj(js_eval_out(J));
+	J->direct_fn = js_from_obj(js_fn_new(J, direct, "eval", 0));
 	js_defs(J, J->protos[P_ITERATOR], iter, 1);
 	js_defs(J, J->protos[P_ASYNC_ITERATOR], async_iter, 1);
 	js_def(J, J->global, js_atom_text(J, "globalThis", 10), js_from_obj(

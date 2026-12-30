@@ -441,17 +441,39 @@ tell_text(const char *type, struct node *n, const char *text)
 	return world_event(me.p->world, &h);
 }
 
+/* Ways to change what's in a field, as input_types in web.js has them */
+enum { BY_TYPING, BY_LINE, BY_BACKSPACE, BY_DELETE, BY_CUT, BY_PASTE,
+	BY_WORD_BACK, BY_WORD_ON, BY_CHOICE };
+
+/* Something is about to change: false if scripts don't want that. */
+static bool
+ask_typed(const char *text, int way)
+{
+	struct page *p = me.p;
+	struct happening h = { .type = "beforeinput", .at = p->focus, .key =
+	    text, .code = way };
+	struct node *n = p->focus;
+	int id = p->doc_id;
+
+	if (p->world == NULL)
+		return true;
+	return world_event(p->world, &h) && p->doc_id == id && p->focus == n;
+}
+
 /* What was typed in a field is different. */
 static void
-tell_typed(struct node *n, const char *text)
+tell_typed(struct node *n, const char *text, int way)
 {
+	struct happening h = { .type = "input", .at = n, .key = text, .code =
+	    way };
+
 	if (n == NULL)
 		return;
 	field_get(n)->changed = true;
 	if (me.p->world == NULL)
 		return;
 	field_get(n)->typed = true;
-	tell_text("input", n, text);
+	world_event(me.p->world, &h);
 }
 
 /* A key or the mouse in what can be edited: false if that was for it. What
@@ -881,7 +903,7 @@ option_chosen(int which)
 		}
 	me.p->need_draw = true;
 	if (other) {
-		tell_text("input", s, NULL);
+		tell_typed(s, NULL, BY_CHOICE);
 		tell("change", s, NULL);
 	}
 }
@@ -911,10 +933,12 @@ command(int c)
 		free(s);
 		if (c == DO_CUT && page_edits(p))
 			tell_edit("edit", "Cut", 0, 0, 0, 0);
-		else if (c == DO_CUT && (e = typing(&w, &h, &st)) != NULL) {
+		else if (c == DO_CUT && typing(&w, &h, &st) != NULL &&
+		    ask_typed(NULL, BY_CUT) && (e = typing(&w, &h, &st)) !=
+		    NULL) {
 			edit_put(e, "", 0);
 			typed(e, w, h, st);
-			tell_typed(p->focus, NULL);
+			tell_typed(p->focus, NULL, BY_CUT);
 		}
 		break;
 	case DO_ALL:
@@ -1025,8 +1049,6 @@ tell_key(const char *type, const struct bde_event *e)
 	    BDE_ALT | BDE_SUPER)) == 0 && (b.p != NULL || e->key == '\r')) {
 		h.type = "keypress";
 		h.at = p->focus;
-		if (e->key == '\r')
-			h.key = "\r";
 		ok = world_event(p->world, &h) && p->doc_id == id;
 	}
 	buf_free(&b);
@@ -1107,20 +1129,35 @@ key(const struct bde_event *e)
 		focus_next(shift);
 		return;
 	}
-	if (t != NULL && edit_key(t, e->key, e->plain, e->mods, w, st,
-	    &changed)) {
-		typed(t, w, h, st);
-		if (changed) {
-			struct buf b = { 0 };
+	if (t != NULL) {
+		bool ctrl = (e->mods & BDE_CTRL) != 0, plain = (e->mods &
+		    (BDE_CTRL | BDE_ALT | BDE_SUPER)) == 0;
+		struct buf b = { 0 };
+		int way = e->key == 127 ? ctrl ? BY_WORD_BACK : BY_BACKSPACE :
+		    e->key == BDE_DELETE ? ctrl ? BY_WORD_ON : BY_DELETE :
+		    e->key == '\r' ? BY_LINE : BY_TYPING;
+		bool done;
 
-			if (e->key >= 32 && e->key != 127 && e->key < 0x110000)
-				buf_utf8(&b, e->key);
-			if (b.p != NULL)
-				buf_add(&b, "", 0);
-			tell_typed(p->focus, b.p);
-			buf_free(&b);
+		if (way == BY_TYPING && e->key >= 32 && e->key < 0x110000) {
+			buf_utf8(&b, e->key);
+			buf_add(&b, "", 0);
 		}
-		return;
+		if (way == BY_LINE ? t->lines : way != BY_TYPING || (b.p !=
+		    NULL && plain)) {
+			if (!ask_typed(b.p, way) || (t = typing(&w, &h, &st))
+			    == NULL) {
+				buf_free(&b);
+				return;
+			}
+		}
+		done = edit_key(t, e->key, e->plain, e->mods, w, st, &changed);
+		if (done)
+			typed(t, w, h, st);
+		if (done && changed)
+			tell_typed(p->focus, b.p, way);
+		buf_free(&b);
+		if (done)
+			return;
 	}
 	if (page_edits(p) && !edit(e))
 		return;
@@ -1228,7 +1265,7 @@ range_click(struct node *n, int x)
 	if (field_get(n)->edit.text.p == NULL || strcmp(text,
 	    field_get(n)->edit.text.p) != 0) {
 		edit_set(&field_get(n)->edit, text);
-		tell_typed(n, NULL);
+		tell_typed(n, NULL, BY_CHOICE);
 	}
 	free(text);
 	me.p->need_draw = true;
@@ -1873,10 +1910,11 @@ hear(struct msg *m)
 		s = get_line(r);
 		if (!tell_text("paste", p->focus, s))
 			break;
-		if ((f = typing(&w, &h, &st)) != NULL) {
+		if (typing(&w, &h, &st) != NULL && ask_typed(s, BY_PASTE) &&
+		    (f = typing(&w, &h, &st)) != NULL) {
 			edit_put(f, s, strlen(s));
 			typed(f, w, h, st);
-			tell_typed(p->focus, s);
+			tell_typed(p->focus, s, BY_PASTE);
 		}
 		break;
 	case TO_FOCUS:

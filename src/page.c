@@ -386,15 +386,80 @@ svg_other(struct page *p, struct node *n)
 	}
 }
 
+static struct node *
+node_called(struct doc *d, const char *id)
+{
+	struct node *n;
+
+	for (n = d->root; n != NULL; n = node_next(n, NULL))
+		if (n->id == id)
+			return n;
+	return NULL;
+}
+
+/* <use href="#plus"> and fill="url(#sky)" can mean something from another <svg>
+ * of the page: what they need of it, one after the other */
 static void
-svg_colors(struct node *n)
+svg_near(struct page *p, const struct node *n, struct buf *near)
+{
+	const struct node *had[32], *it, *up;
+	const char *text = n->text;
+	size_t len = n->text_len, at = 0, k;
+	int nhad = 0, i;
+
+	/* What was found may need more. */
+	while (nhad < COUNT(had)) {
+		const char *q = at < len ? memchr(text + at, '#', len - at) :
+		    NULL;
+
+		if (q == NULL) {
+			if (text == near->p || near->n == 0)
+				return;
+			at = 0;
+			text = near->p;
+			len = near->n;
+			continue;
+		}
+		at = (size_t)(q - text) + 1;
+		for (k = at; k < len && text[k] != '"' && text[k] != '\'' &&
+		    text[k] != ')' && text[k] != '&' && !is_space(text[k]);
+		    k++)
+			;
+		if (k == at || k >= len || !((q - text >= 6 && starts(q - 6,
+		    "href=")) || (q - text >= 4 && starts(q - 4, "url(")) ||
+		    (q - text >= 5 && starts(q - 5, "url("))))
+			continue;
+		it = node_called(p->doc, intern(text + at, k - at));
+		for (up = it; up != NULL && up != n; up = up->parent)
+			;
+		if (it == NULL || up == n)
+			continue;
+		for (i = 0; i < nhad && had[i] != it; i++)
+			;
+		if (i < nhad)
+			continue;
+		had[nhad++] = it;
+		k = text == near->p;
+		html_write(it, near, false);
+		if (k) {
+			text = near->p;
+			len = near->n;
+		}
+		if (near->n > 1 << 20)
+			return;
+	}
+}
+
+static void
+svg_colors(struct page *p, struct node *n)
 {
 	const struct style *st = n->style;
 	const char *said = NULL;
 	struct picture *pic;
 	struct entry *e = n->pic_other != NULL ? entry_get(n->pic_other, WHAT_CSS) :
 	    NULL;
-	struct buf b = { 0 };
+	struct buf b = { 0 }, near = { 0 };
+	size_t end = n->text_len;
 
 	if (st->svg_fill != NULL)
 		buf_printf(&b, "fill:%s;", st->svg_fill);
@@ -405,12 +470,36 @@ svg_colors(struct node *n)
 		buf_str(&b, "-other:1;");
 	else
 		e = NULL;
+	svg_near(p, n, &near);
+	if (near.n > 0) {
+		uint32_t mix = 2166136261u;
+		size_t i;
+
+		for (i = 0; i < near.n; i++)
+			mix = (mix ^ (uint8_t)near.p[i]) * 16777619u;
+		buf_printf(&b, "-near:%x;", (unsigned)mix);
+	}
 	if (b.n > 0)
 		said = intern(b.p, b.n);
 	buf_free(&b);
-	if (said == n->pic_said)
+	if (said == n->pic_said) {
+		buf_free(&near);
 		return;
-	pic = svg_read(n->text, n->text_len, said, e != NULL ? e->text : NULL);
+	}
+	/* It's read as if it had been in there. */
+	while (near.n > 0 && end > 0 && !(n->text[--end] == '<' && starts(
+	    n->text + end, "</svg")))
+		;
+	if (near.n > 0 && end > 0) {
+		buf_add(&b, n->text, end);
+		buf_str(&b, "<defs>");
+		buf_add(&b, near.p, near.n);
+		buf_str(&b, "</defs></svg>");
+	}
+	buf_free(&near);
+	pic = svg_read(b.n > 0 ? b.p : n->text, b.n > 0 ? b.n : n->text_len,
+	    said, e != NULL ? e->text : NULL);
+	buf_free(&b);
 	if (pic != NULL) {
 		picture_free(n->pic);
 		n->pic = pic;
@@ -972,7 +1061,7 @@ got_entry(struct entry *e, struct request *r, struct page *p)
 				if (d->pic_other != NULL && strcmp(
 				    d->pic_other, e->url) == 0 && d->style !=
 				    NULL) {
-					svg_colors(d);
+					svg_colors(p, d);
 					p->need_draw = true;
 				}
 			return;
@@ -1104,7 +1193,7 @@ style(struct page *p)
 		/* A picture in the page is colored by its style sheets. */
 		if (n->tag == TAG_svg && n->pic_own && n->style != NULL &&
 		    n->style->display != W_none)
-			svg_colors(n);
+			svg_colors(p, n);
 		/* Not for what can't be seen */
 		if (n->style != NULL && n->style->display == W_none)
 			continue;
@@ -1268,7 +1357,7 @@ page_moves(struct page *p, int64_t now)
 {
 	if (p->moves == NULL || p->need_style)
 		return;
-	switch (motions_tick(p->moves, now, &p->around, svg_colors)) {
+	switch (motions_tick(p->moves, now, &p->around, svg_colors, p)) {
 	case MOVES_NOTHING:
 		break;
 	case MOVES_LOOK:

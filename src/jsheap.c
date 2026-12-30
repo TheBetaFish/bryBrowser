@@ -591,6 +591,9 @@ js_collect(js *J)
 	js_mark_cell(J, J->no_proto);
 	js_mark_cell(J, J->global);
 	js_mark_cell(J, J->lexical);
+	js_mark(J, J->eval_fn);
+	js_mark(J, J->direct_fn);
+	js_mark(J, J->eval_out);
 	js_mark(J, J->throw_type_error);
 	js_mark(J, J->array_values);
 	js_mark(J, J->promise_ctor);
@@ -1511,6 +1514,7 @@ js_new_at(const void *base, size_t most)
 	J->most = most;
 	J->limit = (size_t)32 << 20;
 	J->registry = J->regexps = J->regexp_ctor = J->error = J->target = JS_UNDEF;
+	J->eval_fn = J->direct_fn = J->eval_out = JS_UNDEF;
 	J->throw_type_error = J->array_values = J->promise_ctor =
 	    J->array_ctor = J->regexp_exec = JS_UNDEF;
 	for (i = 0; i < 4; i++)

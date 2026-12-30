@@ -113,6 +113,15 @@ js_script(const char *name, int *n)
 	return NULL;
 }
 
+const uint32_t *
+js_script_nth(int i, int *n)
+{
+	if (i >= COUNT(scripts))
+		return NULL;
+	*n = scripts[i].n;
+	return script_runs + scripts[i].from * 2;
+}
+
 /* ---- Bits of text ---- */
 
 /* The text that a method of strings is called on */

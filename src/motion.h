@@ -28,9 +28,11 @@ struct style *motion_style(struct motions *m, struct ctx *c, struct node *n,
 
 /* What's different: nothing, only how it looks, where things are, or all of
  * the styles have to be made again */
+struct page;
 enum moves { MOVES_NOTHING, MOVES_LOOK, MOVES_PLACE, MOVES_STYLE };
 enum moves motions_tick(struct motions *m, int64_t now,
-    const struct surround *around, void (*colored)(struct node *svg));
+    const struct surround *around, void (*colored)(struct page *p,
+    struct node *svg), struct page *p);
 void motions_time(struct motions *m, int64_t now);
 /* When it's the time for that again, or 0 */
 int64_t motions_when(const struct motions *m, int64_t now);

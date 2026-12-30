@@ -608,21 +608,23 @@ text_add(struct parser *s, const char *p, const char *end, bool raw)
 static void
 split_classes(struct parser *s, struct node *n, const char *v)
 {
-	const char *list[64], *p;
+	const char *p;
+	size_t most = 0;
 
-	while (*v != '\0' && n->nclasses < COUNT(list)) {
+	/* As many as there are: some pages give one thing a hundred. */
+	for (p = v; *p != '\0'; p++)
+		if (!is_space(*p) && (p == v || is_space(p[-1])))
+			most++;
+	n->classes = arena_get(&s->d->arena, sizeof(*n->classes) * most);
+	while (*v != '\0') {
 		while (is_space(*v))
 			v++;
 		for (p = v; *p != '\0' && !is_space(*p); p++)
 			;
 		if (p > v)
-			list[n->nclasses++] = intern(v, (size_t)(p - v));
+			n->classes[n->nclasses++] = intern(v, (size_t)(p - v));
 		v = p;
 	}
-	n->classes = arena_get(&s->d->arena, sizeof(*list) *
-	    (size_t)n->nclasses);
-	if (n->nclasses > 0)
-		memcpy(n->classes, list, sizeof(*list) * (size_t)n->nclasses);
 }
 
 /* From after the name to after the >. */
@@ -1250,10 +1252,16 @@ finish(struct parser *s)
 }
 
 static void
-comment_add(struct parser *s, struct node *n)
+comment_add(struct parser *s, const char *from, const char *to)
 {
 	struct doc *d = s->d;
+	struct node *n;
 
+	if (!d->scripts)		/* nobody would see it */
+		return;
+	n = node_new(d, NODE_COMMENT);
+	n->text_len = to > from ? (size_t)(to - from) : 0;
+	n->text = arena_text(&d->arena, from, n->text_len);
 	if (s->part || now(s) != (s->in_head ? d->html : d->body))
 		append(now(s), n);
 	else if (s->where == AT_START)
@@ -1301,15 +1309,8 @@ parse(struct parser *s, const char *p, const char *end)
 				    '-') || (p[-1] == '!' && p[-2] == '-' &&
 				    p[-3] == '-')))
 					break;
-			if (d->scripts) {
-				n = node_new(d, NODE_COMMENT);
-				q = p < end ? p - (p[-1] == '!' ? 3 : 2) : p;
-				n->text_len = q > from ? (size_t)(q - from) :
-				    0;
-				n->text = arena_text(&d->arena, from,
-				    n->text_len);
-				comment_add(s, n);
-			}
+			comment_add(s, from, p < end ? p - (p[-1] == '!' ? 3 :
+			    2) : p);
 			p++;
 			continue;
 		}
@@ -1323,7 +1324,8 @@ parse(struct parser *s, const char *p, const char *end)
 			p = q + 1;
 			continue;
 		}
-		if (p[1] == '!' && starts(p, "<![CDATA[")) {
+		if (p[1] == '!' && now(s)->space != SPACE_HTML && starts(p,
+		    "<![CDATA[")) {
 			for (q = p + 9; q < end && !starts(q, "]]>"); q++)
 				;
 			text_add(s, p + 9, q, true);
@@ -1332,8 +1334,14 @@ parse(struct parser *s, const char *p, const char *end)
 		}
 		if (p[1] == '!' || p[1] == '?' || (p[1] == '/' && !(p + 2 <
 		    end && is_alpha(p[2])))) {
+			/* "<!>", "<?php ?>" and "</ b>" are comments too. */
+			const char *from = p + (p[1] == '?' ? 1 : 2);
+			bool nothing = starts(p, "</>");
+
 			while (p < end && *p != '>')
 				p++;
+			if (!nothing)
+				comment_add(s, from, p);
 			p++;
 			continue;
 		}
@@ -1369,7 +1377,7 @@ parse(struct parser *s, const char *p, const char *end)
 			if (s->part)
 				n->text = arena_text(&d->arena, n->text,
 				    n->text_len);
-			if (d->scripts && !closed) {
+			if (!closed) {
 				const char *last = q;
 
 				while (last > p && *last != '<')
@@ -1521,6 +1529,8 @@ node_element(struct doc *d, const char *name, int space)
 	n->space = (uint8_t)space;
 	n->tag = space == SPACE_HTML || strcmp(name, "svg") == 0 ?
 	    tag_of(name) : TAG_OTHER;
+	if (n->tag == TAG_template)
+		n->inside = node_new(d, NODE_FRAGMENT);
 	return n;
 }
 
@@ -1641,8 +1651,8 @@ node_copy(struct doc *d, const struct node *n, bool all)
 		/* Now the list is shared. */
 		at->own_attrs = false;
 		((struct node *)k)->own_attrs = false;
-		if (all && k->inside != NULL)
-			at->inside = node_copy(d, k->inside, true);
+		if (k->inside != NULL)
+			at->inside = node_copy(d, k->inside, all);
 		if (!all)
 			return c;
 		if (k->first != NULL) {

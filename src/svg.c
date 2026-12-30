@@ -382,7 +382,7 @@ say(struct look *l, struct span name, struct span v)
 		paint_read(v, &l->fill);
 	else if (IS("stroke"))
 		paint_read(v, &l->stroke);
-	else if (IS("color"))
+	else if (IS("color") && !same_n(v.s, v.n, "currentColor"))
 		l->has_color = css_color_plain(v, &l->color) || l->has_color;
 	else if (IS("fill-rule"))
 		l->evenodd = same_n(v.s, v.n, "evenodd");
@@ -698,8 +698,10 @@ no_show(const struct mark *t)
 	    is(t, "metadata") || is(t, "foreignObject") || is(t, "script");
 }
 
+/* How far: to the end, one element, or what's in the one around it */
+enum far { READ_ALL, READ_ONE, READ_INSIDE };
 static void read_some(struct reader *r, const char *p, const char *end,
-    const struct look *look, bool only_one, int deep);
+    const struct look *look, enum far far, int deep);
 
 /* If the element is masked or clipped, begin that. */
 static bool
@@ -746,7 +748,8 @@ mask_begin(struct reader *r, const struct mark *t, const struct look *l,
 		if (!k->alone) {
 			look_read(r, k, &plain);
 			/* Its children, up to its own end */
-			read_some(r, p, r->end, &plain, true, deep + 1);
+			read_some(r, p, r->end, &plain, READ_INSIDE,
+			    deep + 1);
 		}
 		op_add(r->s, &plain)->kind = OP_MASKED;
 		free(k);
@@ -800,11 +803,13 @@ use_find(struct reader *r, const struct mark *t, struct look *l, int deep)
 				times(l->m, m, l->m);
 			}
 			look_read(r, &k, l);
-			read_some(r, p, r->end, l, true, deep + 1);
+			if (!k.alone)
+				read_some(r, p, r->end, l, READ_INSIDE, deep +
+				    1);
 		} else {
 			while (*was != '<' && was < r->end)
 				was++;
-			read_some(r, was, r->end, l, true, deep + 1);
+			read_some(r, was, r->end, l, READ_ONE, deep + 1);
 		}
 		return;
 	}
@@ -820,11 +825,9 @@ use_read(struct reader *r, const struct mark *t, struct look *l, int deep)
 	r->end = end;
 }
 
-/* Read elements up to the end of the one around them. With only_one, up to the
- * end of the first. */
 static void
 read_some(struct reader *r, const char *p, const char *end,
-    const struct look *look, bool only_one, int deep)
+    const struct look *look, enum far far, int deep)
 {
 	struct look stack[DEEP], *l;
 	bool hidden[DEEP] = { false }, masked[DEEP] = { false };
@@ -846,9 +849,9 @@ read_some(struct reader *r, const char *p, const char *end,
 					op_add(s, &stack[at])->kind = OP_END;
 				masked[at] = false;
 				at--;
-			} else if (only_one)
+			} else if (far != READ_ALL)
 				break;
-			if (only_one && at == first)
+			if (far == READ_ONE && at == first)
 				break;
 			continue;
 		}
@@ -999,10 +1002,10 @@ read_some(struct reader *r, const char *p, const char *end,
 			op_add(s, l)->kind = OP_END;
 		if (!t->alone) {
 			at++;
-			if (first < 0 && only_one)
+			if (first < 0 && far == READ_ONE)
 				first = at - 1;
-		} else if (only_one && at == 0 && first < 0 && deep > 0 &&
-		    !is(t, "svg"))
+		} else if (far == READ_ONE && at == 0 && first < 0 && deep >
+		    0 && !is(t, "svg"))
 			break;
 	}
 	for (; at > 0; at--)
@@ -1032,7 +1035,7 @@ svg_read(const char *data, size_t n, const char *extra, const char *other)
 	/* It has to end with a zero. */
 	r.all = all = xstrndup(data, n);
 	r.end = r.all + strlen(r.all);
-	read_some(&r, r.all, r.end, &l, false, 0);
+	read_some(&r, r.all, r.end, &l, READ_ALL, 0);
 	free(all);
 	if (!r.begun || p->w <= 0 || p->h <= 0) {
 		picture_free(p);

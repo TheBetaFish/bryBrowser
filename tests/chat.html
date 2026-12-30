@@ -1,0 +1,88 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: 0BSD -->
+<!-- What large pages of chats need, that others don't -->
+<style>
+body { margin: 0 }
+.w64 { border-radius: 9px }
+#f { display: flex; width: 400px }
+.c { display: contents }
+#g { display: grid; grid-template-columns: 1fr; width: 90px }
+.h { position: relative; height: 40px; width: 90px }
+.s { position: absolute; inset: 0; z-index: -1 }
+button.u { all: unset; color: inherit }
+#u { color: red; font-size: 20px }
+#m { width: 1px }
+@media (color: 2147477350) { #m { width: 2px } }
+@media (min-aspect-ratio: 1/100) and (color) and (not (monochrome)) { #m { width: 3px } }
+@media (max-aspect-ratio: 1/100), (forced-colors: active), (display-mode: standalone) { #m { width: 4px } }
+</style>
+<body><noscript>NO SCRIPTS</noscript>
+<div id=f><div class=c style="position:absolute"><span id=a>one</span></div></div>
+<div id=g><div class=c><span id=b>two</span></div></div>
+<div class=h id=h1><span class=s id=s1></span><b id=b1 style="display:block;height:40px"></b></div>
+<div id=u>x <button class=u>B</button></div><div id=m></div>
+<pre id=out></pre>
+<script>
+let n = 0;
+const lines = [];
+const say = (...a) => lines.push(++n + ' ' + a.join(' '));
+const T = h => {
+	const t = document.createElement('template');
+	t.innerHTML = h;
+	return [t.innerHTML, t.content.childNodes.length,
+		t.content.firstChild?.nodeName, t.childNodes.length].join(' ');
+};
+(async () => {
+	say(T('<li>a'));
+	say(T('<!>'), T('<!x>'), T('<?php x ?>'), T('a</>b</ c>d'));
+	const t = document.createElement('template');
+	t.content.append('in');
+	say(t.cloneNode(true).content.textContent, t.cloneNode(false).content
+		.childNodes.length);
+
+	const d = document.createElement('div');
+	d.className = Array.from({ length: 200 }, (_, i) => 'w' + i).join(' ');
+	document.body.append(d);
+	say(d.classList.length, getComputedStyle(d).borderRadius,
+		d.matches('.w199'));
+
+	const S = getComputedStyle, q = i => document.getElementById(i);
+	say(S(q('a')).display, S(q('b')).display, q('b').offsetWidth,
+		S(document.querySelector('.c')).display);
+	say(document.elementFromPoint(5, q('h1').offsetTop + 5).id);
+	const u = S(document.querySelector('.u'));
+	say(u.display, u.color, u.fontSize, u.borderTopWidth, u.paddingLeft,
+		CSS.supports('all', 'unset'));
+	say(S(q('m')).width, S(document.querySelector('noscript')).display,
+		matchMedia('(scripting)').matches);
+
+	const r = document.documentElement;
+	for (let i = 0; i < 700; i++)
+		r.style.setProperty('--v' + i, i + 'px');
+	d.style.width = 'var(--v699)';
+	say(r.style.length, S(r).getPropertyValue('--v699'), S(d).width);
+	let changes = 0;
+	const o = new MutationObserver(l => changes += l.length);
+	o.observe(r, { attributes: true });
+	r.style.setProperty('--v3', '3px');
+	r.style.setProperty('--v4', '5px');
+	await 0;
+	say(changes, r.style.getPropertyValue('--v4'));
+
+	const L = (x, o) => new Intl.Locale(x, o);
+	say(L('zh-TW').maximize(), L('en-Latn-US').minimize(), L('ar')
+		.textInfo.direction, L('ja', { region: 'jp' }));
+	say(L('en-us-u-ca-buddhist-hc-h12'), L('en-US-u-nu-thai')
+		.numberingSystem);
+	const seen = new Promise(f => new PerformanceObserver(l => f(l
+		.getEntries().map(e => e.name + ':' + e.entryType).join()))
+		.observe({ entryTypes: ['mark', 'measure'] }));
+	performance.mark('one');
+	const e = performance.measure('all', { start: 1, duration: 3 });
+	say(e.duration, await seen);
+	say(performance.getEntriesByType('navigation')[0].type);
+	document.getElementById('out').textContent = lines.join('\n');
+})().catch(e => {
+	document.getElementById('out').textContent = '1 wrong ' + e + e.stack;
+});
+</script>

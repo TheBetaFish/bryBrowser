@@ -132,6 +132,8 @@ struct style {
 	/* From here on there are addresses. */
 	const char *transform, *rotate, *scale, *filter, *clip_path;
 	const struct style *clip_from;	/* its background is in the letters */
+	bool items;			/* a flex box or grid holds what's in
+					 * it */
 	const char *bg_image, *bg_place, *bg_sizes, *bg_repeats;	/* lists */
 	const struct back *back;	/* the same, ready to use; top first */
 	int nback;
@@ -143,6 +145,7 @@ struct style {
 	const char *svg_fill, *svg_stroke;	/* for pictures inside */
 	const char *grid_columns, *grid_rows, *grid_areas;
 	const char *column_start, *column_end, *row_start, *row_end, *area;
+	const char *isolation, *will_change, *contain, *mixed;
 	/* What moves, and how */
 	const char *trans_props, *trans_times, *trans_waits, *trans_eases;
 	const char *anim_names, *anim_times, *anim_waits, *anim_eases;
