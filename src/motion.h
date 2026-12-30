@@ -1,0 +1,51 @@
+/* SPDX-License-Identifier: 0BSD */
+/* Transitions and animations */
+#ifndef MOTION_H
+#define MOTION_H
+
+#include "css.h"
+
+struct ctx;
+
+/* Something that scripts can hear of */
+struct moved {
+	struct node *node;
+	const char *type;		/* like "animationend" */
+	const char *name;		/* the property or the animation */
+	float after;			/* ms */
+	int id;				/* of one that a script made, or 0 */
+};
+
+struct motions *motions_new(void);
+void motions_free(struct motions *m);
+bool motions_any(const struct motions *m);
+
+/* For css_style: now they begin to get their styles, and one has its new one.
+ * Gives the one to use. What it had before can be NULL. */
+void motion_begin(struct motions *m, struct sheet *const *sheets, int n);
+struct style *motion_style(struct motions *m, struct ctx *c, struct node *n,
+    char pseudo, const struct style *was);
+
+/* What's different: nothing, only how it looks, where things are, or all of
+ * the styles have to be made again */
+enum moves { MOVES_NOTHING, MOVES_LOOK, MOVES_PLACE, MOVES_STYLE };
+enum moves motions_tick(struct motions *m, int64_t now,
+    const struct surround *around, void (*colored)(struct node *svg));
+void motions_time(struct motions *m, int64_t now);
+/* When it's the time for that again, or 0 */
+int64_t motions_when(const struct motions *m, int64_t now);
+/* The next thing that happened. False if there's none */
+bool motions_next(struct motions *m, struct moved *e);
+bool motions_said(const struct motions *m);	/* there's something */
+void motions_gone(struct motions *m, const struct node *n);
+
+/* A script's: the frames are the inside of @keyframes, the way is like a value
+ * of "animation" without a name. */
+int motion_add(struct motions *m, struct node *n, const char *frames,
+    const char *way);
+/* what: 'p' play, 's' stop for a while, 'e' go to the end, 'c' cancel, 't' go
+ * to that time, 'r' at that speed; or 'g', which only asks. Gives the time, or
+ * -1 if it's gone. */
+float motion_do(struct motions *m, int id, char what, float value);
+
+#endif

@@ -206,6 +206,8 @@ doc_drop(struct page *p)
 	p->nused = 0;
 	layout_free(p->layout);
 	p->layout = NULL;
+	motions_free(p->moves);
+	p->moves = NULL;
 	arena_free(&p->styles);
 	doc_free(p->doc);
 	p->doc = NULL;
@@ -216,7 +218,7 @@ doc_drop(struct page *p)
 	free(p->found);
 	p->found = NULL;
 	p->nfound = 0;
-	p->focus = p->hover = NULL;
+	p->focus = p->hover = p->pressed = NULL;
 	p->selected = false;
 	free(p->refresh_url);
 	p->refresh_url = NULL;
@@ -1276,14 +1278,19 @@ style(struct page *p)
 	struct sheet **s = xmalloc(sizeof(*s) * (size_t)(p->nslots + 1));
 	struct node *n;
 	int k = 0;
+	struct arena old = p->styles;	/* to see what's different */
 
 	layout_free(p->layout);
 	p->layout = NULL;
-	arena_free(&p->styles);
+	if (p->moves == NULL)
+		p->moves = motions_new();
+	motions_time(p->moves, now_ms());
+	memset(&p->styles, 0, sizeof(p->styles));
 	sheets_sort(p);
 	sheets_in_order(p, -1, s, &k);
 	p->around = (struct surround){ p->w, p->h, p->zoom, about.dark };
-	css_style(p->doc, s, k, &p->around, &p->styles, page_was);
+	css_style(p->doc, s, k, &p->around, &p->styles, p->moves, page_was);
+	arena_free(&old);
 	p->dark = css_dark(p->doc);
 	free(s);
 	for (n = p->doc->root; n != NULL; n = node_next(n, NULL)) {
@@ -1383,6 +1390,29 @@ page_flush(struct page *p, bool layout)
 	p->nfound = 0;
 }
 
+/* What moves is somewhere else by now. */
+void
+page_moves(struct page *p, int64_t now)
+{
+	if (p->moves == NULL || p->need_style)
+		return;
+	switch (motions_tick(p->moves, now, &p->around, svg_colors)) {
+	case MOVES_NOTHING:
+		break;
+	case MOVES_LOOK:
+		if (!p->need_layout && p->layout != NULL)
+			layout_items(p->layout, p->w, p->h);
+		p->need_draw = p->laid = true;
+		break;
+	case MOVES_PLACE:
+		p->need_layout = p->soon = true;
+		break;
+	case MOVES_STYLE:
+		p->need_style = p->soon = true;
+		break;
+	}
+}
+
 bool
 page_ready(struct page *p, int64_t now)
 {
@@ -1408,6 +1438,15 @@ page_ready(struct page *p, int64_t now)
 		free(url);
 	}
 	p->need_draw = false;
+	if (p->moves != NULL && !p->need_style) {
+		int64_t t = motions_when(p->moves, now);
+
+		if (t > 0 && t <= now) {
+			page_moves(p, now);
+			drawn = drawn || p->need_draw;
+			p->need_draw = false;
+		}
+	}
 	if (p->doc == NULL || (!p->need_style && !p->need_layout))
 		return drawn;
 	/* Wait for the style sheets, but not forever. */
@@ -1455,6 +1494,12 @@ page_when(const struct page *p)
 		t = p->next;
 	if (p->refresh_at > 0 && (t == 0 || p->refresh_at < t))
 		t = p->refresh_at;
+	if (p->moves != NULL && !p->need_style) {
+		int64_t s = motions_when(p->moves, now_ms());
+
+		if (s > 0 && (t == 0 || s < t))
+			t = s;
+	}
 	if (p->world != NULL) {
 		int64_t s = world_when(p->world);
 
@@ -1724,9 +1769,12 @@ bool
 page_where(const struct page *p, const struct node *n, float *x, float *y)
 {
 	bool fixed;
+	float r[4];
 
-	if (p->layout == NULL || !layout_seen(n, x, y, &fixed))
+	if (p->layout == NULL || !layout_rect(n, r, &fixed))
 		return false;
+	*x = r[0];
+	*y = r[1];
 	if (!fixed) {
 		*x -= p->x;
 		*y -= p->y;
@@ -1877,6 +1925,8 @@ page_gone(struct page *p, struct node *n)
 		p->hover = NULL;
 	if (n == p->pressed)
 		p->pressed = NULL;
+	if (n->moves && p->moves != NULL)
+		motions_gone(p->moves, n);
 	if ((n->tag == TAG_style || n->tag == TAG_link) && (i = slot_of(p,
 	    n)) >= 0)
 		slot_drop(p, i);
@@ -2088,6 +2138,35 @@ page_push(struct page *p, const char *url, const char *state, bool replace)
 	visit(url);
 }
 
+/* Make the styles again if there are rules for that. */
+static void
+cares(struct page *p, const struct node *was, const struct node *is, char what)
+{
+	struct sheet **s = xmalloc(sizeof(*s) * (size_t)(p->nslots + 1));
+	const struct node *n, *other;
+	int k = 0, i, round;
+
+	sheets_in_order(p, -1, s, &k);
+	for (round = 0; round < 2; round++)
+		for (n = round == 0 ? was : is; n != NULL; n = n->parent) {
+			/* Is it the same for this one as before? */
+			for (other = round == 0 ? is : was; other != NULL &&
+			    other != n; other = other->parent)
+				;
+			if (other != NULL)
+				break;
+			for (i = 0; n->type == NODE_ELEMENT && i < k; i++)
+				if (css_cares(s[i], n, what)) {
+					p->need_style = p->soon = true;
+					free(s);
+					return;
+				}
+			if (what == 'f')
+				break;
+		}
+	free(s);
+}
+
 void
 page_focus(struct page *p, struct node *n)
 {
@@ -2102,8 +2181,8 @@ page_focus(struct page *p, struct node *n)
 		was->focused = false;
 	if (n != NULL)
 		n->focused = true;
-	if (p->focus_rules)
-		p->need_style = p->soon = true;
+	cares(p, was, n, 'f');
+	cares(p, was, n, 'w');
 	if (p->world == NULL)
 		return;
 	if (was != NULL) {
@@ -2173,9 +2252,8 @@ page_over(struct page *p, struct node *n)
 		return;
 	mark_up(p->hover, false, false);
 	mark_up(n, true, false);
+	cares(p, p->hover, n, 'h');
 	p->hover = n;
-	if (p->over_rules)
-		p->need_style = p->soon = true;
 }
 
 void
@@ -2185,7 +2263,6 @@ page_press(struct page *p, struct node *n)
 		return;
 	mark_up(p->pressed, false, true);
 	mark_up(n, true, true);
+	cares(p, p->pressed, n, 'a');
 	p->pressed = n;
-	if (p->down_rules)
-		p->need_style = p->soon = true;
 }

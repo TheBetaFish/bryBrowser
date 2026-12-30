@@ -5,7 +5,8 @@
 (function ($, window) {
 'use strict';
 const { defineProperty, defineProperties, getOwnPropertyNames, setPrototypeOf,
-	getPrototypeOf, assign, create, freeze } = Object;
+	getPrototypeOf, getOwnPropertyDescriptor, assign, create, freeze }
+	= Object;
 const { isArray, from: list } = Array;
 const AP = Array.prototype;
 const own = Function.prototype.call.bind(Object.prototype.hasOwnProperty);
@@ -13,7 +14,8 @@ const text = v => `${v}`;
 const nothing = () => {};
 
 const ON = Symbol('on'), LISTEN = Symbol('listen'), WATCH = Symbol('watch'),
-	KEEP = Symbol('keep'), CUSTOM = Symbol('custom'), TRUSTED = Symbol('own');
+	KEEP = Symbol('keep'), CUSTOM = Symbol('custom'), TRUSTED = Symbol('own'),
+	FRAMES = Symbol('frames');
 
 // ---- Defining things ----
 
@@ -1297,8 +1299,16 @@ class Element extends Node {
 		return Promise.reject(new TypeError('Not possible.'));
 	}
 	requestPointerLock() {}
-	animate(frames, how) { return new Animation(this, frames, how); }
-	getAnimations() { return []; }
+	animate(frames, how) {
+		const a = new Animation(new KeyframeEffect(this, frames, how));
+		a.id = how?.id ?? '';
+		a.play();
+		return a;
+	}
+	getAnimations() {
+		return [...playing.values()].filter(a => a.effect.target ===
+			this);
+	}
 }
 for (const k of ['role', ...['Atomic', 'AutoComplete', 'Busy', 'Checked',
 	'ColCount', 'ColIndex', 'ColSpan', 'Current', 'Description',
@@ -1321,49 +1331,224 @@ for (const k of ['role', ...['Atomic', 'AutoComplete', 'Busy', 'Checked',
 mix(Element, parents, kids);
 mix(CharacterData, kids);
 
-// The end of it, at once: nothing moves in between yet.
-class Animation extends EventTarget {
+// Animations by scripts: they're made into the inside of @keyframes.
+const playing = new Map();
+const dashed = k => k === 'cssFloat' ? 'float' : k === 'cssOffset' ? 'offset' :
+	k.startsWith('--') ? k : k.replace(/[A-Z]/g, '-$&').toLowerCase();
+class KeyframeEffect {
 	constructor(el, frames, how) {
+		this.target = el;
+		this.pseudoElement = null;
+		this.composite = 'replace';
+		this.setKeyframes(frames);
+		hidden(this, KEEP, { delay: 0, endDelay: 0, fill: 'auto',
+			iterationStart: 0, iterations: 1, duration: 'auto',
+			direction: 'normal', easing: 'linear', ...typeof how ===
+			'number' ? { duration: how } : how });
+	}
+	setKeyframes(frames) {
+		let all = [];
+		if (frames && typeof frames[Symbol.iterator] === 'function')
+			all = list(frames, f => ({ ...f }));
+		else if (frames)
+			for (const k of Object.keys(frames)) {
+				if (['offset', 'easing', 'composite'].includes(
+					k))
+					continue;
+				const v = [frames[k]].flat();
+				v.forEach((x, i) => {
+					const at = v.length > 1 ? i / (v.length
+						- 1) : 1;
+					let f = all.find(f => f.offset === at);
+					if (!f)
+						all.push(f = { offset: at });
+					f[k] = x;
+				});
+			}
+		if (frames?.easing && !all.some(f => f.easing))
+			all.forEach(f => { f.easing = [frames.easing].flat()[
+				0]; });
+		const n = all.length;
+		all.forEach((f, i) => {
+			f.offset ??= n === 1 ? 1 : i === 0 ? 0 : i === n - 1 ?
+				1 : null;
+		});
+		for (let i = 1; i < n; i++)
+			if (all[i].offset === null) {
+				let k = i;
+				while (all[k].offset === null)
+					k++;
+				all[i].offset = all[i - 1].offset + (+all[k]
+					.offset - all[i - 1].offset) / (k - i +
+					1);
+			}
+		all.sort((a, b) => a.offset - b.offset);
+		hidden(this, FRAMES, all);
+	}
+	getKeyframes() {
+		return this[FRAMES].map(f => ({ easing: 'linear', composite:
+			'auto', computedOffset: f.offset, ...f }));
+	}
+	getTiming() { return { ...this[KEEP] }; }
+	getComputedTiming() {
+		const w = this[KEEP], d = +w.duration || 0;
+		return { ...w, duration: d, fill: w.fill === 'auto' ? 'none' :
+			w.fill, activeDuration: d * w.iterations, endTime:
+			w.delay + d * w.iterations + w.endDelay };
+	}
+	updateTiming(w) { assign(this[KEEP], w); }
+	get _text() {
+		return this[FRAMES].map(f => `${f.offset * 100}% {` +
+			Object.keys(f).filter(k => k !== 'offset' && k !== 'composite' && f[
+			k] !== null && f[k] !== undefined).map(k => k ===
+			'easing' ? `animation-timing-function: ${f[k]}` :
+			`${dashed(k)}: ${f[k]}`).join('; ') + '}').join('\n');
+	}
+}
+class Animation extends EventTarget {
+	#id = 0;
+	#state = 'idle';
+	#rate = 1;
+	#done;
+	#at = null;
+	#began = 0;
+	constructor(effect = null) {
 		super();
-		const ms = typeof how === 'number' ? how : (+how?.duration ||
-			0) * (how?.iterations === Infinity ? 1 :
-			how?.iterations ?? 1) + (how?.delay ?? 0);
-		this.playState = 'running';
-		this.effect = { target: el, getTiming: () => how, getKeyframes:
-			() => frames };
-		this.currentTime = 0;
-		this.finished = new Promise(r => { hidden(this, '_', r); });
-		if (how?.iterations !== Infinity)
-			window.setTimeout(() => this.finish(), ms);
-		const fill = how?.fill;
-		if ((fill === 'forwards' || fill === 'both') && frames) {
-			const last = isArray(frames) ? frames[frames.length -
-				1] : Object.fromEntries(Object.entries(frames)
-				.map(([k, v]) => [k, isArray(v) ? v[v.length -
-				1] : v]));
-			for (const k in last)
-				if (!['offset', 'easing', 'composite']
-					.includes(k))
-					el.style?.setProperty(k.replace(
-						/[A-Z]/g, '-$&').toLowerCase(),
-						last[k]);
+		this.effect = effect;
+		this.id = '';
+		this.timeline = document.timeline;
+		this.#wait();
+	}
+	#wait() {
+		const p = this.finished = new Promise((ok, no) => {
+			this.#done = [ok, no];
+		});
+		p.catch(nothing);
+		this.ready = Promise.resolve(this);
+	}
+	get playState() { return this.#state; }
+	get pending() { return false; }
+	get replaceState() { return 'active'; }
+	get playbackRate() { return this.#rate; }
+	set playbackRate(v) {
+		this.#rate = +v;
+		if (this.#id && v > 0)
+			$.moving(this.#id, 'r', +v);
+	}
+	updatePlaybackRate(v) { this.playbackRate = v; }
+	get startTime() { return this.#state === 'running' ? this.#began :
+		null; }
+	get currentTime() {
+		if (this.#state === 'idle')
+			return this.#at;
+		const t = this.#id ? $.moving(this.#id, 'g') : -1;
+		return this.#state === 'finished' || t < 0 ? this.#at ??
+			this.effect?.getComputedTiming().endTime ?? 0 : t;
+	}
+	set currentTime(v) {
+		this.#at = v;
+		if (this.#state === 'idle')
+			return;
+		$.moving(this.#id, 't', +v);
+		if (this.#state === 'finished' && v < this.effect
+			.getComputedTiming().endTime)
+			this.#state = 'running';
+	}
+	play() {
+		if (this.#state === 'running')
+			return;
+		if (this.#state === 'finished')
+			this.#wait();
+		const paused = this.#state === 'paused';
+		this.#state = 'running';
+		if (paused) {
+			$.moving(this.#id, 'p');
+			return;
 		}
+		if (this.#id)
+			$.moving(this.#id, 'c');
+		this.#at = null;
+		this.#began = performance.now();
+		const e = this.effect, w = e?.getComputedTiming();
+		if (!e?.target)
+			return;
+		const back = this.#rate < 0;
+		let way = w.direction;
+		if (back)
+			way = { normal: 'reverse', reverse: 'normal', alternate:
+				'alternate-reverse' }[way] ?? 'alternate';
+		let frames = e._text;
+		if (w.easing !== 'linear')
+			// One curve for all of it is close to one for each.
+			frames = frames.replace(/% \{(?!animation-timing)/g,
+				`% {animation-timing-function: ${w.easing}; `);
+		this.#id = $.animate(e.target, frames, `${w.duration} ${w.delay
+			} ${w.iterations === Infinity ? 'infinite' :
+			w.iterations} ${way} ${w.fill}`);
+		if (Math.abs(this.#rate) !== 1)
+			$.moving(this.#id, 'r', Math.abs(this.#rate));
+		playing.set(this.#id, this);
+	}
+	pause() {
+		if (this.#state === 'idle')
+			this.play();
+		if (this.#state === 'finished')
+			return;
+		this.#state = 'paused';
+		$.moving(this.#id, 's');
+	}
+	reverse() {
+		this.#rate = -this.#rate;
+		const was = this.#state;
+		if (was === 'running' || was === 'paused') {
+			const all = this.effect.getComputedTiming().endTime,
+				at = this.currentTime;
+			this.#state = 'idle';
+			this.play();
+			$.moving(this.#id, 't', Math.max(all - at, 0));
+		} else
+			this.play();
 	}
 	finish() {
-		if (this.playState === 'finished' || this.playState === 'idle')
+		if (this.#state === 'finished' || this.#state === 'idle')
 			return;
-		this.playState = 'finished';
-		this._(this);
-		dispatch(this, new Event('finish'), true);
+		$.moving(this.#id, 'e');
+		this._end();
+	}
+	_end() {
+		if (this.#state === 'finished' || this.#state === 'idle')
+			return;
+		this.#state = 'finished';
+		const fill = this.effect.getComputedTiming().fill;
+		if (fill !== 'forwards' && fill !== 'both')
+			playing.delete(this.#id);
+		this.#done[0](this);
+		soon(() => dispatch(this, new Event('finish'), true));
 	}
 	cancel() {
-		if (this.playState === 'finished')
+		if (this.#state === 'idle')
 			return;
-		this.playState = 'idle';
-		dispatch(this, new Event('cancel'), true);
+		const was = this.#state;
+		this.#state = 'idle';
+		$.moving(this.#id, 'c');
+		playing.delete(this.#id);
+		this.#id = 0;
+		if (was !== 'finished')
+			this.#done[1](new DOMException('It was canceled.',
+				'AbortError'));
+		this.#wait();
+		soon(() => dispatch(this, new Event('cancel'), true));
 	}
-	play() {} pause() {} reverse() {} commitStyles() {} persist() {}
-	updatePlaybackRate() {}
+	commitStyles() {
+		const el = this.effect.target, now = window.getComputedStyle(el);
+		for (const f of this.effect[FRAMES])
+			for (const k in f)
+				if (!['offset', 'easing', 'composite']
+					.includes(k))
+					el.style.setProperty(dashed(k), now
+						.getPropertyValue(dashed(k)));
+	}
+	persist() {}
 }
 handlers(Animation.prototype, ['finish', 'cancel']);
 
@@ -1585,8 +1770,8 @@ class HTMLElement extends Element {
 				return p;
 		return null;
 	}
-	get offsetWidth() { return Math.round($.box(this)?.[2] ?? 0); }
-	get offsetHeight() { return Math.round($.box(this)?.[3] ?? 0); }
+	get offsetWidth() { return Math.round($.box(this)?.[6] ?? 0); }
+	get offsetHeight() { return Math.round($.box(this)?.[7] ?? 0); }
 	get offsetLeft() { return offset(this, 0); }
 	get offsetTop() { return offset(this, 1); }
 	click() {
@@ -1621,8 +1806,9 @@ function offset(el, i) {
 	const p = el.offsetParent, q = p && $.box(p);
 	if (!q || (p === document.body && $.style(p, true).position ===
 		'static'))
-		return Math.round(b[i] + $.window(false)[2 + i]);
-	return Math.round(b[i] - q[i] - $.size(p, i) + $.size(p, 6 + i));
+		return Math.round(b[4 + i] + $.window(false)[2 + i]);
+	return Math.round(b[4 + i] - q[4 + i] - $.size(p, i) + $.size(p, 6 +
+		i));
 }
 function innerText(n, out) {
 	for (const k of n.childNodes) {
@@ -1831,13 +2017,13 @@ const Img = element('HTMLImageElement', 'img', HTMLElement, {
 	get currentSrc() { return $.picture(this)[3] ?? this.src; },
 	get width() {
 		const b = $.box(this);
-		return b ? Math.round(b[2]) : parseInt(this.getAttribute(
+		return b ? Math.round(b[6]) : parseInt(this.getAttribute(
 			'width')) || $.picture(this)[0];
 	},
 	set width(v) { this.setAttribute('width', Math.trunc(+v) || 0); },
 	get height() {
 		const b = $.box(this);
-		return b ? Math.round(b[3]) : parseInt(this.getAttribute(
+		return b ? Math.round(b[7]) : parseInt(this.getAttribute(
 			'height')) || $.picture(this)[1];
 	},
 	set height(v) { this.setAttribute('height', Math.trunc(+v) || 0); },
@@ -3816,7 +4002,7 @@ class ResizeObserver {
 		const all = [];
 		for (const [el, was] of this.#at) {
 			const b = el.isConnected ? $.box(el) : null;
-			const w = b?.[2] ?? 0, h = b?.[3] ?? 0;
+			const w = b?.[6] ?? 0, h = b?.[7] ?? 0;
 			if (was ? was[0] === w && was[1] === h : !b)
 				continue;
 			this.#at.set(el, [w, h]);
@@ -5647,6 +5833,7 @@ const doctype = $.quirks ? null : new DocumentType('html');
 
 give(Node, CharacterData, Text, CDATASection, Comment, Attr, NamedNodeMap,
 	DOMTokenList, DOMRectReadOnly, DOMRect, DOMPoint, Element, Animation,
+	KeyframeEffect,
 	DocumentFragment, ShadowRoot, CustomElementRegistry, HTMLElement,
 	DOMStringMap, ...Object.values(html), ValidityState,
 	HTMLOptionsCollection, HTMLFormControlsCollection, SVGElement,
@@ -6081,6 +6268,10 @@ function fire(type, target, other, x, y, button, buttons, detail, m, key, code,
 			propertyName: key, elapsedTime: detail / 1000 }));
 	case 'animationend': case 'animationstart': case 'animationiteration':
 	case 'animationcancel':
+		if (code) {
+			playing.get(code)?._end();
+			return true;
+		}
 		return send(new AnimationEvent(type, { bubbles: true,
 			animationName: key, elapsedTime: detail / 1000 }));
 	default:

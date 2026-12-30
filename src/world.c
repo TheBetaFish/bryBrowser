@@ -440,6 +440,7 @@ laid(js *J, void *with)
 bool
 world_work(struct world *w, int64_t now)
 {
+	struct moved e;
 	int64_t limit = now_ms() + AT_ONCE;
 	bool did = false, failed;
 	struct node *n;
@@ -468,6 +469,14 @@ world_work(struct world *w, int64_t now)
 			break;
 	}
 	now = now_ms();
+	while (!w->dead && w->p->moves != NULL && motions_next(w->p->moves,
+	    &e)) {
+		struct happening h = { .type = e.type, .at = e.node, .key =
+		    e.name, .clicks = (int)e.after, .code = e.id };
+
+		world_event(w, &h);
+		did = true;
+	}
 	if (!w->dead && w->p->resized) {
 		w->p->resized = false;
 		world_colors(w);

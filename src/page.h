@@ -7,6 +7,7 @@
 #include "net.h"
 #include "paint.h"
 #include "picture.h"
+#include "motion.h"
 
 /* A picture or a style sheet. It's kept for a while after it was used. */
 struct entry {
@@ -94,7 +95,7 @@ struct page {
 	bool stale;		/* the layout's styles aren't there any more */
 	bool resized, lit;	/* scripts have to hear of it */
 	bool told;		/* that the scripts were stopped */
-	bool over_rules, down_rules, focus_rules;	/* :hover and so on */
+	struct motions *moves;		/* or NULL */
 	int cost;		/* ms, the last time */
 	int64_t turn;		/* of its scripts, while it isn't seen */
 	bool laid;		/* things may be elsewhere: for scripts */
@@ -159,6 +160,7 @@ bool page_busy(const struct page *p);
 /* Something came from the network. */
 void page_got(struct request *r, struct page *const *all, int n);
 /* Style and lay out what changed. True if it has to be drawn. */
+void page_moves(struct page *p, int64_t now);
 bool page_ready(struct page *p, int64_t now);
 int64_t page_when(const struct page *p);	/* the next thing to do, or 0 */
 void page_size(struct page *p, float w, float h, float zoom);

@@ -103,21 +103,26 @@ struct style {
 	int order, z;
 	uint32_t color, bg, border_color[4], deco_color;
 	uint32_t fill;		/* of the letters, or COLOR_CURRENT */
-	float blur;
 	uint8_t bg_clip;
-	const struct style *clip_from;	/* its background is in the letters */
+	bool turns;		/* the transform does more than moving */
+	bool stacks;		/* what's in it is one thing for the others */
+	bool one_sided, deep;	/* backface-visibility, transform-style */
 	struct len line_height, valign_by;
 	struct len margin[4], padding[4], inset[4], radius[4];
 	struct len width, height, min_width, max_width, min_height, max_height;
 	struct len basis, gap_row, gap_column, indent, letter;
-	struct len move_x, move_y;	/* transform */
+	struct len move_x, move_y;	/* transform, if it only moves things */
 	struct len also_x, also_y;	/* translate */
+	struct len origin_x, origin_y;	/* what it turns around */
 	struct len spacing_x, spacing_y;
 	struct {
 		bool on;
 		float x, y, blur, spread;
 		uint32_t color;
 	} shadow;
+	/* From here on there are addresses. */
+	const char *transform, *rotate, *scale, *filter, *clip_path;
+	const struct style *clip_from;	/* its background is in the letters */
 	const char *bg_image, *bg_place, *bg_sizes, *bg_repeats;	/* lists */
 	const struct back *back;	/* the same, ready to use; top first */
 	int nback;
@@ -126,8 +131,20 @@ struct style {
 	const char *svg_fill, *svg_stroke;	/* for pictures inside */
 	const char *grid_columns, *grid_rows, *grid_areas;
 	const char *column_start, *column_end, *row_start, *row_end, *area;
+	/* What moves, and how */
+	const char *trans_props, *trans_times, *trans_waits, *trans_eases;
+	const char *anim_names, *anim_times, *anim_waits, *anim_eases;
+	const char *anim_counts, *anim_ways, *anim_fills, *anim_stops;
 	const struct vars *vars;
+	const struct style *base;	/* this one is moving: what it would
+					 * be otherwise */
 };
+
+/* A turned, scaled... box: where a point (x, y) of it goes, as { a, b, c, d,
+ * e, f } like in CSS, around its top left corner. The depth is for things that
+ * have a back: 16 numbers, or NULL. */
+void css_matrix(const struct style *st, float w, float h, float *m,
+    float *deep);
 
 struct sheet;
 
@@ -147,8 +164,9 @@ const char *css_import(const struct sheet *s, int i, const char **media);
 const char *css_base(const struct sheet *s);
 
 /* Give every element its style. The memory is the arena's. */
+struct motions;
 void css_style(struct doc *d, struct sheet *const *sheets, int n,
-    const struct surround *around, struct arena *a,
+    const struct surround *around, struct arena *a, struct motions *moving,
     bool (*visited)(const char *url));
 /* The style of a box that no element stands for */
 struct style *css_plain(const struct style *parent, struct arena *a,
@@ -208,7 +226,11 @@ bool css_query_fits(const struct query *q, const struct doc *d,
     const struct node *n, const struct node *scope);
 /* Is there such a property? */
 bool css_known(const char *name);
+/* Could a style be different if the mouse is over that element (h), it's pressed
+ * (a), or it or something in it has the focus (f, w)? */
+bool css_cares(const struct sheet *s, const struct node *n, char what);
 /* The style's value for a property, as text. False if there's nothing. */
+void number_say(struct buf *b, float v);
 bool css_value(const struct style *st, const char *name, float zoom,
     struct buf *out);
 /* From edit.c: what fields are like now */

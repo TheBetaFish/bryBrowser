@@ -1801,6 +1801,17 @@ style_set(js *J, struct js_obj *o, jsv key, jsv v)
 const struct js_host_class style_class = { "CSSStyleDeclaration", style_get,
 	style_set, NULL, NULL, NULL, NULL };
 
+/* What moves is where it should be at this moment. */
+static void
+in_time(struct page *p)
+{
+	int64_t t;
+
+	if (p->moves != NULL && !p->need_style && (t = motions_when(p->moves,
+	    now_ms())) > 0 && t <= now_ms())
+		page_moves(p, now_ms());
+}
+
 static jsv
 looks_value(js *J, struct js_host *h, const char *name)
 {
@@ -1812,6 +1823,7 @@ looks_value(js *J, struct js_host *h, const char *name)
 
 	if (!dom_connected(w, e))
 		return js_text(J, "");
+	in_time(w->p);
 	page_flush(w->p, false);
 	st = h->v == JS_UNDEF ? page_style(w->p, e) : js_same_text(J, h->v,
 	    js_text(J, "before")) ? e->before : e->after;
@@ -1861,6 +1873,62 @@ looks_value(js *J, struct js_host *h, const char *name)
 			return js_join(J, js_text(J, js_num_text(roundf(v /
 			    zoom * 1000) / 1000.0, s)), js_text(J, "px"));
 		}
+	}
+	if ((strcmp(name, "left") == 0 || strcmp(name, "top") == 0 ||
+	    strcmp(name, "right") == 0 || strcmp(name, "bottom") == 0) &&
+	    h->v == JS_UNDEF && st->position != W_static_ && st->position !=
+	    W_sticky && e->box != NULL && e->box->from != NULL) {
+		const struct box *x = e->box, *in = x->from;
+		bool wide = *name == 'l' || *name == 'r', second = *name == 'r'
+		    || *name == 'b', rel = st->position == W_relative;
+		int side = wide ? second ? 1 : 3 : second ? 2 : 0;
+		float all = wide ? in->w - in->border[1] - in->border[3] :
+		    in->h - in->border[0] - in->border[2], v;
+		struct len l = st->inset[side], o = st->inset[(side + 2) % 4];
+
+		if (rel)
+			all -= wide ? in->padding[1] + in->padding[3] :
+			    in->padding[0] + in->padding[2];
+		if (l.word == W_length)
+			v = len_px(l, all);
+		else if (rel)
+			v = o.word == W_length ? -len_px(o, all) : 0;
+		else {
+			v = (wide ? x->x - in->border[3] - x->margin[3] : x->y -
+			    in->border[0] - x->margin[0]);
+			if (second)
+				v = all - v - (wide ? x->w + x->margin[1] +
+				    x->margin[3] : x->h + x->margin[0] +
+				    x->margin[2]);
+		}
+		number_say(&b, roundf(v / zoom * 1000) / 1000);
+		buf_str(&b, "px");
+		return js_text_buf(J, &b);
+	}
+	if (strcmp(name, "transform") == 0 && st->transform != NULL) {
+		struct style only = *st;
+		float m[6], bw = 0, bh = 0;
+		int i;
+
+		page_flush(w->p, true);
+		if (e->box != NULL) {
+			bw = e->box->w;
+			bh = e->box->h;
+		}
+		only.rotate = only.scale = NULL;
+		only.origin_x = only.origin_y = (struct len){ .word =
+		    W_length };
+		css_matrix(&only, bw, bh, m, NULL);
+		m[4] /= zoom;
+		m[5] /= zoom;
+		buf_str(&b, "matrix(");
+		for (i = 0; i < 6; i++) {
+			char s[40];
+
+			buf_printf(&b, "%s%s", js_num_text(round((double)m[i] *
+			    1e5) / 1e5, s), i < 5 ? ", " : ")");
+		}
+		return js_text_buf(J, &b);
 	}
 	css_value(st, name, zoom, &b);
 	return js_text_buf(J, &b);
@@ -1980,24 +2048,67 @@ FN(style_length)
 /* ---- Where things are ---- */
 
 /* [x, y, width, height] in the window, or null if it isn't shown */
+/* animate(element, frames, "time wait count way fill") */
+FN(fn_animate)
+{
+	W;
+	struct node *e = want_node(J, ARG(0));
+	const char *frames = js_utf8(J, js_to_str(J, ARG(1)), NULL), *way =
+	    js_utf8(J, js_to_str(J, ARG(2)), NULL);
+
+	(void)self;
+	if (w->p->moves == NULL)
+		w->p->moves = motions_new();
+	motions_time(w->p->moves, now_ms());
+	w->p->need_style = w->p->soon = true;
+	return js_num(motion_add(w->p->moves, e, frames, way));
+}
+
+/* moving(id, what, value) */
+FN(fn_moving)
+{
+	W;
+	const char *what = js_utf8(J, js_to_str(J, ARG(1)), NULL);
+	float r;
+
+	(void)self;
+	if (w->p->moves == NULL)
+		return js_num(-1);
+	motions_time(w->p->moves, now_ms());
+	r = motion_do(w->p->moves, (int)js_to_num(J, ARG(0)), *what, (float)
+	    js_to_num(J, ARG(2)));
+	if (*what != 'g')
+		w->p->need_style = w->p->soon = true;
+	return js_num((double)r);
+}
+
+/* Where it is and how large, on the screen; and then without the turning */
 FN(fn_box)
 {
 	W;
 	struct node *e = want_node(J, ARG(0));
 	struct js_arr *r;
-	float x, y, zoom = w->p->zoom;
+	float v[8], zoom = w->p->zoom;
+	bool fixed;
+	int i;
 
 	(void)self;
 	if (!dom_connected(w, e))
 		return JS_NULL;
+	in_time(w->p);
 	page_flush(w->p, true);
-	if (!page_where(w->p, e, &x, &y) || e->box == NULL)
+	if (w->p->layout == NULL || !layout_rect(e, v, &fixed))
 		return JS_NULL;
-	r = js_arr_new(J, 4);
-	js_push(J, r, js_num((double)(x / zoom)));
-	js_push(J, r, js_num((double)(y / zoom)));
-	js_push(J, r, js_num((double)(e->box->w / zoom)));
-	js_push(J, r, js_num((double)(e->box->h / zoom)));
+	layout_seen(e, &v[4], &v[5], &fixed);
+	v[6] = e->box->w;
+	v[7] = e->box->h;
+	for (i = 0; i < 6 && !fixed; i += 4) {
+		v[i] -= w->p->x;
+		v[i + 1] -= w->p->y;
+	}
+	r = js_arr_new(J, 8);
+	for (i = 0; i < 8; i++)
+		js_push(J, r, js_num((double)(v[i] / zoom)));
 	return js_from_obj(r);
 }
 
@@ -2637,6 +2748,8 @@ dom_install(struct world *w, struct js_obj *to)
 		{ "style", fn_style, 3, 0, 0 }, { "box", fn_box, 1, 0, 0 },
 		{ "size", fn_size, 2, 0, 0 }, { "scroll", fn_scroll, 3, 0, 0 },
 		{ "window", fn_window, 1, 0, 0 }, { "at", fn_at, 2, 0, 0 },
+		{ "animate", fn_animate, 3, 0, 0 },
+		{ "moving", fn_moving, 3, 0, 0 },
 		{ "field", fn_field, 2, 0, 0 },
 		{ "setField", fn_set_field, 4, 0, 0 },
 		{ "form", fn_form, 1, 0, 0 },

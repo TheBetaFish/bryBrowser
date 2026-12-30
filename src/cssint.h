@@ -22,6 +22,32 @@ struct found {
 };
 
 /* From @property */
+struct key {			/* of @keyframes */
+	float at[4];		/* 0 to 1 */
+	int nat;
+	struct decl *decls;
+	int ndecls;
+};
+struct frames {
+	const char *name;		/* interned */
+	struct key *keys;
+	int nkeys;
+};
+const struct frames *css_frames(const struct sheet *s, const char *name);
+/* The inside of @keyframes, in memory that's the arena's */
+void css_keys(struct arena *a, const char *text, size_t n, struct frames *f);
+
+struct ctx {
+	const struct surround *around;
+	struct arena *a;
+	struct style *st;		/* being made */
+	const struct style *parent;
+	const char *base;		/* for addresses */
+	float root_size;
+	bool dark;			/* the page can be dark, and is */
+	uint8_t *marks;			/* which ones were set, or NULL */
+};
+
 struct known_var {
 	const char *name;		/* interned */
 	const char *value;		/* at first, or NULL */
@@ -42,6 +68,23 @@ struct decl *css_inline(const char *text, struct arena *a, int *n);
 
 int css_property(const char *name);	/* interned; -1 if it isn't known */
 bool css_knows(const char *name, struct span value);
+int css_count(void);			/* of all properties */
+const char *css_name_of(int prop);
+/* Can it be somewhere between two values? */
+bool css_moves(int prop);
+bool css_differs(int prop, const struct style *a, const struct style *b);
+/* Set it to a value in between: 0 is a's, 1 is b's. */
+void css_mix(struct ctx *c, int prop, const struct style *a,
+    const struct style *b, float t);
+bool css_mixes(int prop, const struct style *a, const struct style *b);
+/* What it's worth for the page: 0 it's drawn, 1 others move, 2 it's handed
+ * down */
+int css_weight(int prop);
+/* Copy one property, with its text */
+void css_take(struct arena *a, int prop, struct style *to,
+    const struct style *from);
+void css_apply(struct ctx *c, const struct decl *d, int n);
+void css_settle(struct style *st);	/* after things were set */
 bool css_length_in(const struct style *st, const struct surround *around,
     struct span s, struct len *l);
 

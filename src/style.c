@@ -3,6 +3,7 @@
  * with. */
 #include "css.h"
 #include "cssint.h"
+#include "motion.h"
 #include "colors.h"
 #include "usual.h"
 
@@ -17,16 +18,6 @@ static const char *const word_text[W_COUNT] = {
 #define W(name, text) text,
 	WORDS(W)
 #undef W
-};
-
-struct ctx {
-	const struct surround *around;
-	struct arena *a;
-	struct style *st;		/* being made */
-	const struct style *parent;
-	const char *base;		/* for addresses */
-	float root_size;
-	bool dark;			/* the page can be dark, and is */
 };
 
 /* ---- Pieces of values ---- */
@@ -944,6 +935,21 @@ struct prop {
 };
 
 static bool set(struct ctx *c, int prop, struct span v);
+static const char *keep(struct ctx *c, struct span v);
+static bool place_read(struct ctx *c, struct span v, struct len *x,
+    struct len *y);
+
+/* Is it one of these words? */
+static bool
+in_list(struct span s, const char *words)
+{
+	struct span all = span_of(words), one;
+
+	while (span_next(&all, &one, ' '))
+		if (one.n == s.n && strncasecmp(one.s, s.s, s.n) == 0)
+			return true;
+	return false;
+}
 
 /* Set the i-th of the properties that this one is made of. */
 static bool
@@ -1712,31 +1718,256 @@ call_ratio(struct ctx *c, const struct prop *p, struct span v)
 	return true;
 }
 
+/* If it only moves things, that's simple. */
 static bool
 call_transform(struct ctx *c, const struct prop *p, struct span v)
 {
-	struct span in, one, s;
+	struct span all = v, in, one, s;
+	struct style *st = c->st;
+	struct len x, y;
 
 	(void)p;
-	/* Only moving; turning things isn't there yet. */
-	c->st->move_x = c->st->move_y = px(0);
+	st->move_x = st->move_y = px(0);
+	st->turns = false;
+	st->transform = NULL;
+	if (span_is(v, "none"))
+		return true;
 	while (span_next(&v, &s, ' ')) {
+		x = y = px(0);
 		if (span_call(s, "translate", &in) ||
 		    span_call(s, "translate3d", &in)) {
 			if (span_next(&in, &one, ','))
-				css_length_in(c->st, c->around, one,
-				    &c->st->move_x);
+				css_length_in(st, c->around, one, &x);
 			if (span_next(&in, &one, ','))
-				css_length_in(c->st, c->around, one,
-				    &c->st->move_y);
+				css_length_in(st, c->around, one, &y);
 		} else if (span_call(s, "translateX", &in))
-			css_length_in(c->st, c->around, in, &c->st->move_x);
+			css_length_in(st, c->around, in, &x);
 		else if (span_call(s, "translateY", &in))
-			css_length_in(c->st, c->around, in, &c->st->move_y);
-		else if (span_call(s, "scale", &in) && atof(in.s) == 0)
-			c->st->visibility = W_hidden;
+			css_length_in(st, c->around, in, &y);
+		else if (!span_call(s, "translateZ", &in)) {
+			if (memchr(s.s, '(', s.n) == NULL)
+				return false;
+			st->turns = true;
+		}
+		st->move_x = len_add(st->move_x, x);
+		st->move_y = len_add(st->move_y, y);
 	}
+	st->transform = keep(c, all);
 	return true;
+}
+
+static bool
+call_origin(struct ctx *c, const struct prop *p, struct span v)
+{
+	struct span one, two, rest = v;
+
+	(void)p;
+	if (!span_next(&rest, &one, ' '))
+		return false;
+	/* Without the third one, the depth */
+	if (span_next(&rest, &two, ' '))
+		v.n = (size_t)(two.s + two.n - v.s);
+	return place_read(c, v, &c->st->origin_x, &c->st->origin_y);
+}
+
+static bool
+call_side(struct ctx *c, const struct prop *p, struct span v)
+{
+	*(bool *)((char *)c->st + p->at) = span_is(v, p->words);
+	return true;
+}
+
+static float
+turn_read(struct ctx *c, struct span v)
+{
+	struct value x;
+
+	return value_read(c->st, c->around, c->root_size, v, &x) &&
+	    !x.length ? x.n * 3.14159265f / 180 : 0;
+}
+
+static float
+factor_read(struct ctx *c, struct span v)
+{
+	struct value x;
+
+	if (!value_read(c->st, c->around, c->root_size, v, &x))
+		return 1;
+	return x.length ? x.l.pct / 100 : x.n;
+}
+
+/* m times k, both by columns */
+static void
+times(float *m, const float *k)
+{
+	float r[16];
+	int i, j;
+
+	for (i = 0; i < 4; i++)
+		for (j = 0; j < 4; j++)
+			r[i * 4 + j] = m[j] * k[i * 4] + m[4 + j] * k[i * 4 +
+			    1] + m[8 + j] * k[i * 4 + 2] + m[12 + j] * k[i * 4 +
+			    3];
+	memcpy(m, r, sizeof(r));
+}
+
+#define NOTHING { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 }
+
+/* Around the axis (x, y, z) */
+static void
+turn_by(float *m, float x, float y, float z, float by)
+{
+	float len = sqrtf(x * x + y * y + z * z), s = sinf(by), c = cosf(by),
+	    u = 1 - c;
+	float k[16] = NOTHING;
+
+	if (len == 0)
+		return;
+	x /= len;
+	y /= len;
+	z /= len;
+	k[0] = x * x * u + c;
+	k[1] = y * x * u + z * s;
+	k[2] = z * x * u - y * s;
+	k[4] = x * y * u - z * s;
+	k[5] = y * y * u + c;
+	k[6] = z * y * u + x * s;
+	k[8] = x * z * u + y * s;
+	k[9] = y * z * u - x * s;
+	k[10] = z * z * u + c;
+	times(m, k);
+}
+
+static void
+transform_read(struct ctx *c, struct span v, float w, float h, float *m)
+{
+	struct span s, in, one;
+
+	while (span_next(&v, &s, ' ')) {
+		float k[16] = NOTHING, n[16] = { 0 };
+		struct len l;
+		int i = 0;
+
+		if (span_call(s, "matrix", &in)) {
+			while (i < 6 && span_next(&in, &one, ','))
+				n[i++] = factor_read(c, one);
+			if (i < 6)
+				continue;
+			k[0] = n[0], k[1] = n[1], k[4] = n[2], k[5] = n[3];
+			k[12] = n[4] * c->around->zoom;
+			k[13] = n[5] * c->around->zoom;
+			times(m, k);
+		} else if (span_call(s, "matrix3d", &in)) {
+			while (i < 16 && span_next(&in, &one, ','))
+				n[i++] = factor_read(c, one);
+			n[12] *= c->around->zoom;
+			n[13] *= c->around->zoom;
+			if (i == 16)
+				times(m, n);
+		} else if (span_call(s, "translate", &in) || span_call(s,
+		    "translate3d", &in) || span_call(s, "translateX", &in)) {
+			for (; i < 3 && span_next(&in, &one, ','); i++)
+				if (css_length_in(c->st, c->around, one, &l))
+					k[12 + i] = len_px(l, i == 0 ? w : i ==
+					    1 ? h : 0);
+			times(m, k);
+		} else if (span_call(s, "translateY", &in) || span_call(s,
+		    "translateZ", &in)) {
+			i = lower(s.s[9]) == 'y' ? 13 : 14;
+			if (css_length_in(c->st, c->around, in, &l))
+				k[i] = len_px(l, i == 13 ? h : 0);
+			times(m, k);
+		} else if (span_call(s, "scale", &in) || span_call(s,
+		    "scale3d", &in)) {
+			for (; i < 3 && span_next(&in, &one, ','); i++)
+				k[i * 5] = factor_read(c, one);
+			if (i == 1)
+				k[5] = k[0];
+			times(m, k);
+		} else if (span_call(s, "scaleX", &in) || span_call(s,
+		    "scaleY", &in) || span_call(s, "scaleZ", &in)) {
+			k[(lower(s.s[5]) - 'x') * 5] = factor_read(c, in);
+			times(m, k);
+		} else if (span_call(s, "rotate", &in) || span_call(s,
+		    "rotateZ", &in))
+			turn_by(m, 0, 0, 1, turn_read(c, in));
+		else if (span_call(s, "rotateX", &in))
+			turn_by(m, 1, 0, 0, turn_read(c, in));
+		else if (span_call(s, "rotateY", &in))
+			turn_by(m, 0, 1, 0, turn_read(c, in));
+		else if (span_call(s, "rotate3d", &in)) {
+			for (; i < 4 && span_next(&in, &one, ','); i++)
+				n[i] = i < 3 ? factor_read(c, one) :
+				    turn_read(c, one);
+			turn_by(m, n[0], n[1], n[2], n[3]);
+		} else if (span_call(s, "skew", &in) || span_call(s, "skewX",
+		    &in)) {
+			if (span_next(&in, &one, ','))
+				k[4] = tanf(turn_read(c, one));
+			if (span_next(&in, &one, ','))
+				k[1] = tanf(turn_read(c, one));
+			times(m, k);
+		} else if (span_call(s, "skewY", &in)) {
+			k[1] = tanf(turn_read(c, in));
+			times(m, k);
+		}
+	}
+}
+
+void
+css_matrix(const struct style *st, float w, float h, float *m, float *deep)
+{
+	struct style copy = *st;
+	struct ctx c = { .around = &last_around, .st = &copy, .root_size =
+	    root_size };
+	float k[16] = NOTHING, x = len_px(st->origin_x, w), y = len_px(
+	    st->origin_y, h);
+	struct span one, v;
+
+	if (st->rotate != NULL) {
+		float n[4];
+		int i = 0;
+		struct span angle = { 0 };
+
+		v = span_of(st->rotate);
+		while (i < 4 && span_next(&v, &one, ' ')) {
+			if (span_is(one, "x") || span_is(one, "y") ||
+			    span_is(one, "z")) {
+				n[0] = lower(*one.s) == 'x';
+				n[1] = lower(*one.s) == 'y';
+				n[2] = lower(*one.s) == 'z';
+				i = 3;
+				continue;
+			}
+			if (is_alpha(one.s[one.n - 1]))
+				angle = one;
+			else if (i < 3)
+				n[i++] = factor_read(&c, one);
+		}
+		if (i < 3)
+			n[0] = n[1] = 0, n[2] = 1;
+		if (angle.n > 0)
+			turn_by(k, n[0], n[1], n[2], turn_read(&c, angle));
+	}
+	if (st->scale != NULL) {
+		float by[16] = NOTHING;
+		int i = 0;
+
+		v = span_of(st->scale);
+		for (; i < 3 && span_next(&v, &one, ' '); i++)
+			by[i * 5] = factor_read(&c, one);
+		if (i == 1)
+			by[5] = by[0];
+		times(k, by);
+	}
+	if (st->transform != NULL)
+		transform_read(&c, span_of(st->transform), w, h, k);
+	if (deep != NULL)
+		memcpy(deep, k, sizeof(k));
+	m[0] = k[0], m[1] = k[1], m[2] = k[4], m[3] = k[5];
+	/* What's far away isn't smaller. */
+	m[4] = k[12] + x - k[0] * x - k[4] * y;
+	m[5] = k[13] + y - k[1] * x - k[5] * y;
 }
 
 /* translate: 10px 50% */
@@ -1756,13 +1987,67 @@ call_translate(struct ctx *c, const struct prop *p, struct span v)
 	return true;
 }
 
-/* scale: 0 is a way to hide things. */
+/* transition: width 1s, color .2s ease-in; and the same for animations. Each
+ * of the properties that it's made of gets a list. */
 static bool
-call_scale(struct ctx *c, const struct prop *p, struct span v)
+call_motion(struct ctx *c, const struct prop *p, struct span v)
 {
-	(void)p;
-	if (is_digit(*v.s) && atof(v.s) == 0)
-		c->st->visibility = W_hidden;
+	static const char *const eases = "ease linear ease-in ease-out "
+	    "ease-in-out step-start step-end";
+	static const char *const first[8] = { NULL, "0s", "0s", "ease", "1",
+	    "normal", "none", "running" };
+	bool anim = p->name[0] == 'a' || p->name[1] == 'w' || strstr(p->name,
+	    "animation") != NULL;
+	struct buf b[8] = { { 0 } };
+	int n = anim ? 8 : 4, i;
+	struct span one, piece, in;
+
+	while (span_next(&v, &one, ',')) {
+		struct span is[8] = { { 0 } };
+		int times_read = 0;
+
+		while (span_next(&one, &piece, ' ')) {
+			int c0 = *piece.s, last = lower(piece.s[piece.n - 1]);
+
+			if ((is_digit(c0) || c0 == '.' || c0 == '-' || c0 ==
+			    '+') && last == 's' && times_read < 2)
+				is[++times_read] = piece;
+			else if (span_call(piece, "cubic-bezier", &in) ||
+			    span_call(piece, "steps", &in) || span_call(piece,
+			    "linear", &in) || in_list(piece, eases))
+				is[3] = piece;
+			else if (!anim) {
+				if (!span_is(piece, "allow-discrete") &&
+				    !span_is(piece, "normal"))
+					is[0] = piece;
+			} else if (is_digit(c0) || span_is(piece, "infinite"))
+				is[4] = piece;
+			else if (in_list(piece, "normal reverse alternate "
+			    "alternate-reverse"))
+				is[5] = piece;
+			else if (is[6].n == 0 && in_list(piece, "none forwards "
+			    "backwards both"))
+				is[6] = piece;
+			else if (in_list(piece, "running paused"))
+				is[7] = piece;
+			else
+				is[0] = piece;
+		}
+		for (i = 0; i < n; i++) {
+			if (b[i].n > 0)
+				buf_str(&b[i], ", ");
+			if (is[i].n > 0)
+				buf_add(&b[i], is[i].s, is[i].n);
+			else
+				buf_str(&b[i], i > 0 ? first[i] : anim ?
+				    "none" : "all");
+		}
+	}
+	for (i = 0; i < n; i++) {
+		if (b[i].n > 0)
+			set_part(c, p, i, (struct span){ b[i].p, b[i].n });
+		buf_free(&b[i]);
+	}
 	return true;
 }
 
@@ -1872,22 +2157,6 @@ call_svg(struct ctx *c, const struct prop *p, struct span v)
 	return true;
 }
 
-/* Only blur() of a background is done. */
-static bool
-call_filter(struct ctx *c, const struct prop *p, struct span v)
-{
-	struct span one, in;
-	struct len l;
-
-	(void)p;
-	c->st->blur = 0;
-	while (span_next(&v, &one, ' '))
-		if (span_call(one, "blur", &in) && css_length_in(c->st,
-		    c->around, in, &l) && l.px > 0)
-			c->st->blur = l.px;
-	return true;
-}
-
 static bool
 call_opacity(struct ctx *c, const struct prop *p, struct span v)
 {
@@ -1930,7 +2199,10 @@ static const struct prop props[] = {
 	    "content-box text"),
 	WORD("-webkit-background-clip", bg_clip, false, "border-box "
 	    "padding-box content-box text"),
-	PARTS("filter", call_filter, NULL),
+	TEXT("filter", filter),
+	TEXT("-webkit-filter", filter),
+	TEXT("clip-path", clip_path),
+	TEXT("-webkit-clip-path", clip_path),
 	CALL("font-size", font_size, true, call_font_size, NULL, true),
 	CALL("font", font_size, true, call_font, NULL, true),
 	CALL("font-weight", bold, true, call_font_weight, NULL, false),
@@ -2126,7 +2398,35 @@ static const struct prop props[] = {
 	CALL("aspect-ratio", ratio, false, call_ratio, NULL, false),
 	CALL("transform", move_x, false, call_transform, NULL, false),
 	CALL("translate", also_x, false, call_translate, NULL, false),
-	CALL("scale", visibility, false, call_scale, NULL, false),
+	PARTS("-webkit-transform", call_same, "transform"),
+	TEXT("rotate", rotate),
+	TEXT("scale", scale),
+	CALL("transform-origin", origin_x, false, call_origin, NULL, false),
+	PARTS("-webkit-transform-origin", call_same, "transform-origin"),
+	CALL("backface-visibility", one_sided, false, call_side, "hidden",
+	    false),
+	PARTS("-webkit-backface-visibility", call_same, "backface-visibility"),
+	CALL("transform-style", deep, false, call_side, "preserve-3d", false),
+	TEXT("transition-property", trans_props),
+	TEXT("transition-duration", trans_times),
+	TEXT("transition-delay", trans_waits),
+	TEXT("transition-timing-function", trans_eases),
+	PARTS("transition", call_motion, "transition-property "
+	    "transition-duration transition-delay transition-timing-function"),
+	PARTS("-webkit-transition", call_same, "transition"),
+	TEXT("animation-name", anim_names),
+	TEXT("animation-duration", anim_times),
+	TEXT("animation-delay", anim_waits),
+	TEXT("animation-timing-function", anim_eases),
+	TEXT("animation-iteration-count", anim_counts),
+	TEXT("animation-direction", anim_ways),
+	TEXT("animation-fill-mode", anim_fills),
+	TEXT("animation-play-state", anim_stops),
+	PARTS("animation", call_motion, "animation-name animation-duration "
+	    "animation-delay animation-timing-function "
+	    "animation-iteration-count animation-direction "
+	    "animation-fill-mode animation-play-state"),
+	PARTS("-webkit-animation", call_same, "animation"),
 	TEXT("content", content),
 	TEXT("counter-reset", count_reset),
 	TEXT("counter-set", count_set),
@@ -2235,6 +2535,8 @@ first_make(void)
 	s->letter = word_len(W_normal);
 	s->move_x = s->move_y = s->also_x = s->also_y = px(0);
 	s->spacing_x = s->spacing_y = px(0);
+	s->origin_x = s->origin_y = (struct len){ .pct = 50, .word =
+	    W_length };
 }
 
 /* What isn't handed down is as it was in the beginning. */
@@ -2274,8 +2576,13 @@ set_from(struct ctx *c, const struct prop *p, const struct style *from)
 			c->st->line_height = from->line_height;
 		} else if (p->call == call_font_family)
 			c->st->icons = from->icons;
-		else if (p->call == call_transform)
+		else if (p->call == call_origin)
+			c->st->origin_y = from->origin_y;
+		else if (p->call == call_transform) {
 			c->st->move_y = from->move_y;
+			c->st->transform = from->transform;
+			c->st->turns = from->turns;
+		}
 		else if (p->call == call_translate)
 			c->st->also_y = from->also_y;
 		return true;
@@ -2313,6 +2620,8 @@ set(struct ctx *c, int prop, struct span v)
 	if (prop < 0 || v.n == 0)
 		return false;
 	p = &props[prop];
+	if (c->marks != NULL && p->size > 0)
+		c->marks[prop] = 1;
 	to = (char *)c->st + p->at;
 	if (span_is(v, "inherit") || span_is(v, "initial") ||
 	    span_is(v, "unset") || span_is(v, "revert") ||
@@ -2448,7 +2757,8 @@ css_knows(const char *name, struct span value)
 	struct surround around = { 1000, 800, 1, false };
 	struct arena a = { 0 };
 	struct style st;
-	struct ctx c = { &around, &a, &st, &first_style, NULL, 16, false };
+	struct ctx c = { .around = &around, .a = &a, .st = &st, .parent =
+	    &first_style, .root_size = 16 };
 	bool r;
 
 	first_make();
@@ -2607,6 +2917,7 @@ struct job {
 	struct finder *usual, *own;
 	const struct doc *d;
 	bool (*visited)(const char *);
+	struct motions *moving;
 	struct found found[FOUND_MOST];
 	struct found usual_found[256];
 };
@@ -2941,6 +3252,7 @@ finish(struct ctx *c, const struct node *n, bool pseudo)
 		s->deco_all = 0;
 	s->deco_all |= s->deco;
 	backs(c);
+	css_settle(s);
 	if (s->bg_clip == W_text)
 		s->clip_from = s;
 	if (s->floating != W_none || s->position == W_absolute ||
@@ -2979,7 +3291,7 @@ finish(struct ctx *c, const struct node *n, bool pseudo)
 
 static struct style *
 make(struct job *j, const struct node *n, const struct style *parent,
-    int nusual, int nfound, char pseudo)
+    int nusual, int nfound, char pseudo, const struct style *was)
 {
 	struct ctx *c = &j->c;
 	struct style *st = arena_get(c->a, sizeof(*st));
@@ -3033,6 +3345,8 @@ make(struct job *j, const struct node *n, const struct style *parent,
 		}
 	}
 	finish(c, n, pseudo != 0);
+	if (j->moving != NULL)
+		st = motion_style(j->moving, c, (struct node *)n, pseudo, was);
 	return st;
 }
 
@@ -3041,7 +3355,7 @@ static bool page_dark;
 
 void
 css_style(struct doc *d, struct sheet *const *sheets, int nsheets,
-    const struct surround *around, struct arena *a,
+    const struct surround *around, struct arena *a, struct motions *moving,
     bool (*visited)(const char *))
 {
 	struct job *j = xcalloc(1, sizeof(*j));
@@ -3063,6 +3377,9 @@ css_style(struct doc *d, struct sheet *const *sheets, int nsheets,
 	j->c.root_size = root_size;
 	j->d = d;
 	j->visited = visited;
+	j->moving = moving;
+	if (moving != NULL)
+		motion_begin(moving, sheets, nsheets);
 	j->usual = finder_new(&usual_sheet, 1, around);
 	j->own = finder_new(sheets, nsheets, around);
 	known_make(a, sheets, nsheets);
@@ -3079,6 +3396,8 @@ css_style(struct doc *d, struct sheet *const *sheets, int nsheets,
 		const struct style *parent;
 		int nusual, nfound, i;
 		bool before = false, after = false;
+		const struct style *was = n->style, *was_before = n->before,
+		    *was_after = n->after;
 
 		n->style = n->before = n->after = NULL;
 		if (n->type != NODE_ELEMENT)
@@ -3089,7 +3408,7 @@ css_style(struct doc *d, struct sheet *const *sheets, int nsheets,
 		    COUNT(j->usual_found));
 		nfound = finder_find(j->own, d, visited, n, j->found,
 		    FOUND_MOST);
-		n->style = make(j, n, parent, nusual, nfound, 0);
+		n->style = make(j, n, parent, nusual, nfound, 0, was);
 		for (i = 0; i < nusual; i++) {
 			before = before || j->usual_found[i].pseudo == 'b';
 			after = after || j->usual_found[i].pseudo == 'a';
@@ -3101,12 +3420,14 @@ css_style(struct doc *d, struct sheet *const *sheets, int nsheets,
 		if (n->style->display == W_none)
 			continue;
 		if (before) {
-			n->before = make(j, n, n->style, nusual, nfound, 'b');
+			n->before = make(j, n, n->style, nusual, nfound, 'b',
+			    was_before);
 			if (n->before->content == NULL)
 				n->before = NULL;
 		}
 		if (after) {
-			n->after = make(j, n, n->style, nusual, nfound, 'a');
+			n->after = make(j, n, n->style, nusual, nfound, 'a',
+			    was_after);
 			if (n->after->content == NULL)
 				n->after = NULL;
 		}
@@ -3140,7 +3461,7 @@ css_plain(const struct style *parent, struct arena *a, enum word display)
 
 /* ---- Back to text ---- */
 
-static void
+void
 number_say(struct buf *b, float v)
 {
 	char s[40];
@@ -3262,10 +3583,31 @@ css_value(const struct style *st, const char *name, float zoom,
 		buf_printf(b, "%d", *(const int *)at);
 		return true;
 	case K_TEXT:
+		if (*(const char *const *)at != NULL && (strstr(name,
+		    "-duration") != NULL || strstr(name, "-delay") != NULL)) {
+			struct span all = { *(const char *const *)at,
+			    strlen(*(const char *const *)at) }, one;
+
+			for (i = 0; span_next(&all, &one, ','); i++) {
+				if (i > 0)
+					buf_str(b, ", ");
+				number_say(b, (float)atof(one.s) / (one.n > 2 &&
+				    lower(one.s[one.n - 2]) == 'm' ? 1000 : 1));
+				buf_char(b, 's');
+			}
+			return true;
+		}
 		buf_str(b, *(const char *const *)at != NULL ? *(const char *
 		    const *)at : strcmp(name, "content") == 0 ? "normal" :
 		    strncmp(name, "grid-", 5) == 0 && strstr(name,
-		    "template") == NULL ? "auto" : "none");
+		    "template") == NULL ? "auto" : strcmp(name,
+		    "transition-property") == 0 ? "all" : strstr(name,
+		    "-duration") != NULL || strstr(name, "-delay") != NULL ?
+		    "0s" : strstr(name, "-timing-function") != NULL ? "ease" :
+		    strcmp(name, "animation-iteration-count") == 0 ? "1" :
+		    strcmp(name, "animation-direction") == 0 ? "normal" :
+		    strcmp(name, "animation-play-state") == 0 ? "running" :
+		    "none");
 		return true;
 	case K_CALL:
 		break;
@@ -3359,10 +3701,458 @@ css_value(const struct style *st, const char *name, float zoom,
 		number_say(b, st->shrink);
 		buf_char(b, ' ');
 		len_say(b, st->basis, zoom);
-	} else if (strcmp(name, "transform") == 0 || strcmp(name, "scale") ==
-	    0 || strcmp(name, "translate") == 0 || strcmp(name, "filter") == 0)
-		buf_str(b, "none");
+	} else if (p->call == call_transform)
+		buf_str(b, st->transform != NULL ? st->transform : "none");
+	else if (p->call == call_origin || p->call == call_translate) {
+		bool o = p->call == call_origin;
+
+		if (!o && st->also_x.px == 0 && st->also_x.pct == 0 &&
+		    st->also_y.px == 0 && st->also_y.pct == 0) {
+			buf_str(b, "none");
+			return true;
+		}
+		len_say(b, o ? st->origin_x : st->also_x, zoom);
+		buf_char(b, ' ');
+		len_say(b, o ? st->origin_y : st->also_y, zoom);
+	} else if (p->call == call_side)
+		buf_str(b, *(const bool *)at ? p->words : p->words[0] == 'h' ?
+		    "visible" : "flat");
 	else
 		return false;
 	return true;
+}
+
+/* ---- Between two values ---- */
+
+int
+css_count(void)
+{
+	return COUNT(props);
+}
+
+const char *
+css_name_of(int i)
+{
+	return props[i].name;
+}
+
+bool
+css_moves(int i)
+{
+	const struct prop *p = &props[i];
+
+	return p->kind == K_LEN || p->kind == K_COLOR || p->kind == K_NUMBER ||
+	    p->kind == K_INT || p->call == call_font_size || p->call ==
+	    call_opacity || p->call == call_border_width || p->call ==
+	    call_line_height || p->call == call_z || p->call ==
+	    call_transform || p->call == call_translate || p->call ==
+	    call_origin || p->call == call_shadow || p->at == offsetof(struct
+	    style, visibility) || (p->kind == K_TEXT && (p->at == offsetof(
+	    struct style, rotate) || p->at == offsetof(struct style, scale) ||
+	    p->at == offsetof(struct style, filter) || p->at == offsetof(struct
+	    style, clip_path) || p->at == offsetof(struct style, bg_place) ||
+	    p->at == offsetof(struct style, bg_sizes) || p->at == offsetof(
+	    struct style, grid_columns) || p->at == offsetof(struct style,
+	    grid_rows)));
+}
+
+int
+css_weight(int i)
+{
+	const struct prop *p = &props[i];
+
+	if (p->handed_down && !(p->kind == K_COLOR && p->early) && p->at !=
+	    offsetof(struct style, visibility))
+		return 2;
+	return p->kind == K_COLOR || p->call == call_opacity || p->call ==
+	    call_transform || p->call == call_translate || p->call ==
+	    call_origin || p->call == call_shadow || p->call == call_z ||
+	    (p->kind == K_TEXT && p->at != offsetof(struct style,
+	    grid_columns) && p->at != offsetof(struct style, grid_rows) &&
+	    p->at != offsetof(struct style, bg_place) && p->at != offsetof(
+	    struct style, bg_sizes)) || (p->at >= offsetof(struct style,
+	    radius) && p->at < offsetof(struct style, radius) + sizeof(((struct
+	    style *)0)->radius)) || p->handed_down ? 0 : 1;
+}
+
+static const char *
+text_of(const struct prop *p, const struct style *st)
+{
+	return p->call == call_transform ? st->transform : p->kind == K_TEXT ?
+	    *(const char *const *)((const char *)st + p->at) : NULL;
+}
+
+static uint32_t
+color_at(const struct prop *p, const struct style *st)
+{
+	uint32_t c = *(const uint32_t *)((const char *)st + p->at);
+
+	return c == COLOR_CURRENT ? st->color : c;
+}
+
+bool
+css_differs(int i, const struct style *a, const struct style *b)
+{
+	const struct prop *p = &props[i];
+
+	if (p->kind == K_TEXT || p->call == call_transform) {
+		const char *s = text_of(p, a), *t = text_of(p, b);
+
+		return (s == NULL) != (t == NULL) || (s != NULL && strcmp(s,
+		    t) != 0);
+	}
+	if (p->kind == K_COLOR)
+		return color_at(p, a) != color_at(p, b);
+	if (p->kind == K_LEN || p->call == call_translate || p->call ==
+	    call_origin || p->call == call_line_height) {
+		const struct len *s = (const void *)((const char *)a + p->at),
+		    *t = (const void *)((const char *)b + p->at);
+		int k, n = p->call == call_translate || p->call ==
+		    call_origin ? 2 : 1;
+
+		for (k = 0; k < n; k++)
+			if (s[k].word != t[k].word || (s[k].word == W_length &&
+			    (s[k].px != t[k].px || s[k].pct != t[k].pct ||
+			    s[k].op != t[k].op || s[k].px2 != t[k].px2 ||
+			    s[k].pct2 != t[k].pct2)))
+				return true;
+		return false;
+	}
+	if (p->call == call_shadow)
+		return a->shadow.on != b->shadow.on || (a->shadow.on &&
+		    (a->shadow.x != b->shadow.x || a->shadow.y != b->shadow.y ||
+		    a->shadow.blur != b->shadow.blur || a->shadow.spread !=
+		    b->shadow.spread || a->shadow.color != b->shadow.color));
+	return p->size > 0 && memcmp((const char *)a + p->at, (const char *)b +
+	    p->at, p->size) != 0;
+}
+
+void
+css_take(struct arena *a, int i, struct style *to, const struct style *from)
+{
+	const struct prop *p = &props[i];
+	struct ctx c = { .st = to };
+	const char *s = text_of(p, from);
+
+	set_from(&c, p, from);
+	if (p->kind == K_COLOR)
+		*(uint32_t *)((char *)to + p->at) = color_at(p, from);
+	if (s != NULL)
+		s = arena_text(a, s, strlen(s));
+	if (p->call == call_transform)
+		to->transform = s;
+	else if (p->kind == K_TEXT)
+		*(const char **)((char *)to + p->at) = s;
+}
+
+static bool
+len_mix(struct len a, struct len b, float t, struct len *out)
+{
+	if (a.word != W_length || b.word != W_length || a.op != 0 || b.op != 0)
+		return false;
+	out->px = a.px + (b.px - a.px) * t;
+	out->pct = a.pct + (b.pct - a.pct) * t;
+	out->word = W_length;
+	out->op = 0;
+	return true;
+}
+
+static uint32_t
+color_mix(uint32_t a, uint32_t b, float t)
+{
+	float fa, fb, all;
+	uint32_t c;
+	int i;
+
+	t = fminf(fmaxf(t, 0), 1);
+	fa = (float)(a >> 24) * (1 - t);
+	fb = (float)(b >> 24) * t;
+	all = fa + fb;
+	if (all < 0.5f)
+		return 0;
+	c = (uint32_t)(all + 0.5f) << 24;
+	for (i = 0; i < 24; i += 8)
+		c |= (uint32_t)(((float)(a >> i & 255) * fa + (float)(b >> i &
+		    255) * fb) / all + 0.5f) << i;
+	return c;
+}
+
+/* The same functions, but doing nothing */
+static char *
+text_nothing(const char *s)
+{
+	struct buf b = { 0 };
+	bool one = false, plain = false;
+	int k = 0;
+
+	buf_add(&b, "", 0);
+	while (*s != '\0') {
+		bool ok;
+		const char *q = s, *name = s;
+
+		if (is_alpha(*s) || (*s == '-' && is_alpha(s[1]))) {
+			while (is_alpha(*s) || is_digit(*s) || *s == '-')
+				s++;
+			buf_add(&b, name, (size_t)(s - name));
+			if (*s == '(') {
+				k = 0;
+				plain = starts(name, "matrix");
+				one = starts(name, "scale") || starts(name,
+				    "brightness") || starts(name, "contrast") ||
+				    starts(name, "saturate") || starts(name,
+				    "opacity");
+			}
+			continue;
+		}
+		number(&q, s + strlen(s), &ok);
+		if (!ok || is_space(*s)) {
+			buf_char(&b, *s++);
+			continue;
+		}
+		buf_str(&b, one || (plain && (k == 0 || k == 3)) ? "1" : "0");
+		k++;
+		s = q;
+		while (is_alpha(*s) || *s == '%')
+			buf_char(&b, *s++);
+	}
+	return b.p;
+}
+
+/* If they're the same but for the numbers, go in between those. */
+static bool
+text_mix(const char *a, const char *b, float t, struct buf *out)
+{
+	while (*a != '\0' || *b != '\0') {
+		const char *p = a, *q = b, *u, *v;
+		bool ok = false, too = false;
+		float x, y;
+
+		while (is_space(*a) && is_space(a[1]))
+			a++;
+		while (is_space(*b) && is_space(b[1]))
+			b++;
+		if (is_digit(*a) || *a == '.' || *a == '-' || *a == '+')
+			p = a, x = number(&p, a + strlen(a), &ok);
+		if (is_digit(*b) || *b == '.' || *b == '-' || *b == '+')
+			q = b, y = number(&q, b + strlen(b), &too);
+		if (!ok || !too) {
+			if (*a != *b)
+				return false;
+			buf_char(out, *a);
+			/* rotate3d( has a number that isn't one. */
+			if (is_alpha(*a))
+				while (is_digit(a[1]) && a[1] == b[1]) {
+					buf_char(out, *++a);
+					b++;
+				}
+			a++;
+			b++;
+			continue;
+		}
+		for (u = p; is_alpha(*u) || *u == '%'; u++)
+			;
+		for (v = q; is_alpha(*v) || *v == '%'; v++)
+			;
+		if (u - p == v - q && strncmp(p, q, (size_t)(u - p)) == 0)
+			buf_printf(out, "%.5f%.*s", (double)(x + (y - x) * t),
+			    (int)(u - p), p);
+		else if (x == 0 && u == p)
+			buf_printf(out, "%.5f%.*s", (double)(y * t), (int)(v -
+			    q), q);
+		else if (y == 0 && v == q)
+			buf_printf(out, "%.5f%.*s", (double)(x * (1 - t)),
+			    (int)(u - p), p);
+		else if (u == p || v == q)
+			return false;
+		else
+			buf_printf(out, "calc(%.5f%.*s + %.5f%.*s)", (double)(x
+			    * (1 - t)), (int)(u - p), p, (double)(y * t),
+			    (int)(v - q), q);
+		a = u;
+		b = v;
+	}
+	return true;
+}
+
+static bool
+mix(struct ctx *c, int i, const struct style *a, const struct style *b,
+    float t)
+{
+	const struct prop *p = &props[i];
+	struct style *st = c->st;
+	void *to = (char *)st + p->at;
+	const void *x = (const char *)a + p->at, *y = (const char *)b + p->at;
+	struct buf out = { 0 };
+	const char *s, *u;
+	char *other = NULL;
+	bool ok;
+
+	switch (p->kind) {
+	case K_LEN:
+		if (!len_mix(*(const struct len *)x, *(const struct len *)y, t,
+		    to))
+			return false;
+		if (p->words != NULL && *p->words == '+' && ((struct len *)to)->
+		    pct == 0)
+			((struct len *)to)->px = fmaxf(((struct len *)to)->px,
+			    0);
+		return true;
+	case K_COLOR:
+		*(uint32_t *)to = color_mix(color_at(p, a), color_at(p, b), t);
+		return true;
+	case K_NUMBER:
+		*(float *)to = fmaxf(*(const float *)x + (*(const float *)y -
+		    *(const float *)x) * t, 0);
+		return true;
+	case K_INT:
+		*(int *)to = (int)roundf((float)*(const int *)x + (float)(
+		    *(const int *)y - *(const int *)x) * t);
+		return true;
+	case K_WORD:
+		if (p->at != offsetof(struct style, visibility) || t <= 0 ||
+		    t >= 1)
+			return false;
+		*(uint8_t *)to = a->visibility == W_visible || b->visibility ==
+		    W_visible ? W_visible : a->visibility;
+		return true;
+	default:
+		break;
+	}
+	if (p->call == call_font_size || p->call == call_opacity || p->call ==
+	    call_border_width) {
+		*(float *)to = fmaxf(*(const float *)x + (*(const float *)y -
+		    *(const float *)x) * t, 0);
+		if (p->call == call_opacity)
+			st->opacity = fminf(st->opacity, 1);
+		if (p->call == call_border_width)
+			*(float *)to = floorf(*(float *)to);
+		return true;
+	}
+	if (p->call == call_line_height)
+		return len_mix(a->line_height, b->line_height, t,
+		    &st->line_height);
+	if (p->call == call_translate)
+		return len_mix(a->also_x, b->also_x, t, &st->also_x) &&
+		    len_mix(a->also_y, b->also_y, t, &st->also_y);
+	if (p->call == call_origin)
+		return len_mix(a->origin_x, b->origin_x, t, &st->origin_x) &&
+		    len_mix(a->origin_y, b->origin_y, t, &st->origin_y);
+	if (p->call == call_z) {
+		if (a->z_auto || b->z_auto)
+			return false;
+		st->z = (int)roundf((float)a->z + (float)(b->z - a->z) * t);
+		st->z_auto = false;
+		return true;
+	}
+	if (p->call == call_shadow) {
+		struct style none = *(a->shadow.on ? a : b);
+
+		none.shadow.color &= 0xffffff;
+		none.shadow.x = none.shadow.y = none.shadow.blur =
+		    none.shadow.spread = 0;
+		if (!a->shadow.on && !b->shadow.on)
+			return false;
+		if (!a->shadow.on)
+			a = &none;
+		if (!b->shadow.on)
+			b = &none;
+		st->shadow.on = true;
+#define MIX(f) st->shadow.f = a->shadow.f + (b->shadow.f - a->shadow.f) * t
+		MIX(x);
+		MIX(y);
+		MIX(blur);
+		MIX(spread);
+#undef MIX
+		st->shadow.blur = fmaxf(st->shadow.blur, 0);
+		st->shadow.color = color_mix(a->shadow.color, b->shadow.color,
+		    t);
+		return true;
+	}
+	s = text_of(p, a);
+	u = text_of(p, b);
+	if ((p->kind != K_TEXT && p->call != call_transform) || (s == NULL &&
+	    u == NULL))
+		return false;
+	if (s == NULL)
+		s = other = p->at == offsetof(struct style, scale) ?
+		    xstrdup("1 1") : text_nothing(u);
+	else if (u == NULL)
+		u = other = p->at == offsetof(struct style, scale) ?
+		    xstrdup("1 1") : text_nothing(s);
+	buf_add(&out, "", 0);
+	ok = text_mix(s, u, t, &out);
+	if (!ok && p->call == call_transform) {
+		/* Different ones: by what they come to */
+		struct style l = { .transform = s, .font_size = a->font_size },
+		    r = { .transform = u, .font_size = b->font_size };
+		float m[6], n[6];
+		int k;
+
+		css_matrix(&l, 0, 0, m, NULL);
+		css_matrix(&r, 0, 0, n, NULL);
+		for (k = 0; k < 6; k++)
+			m[k] += (n[k] - m[k]) * t;
+		buf_free(&out);
+		buf_printf(&out, "matrix(%.5f,%.5f,%.5f,%.5f,%.5f,%.5f)",
+		    (double)m[0], (double)m[1], (double)m[2], (double)m[3],
+		    (double)(m[4] / last_around.zoom), (double)(m[5] /
+		    last_around.zoom));
+		ok = true;
+	}
+	if (ok)
+		ok = set(c, i, (struct span){ out.p, out.n });
+	buf_free(&out);
+	free(other);
+	return ok;
+}
+
+bool
+css_mixes(int i, const struct style *a, const struct style *b)
+{
+	struct arena mem = { 0 };
+	struct style st = *a;
+	struct ctx c = { .around = &last_around, .a = &mem, .st = &st,
+	    .parent = a, .base = "", .root_size = root_size };
+	bool ok = mix(&c, i, a, b, 0.5f);
+
+	arena_free(&mem);
+	return ok;
+}
+
+void
+css_mix(struct ctx *c, int i, const struct style *a, const struct style *b,
+    float t)
+{
+	const struct prop *p = &props[i];
+
+	if (!mix(c, i, a, b, t))
+		set_from(c, p, t < 0.5f ? a : b);
+	if (p->at == offsetof(struct style, bg_image) || p->at == offsetof(
+	    struct style, bg_place) || p->at == offsetof(struct style,
+	    bg_sizes))
+		backs(c);
+}
+
+void
+css_apply(struct ctx *c, const struct decl *d, int n)
+{
+	int i, early;
+
+	for (early = 1; early >= 0; early--)
+		for (i = 0; i < n; i++)
+			apply(c, &d[i], early);
+	for (i = 0; i < 4; i++)
+		if (c->st->border_style[i] == W_none || c->st->border_style[i]
+		    == W_hidden)
+			c->st->border_width[i] = 0;
+}
+
+void
+css_settle(struct style *s)
+{
+	s->turns = s->turns || s->rotate != NULL || s->scale != NULL;
+	if (s->turns)
+		s->move_x = s->move_y = px(0);
+	s->stacks = s->turns || s->transform != NULL || s->filter != NULL ||
+	    s->clip_path != NULL || s->opacity < 1;
 }

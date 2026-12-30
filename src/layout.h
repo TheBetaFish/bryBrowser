@@ -60,7 +60,9 @@ struct box {
 
 /* Things to draw, in order. Positions are on the page, or in the window for
  * fixed ones. */
-enum item_kind { ITEM_BOX, ITEM_AREA, ITEM_TEXT, ITEM_THING, ITEM_MARK };
+enum item_kind { ITEM_BOX, ITEM_AREA, ITEM_TEXT, ITEM_THING, ITEM_MARK,
+	/* What's in between is drawn on its own first, and then turned... */
+	ITEM_OPEN, ITEM_SHUT };
 struct item {
 	enum item_kind kind;
 	bool fixed;
@@ -70,6 +72,18 @@ struct item {
 	float clip[4];		/* left, top, right, bottom */
 	float opacity;
 	int text_order;		/* for selecting: among all texts */
+	int group;		/* + 1, that it's in, or 0; of an ITEM_OPEN and
+				 * an ITEM_SHUT their own */
+};
+
+struct bundle {
+	struct box *box;
+	int outer;		/* + 1, or 0 */
+	bool fixed, flat;	/* flat: there's nothing to see of it */
+	float m[6], back[6];	/* from inside to outside, and back */
+	float clip[4];		/* outside */
+	float x, y, w, h;	/* the box, inside */
+	float opacity;
 };
 
 struct layout {
@@ -77,6 +91,8 @@ struct layout {
 	struct box *root;
 	struct item *items;
 	int nitems, room;
+	struct bundle *groups;
+	int ngroups, groups_room;
 	float w, h;		/* of the whole page */
 	int texts;
 	uint32_t canvas;	/* the color behind everything */
@@ -98,6 +114,12 @@ void number_text(enum word type, int v, char *out, size_t room);
 bool layout_where(const struct node *n, float *x, float *y);
 /* The same, but scrolled along with what it's in. Fixed: it's in the window */
 bool layout_seen(const struct node *n, float *x, float *y, bool *fixed);
+/* With all the turning: the smallest upright box around it, as x, y, w, h */
+bool layout_rect(const struct node *n, float *r, bool *fixed);
+/* Where a point of the page is in what a group shows. False if it's cut off */
+bool layout_into(const struct layout *l, int group, float x, float y,
+    float scroll_x, float scroll_y, float *to_x, float *to_y);
+void matrix_at(const float *m, float x, float y, float *to_x, float *to_y);
 void layout_free(struct layout *l);
 /* Items for all elements, not only for those that there's something to see of */
 extern bool layout_all;

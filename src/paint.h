@@ -20,6 +20,7 @@ struct sight {
 	struct layout *l;
 	struct doc *d;
 	float x, y;		/* how far it's scrolled */
+	float fixed_x, fixed_y;	/* the same for what's fixed: 0 but for parts */
 	const struct range *range;	/* what's selected or was found */
 	int nranges;
 	struct node *focus;
@@ -30,6 +31,7 @@ struct sight {
 	int64_t now;
 	struct picture *(*picture)(const char *url);
 	int64_t next;		/* out: when a picture moves again, or 0 */
+	struct sheet_of_paper *papers;	/* parts that are drawn already */
 };
 
 void paint(struct image *im, struct sight *s);

@@ -87,6 +87,7 @@ struct node {
 	bool in_order;			/* a <script> that waits its turn */
 	bool custom;			/* scripts want to know about it */
 	bool hovered, pressed, focused;	/* for :hover and the like */
+	bool moves;			/* it has transitions or animations */
 };
 
 struct doc {

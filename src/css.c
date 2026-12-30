@@ -180,7 +180,10 @@ struct sheet {
 	int depth;
 	struct known_var *vars;
 	int nvars;
+	struct frames *frames;
+	int nframes;
 	bool odd;		/* there was a selector that makes no sense */
+	bool tests_seen[T_MIXED + 1];	/* some selector has it */
 };
 
 static struct selector *selectors_read(struct sheet *s, const char *p,
@@ -308,6 +311,7 @@ pseudo_read(struct sheet *s, const char *p, const char *end,
 	for (i = 0; i < COUNT(simple); i++)
 		if (strcmp(name, simple[i].name) == 0) {
 			t->kind = simple[i].kind;
+			s->tests_seen[t->kind] = true;
 			t->a = simple[i].a;
 			t->b = simple[i].b;
 			return p;
@@ -1231,6 +1235,73 @@ rule_add(struct sheet *s, const char *sel, size_t len, const char *p,
 	free(list);
 }
 
+/* from { left: 0 } 50%, 70% { left: 4px } ... */
+static void
+keys_read(struct sheet *s, const char *p, const char *end, struct frames *f)
+{
+	struct key *k = NULL;
+	int n = 0, room = 0;
+
+	while ((p = blanks(p, end)) < end) {
+		const char *q = css_scan(p, end, "{"), *close;
+		struct span all = { p, (size_t)(q - p) }, one;
+		struct decl *list = NULL;
+		int nd = 0, rd = 0;
+
+		if (q == end)
+			break;
+		close = css_scan(q + 1, end, "}");
+		if (n == room) {
+			room = room > 0 ? room * 2 : 8;
+			k = xrealloc(k, sizeof(*k) * (size_t)room);
+		}
+		k[n] = (struct key){ 0 };
+		while (span_next(&all, &one, ',') && k[n].nat < COUNT(k->at)) {
+			float at = span_is(one, "from") ? 0 : span_is(one,
+			    "to") ? 100 : one.n > 1 && one.s[one.n - 1] == '%' ?
+			    (float)atof(one.s) : -1;
+
+			if (at >= 0 && at <= 100)
+				k[n].at[k[n].nat++] = at / 100;
+		}
+		body_read(s, q + 1, close, NULL, 0, NULL, &list, &nd, &rd);
+		k[n].decls = arena_get(&s->arena, sizeof(*list) * (size_t)(nd +
+		    1));
+		if (nd > 0)
+			memcpy(k[n].decls, list, sizeof(*list) * (size_t)nd);
+		free(list);
+		k[n].ndecls = nd;
+		if (k[n].nat > 0)
+			n++;
+		p = close < end ? close + 1 : end;
+	}
+	f->keys = arena_get(&s->arena, sizeof(*k) * (size_t)(n + 1));
+	if (n > 0)
+		memcpy(f->keys, k, sizeof(*k) * (size_t)n);
+	f->nkeys = n;
+	free(k);
+}
+
+void
+css_keys(struct arena *a, const char *text, size_t n, struct frames *f)
+{
+	struct sheet s = { .arena = *a };
+
+	keys_read(&s, text, text + n, f);
+	*a = s.arena;
+}
+
+const struct frames *
+css_frames(const struct sheet *s, const char *name)
+{
+	int i;
+
+	for (i = s->nframes - 1; i >= 0; i--)
+		if (s->frames[i].name == name)
+			return &s->frames[i];
+	return NULL;
+}
+
 static void
 at_rule(struct sheet *s, const char *name, const char *p, const char *q,
     const char *block, const char *close, const struct media *media, int layer,
@@ -1313,6 +1384,23 @@ at_rule(struct sheet *s, const char *name, const char *p, const char *q,
 			else if (span_is(what, "inherits"))
 				v->handed_down = span_is(is, "true");
 		}
+		return;
+	} else if (strcmp(name, "keyframes") == 0 || strcmp(name,
+	    "-webkit-keyframes") == 0) {
+		struct frames f = { 0 };
+		struct span is = { p, (size_t)(q - p) };
+		char *text = css_string(is);
+
+		f.name = text != NULL ? intern(text, strlen(text)) :
+		    name_read(&p, q, false);
+		free(text);
+		if (f.name == NULL)
+			return;
+		keys_read(s, block, close, &f);
+		if (s->nframes % 16 == 0)
+			s->frames = xrealloc(s->frames, sizeof(f) * (size_t)(
+			    s->nframes + 16));
+		s->frames[s->nframes++] = f;
 		return;
 	} else if (strcmp(name, "layer") == 0)
 		layer = layer_of(s, p, q);
@@ -1446,6 +1534,7 @@ css_free(struct sheet *s)
 	arena_free(&s->arena);
 	free(s->rules);
 	free(s->vars);
+	free(s->frames);
 	free(s->base);
 	free(s);
 }
@@ -1641,4 +1730,66 @@ css_vars(const struct sheet *s, const struct known_var **v)
 {
 	*v = s->vars;
 	return s->nvars;
+}
+
+/* ---- Does it matter? ---- */
+
+static bool
+part_cares(const struct part *p, const struct node *n, enum test_kind kind)
+{
+	const struct test *t;
+	int i, k, m;
+
+	for (t = p->tests; t != NULL; t = t->next) {
+		bool mine = t->kind == kind;
+
+		for (i = 0; !mine && i < t->n; i++)
+			for (k = 0; !mine && k < t->list[i].n; k++) {
+				const struct part *q = &t->list[i].parts[k];
+
+				/* :not(:hover) is about p itself. */
+				if (part_cares(q, n, kind))
+					mine = k > 0 || t->kind == T_HAS ||
+					    q->tag != NULL || q->id != NULL ||
+					    q->nclasses > 0;
+				if (mine)
+					return true;
+				if (part_cares(q, n, kind))
+					mine = true;
+			}
+		if (mine)
+			break;
+	}
+	if (t == NULL)
+		return false;
+	if ((p->tag != NULL && p->tag != n->name) ||
+	    (p->id != NULL && p->id != n->id))
+		return false;
+	for (i = 0; i < p->nclasses; i++) {
+		for (m = 0; m < n->nclasses; m++)
+			if (n->classes[m] == p->classes[i])
+				break;
+		if (m == n->nclasses)
+			return false;
+	}
+	return true;
+}
+
+bool
+css_cares(const struct sheet *s, const struct node *n, char what)
+{
+	enum test_kind kind = what == 'h' ? T_HOVER : what == 'a' ? T_ACTIVE :
+	    what == 'f' ? T_FOCUS : T_FOCUS_WITHIN;
+	int i, k, m;
+
+	if (!s->tests_seen[kind])
+		return false;
+	for (i = 0; i < s->nrules; i++)
+		for (k = 0; k < s->rules[i].nsel; k++)
+			for (m = 0; m < s->rules[i].sel[k].n; m++)
+				if (s->rules[i].sel[k].parts[m].tests != NULL &&
+				    part_cares(&s->rules[i].sel[k].parts[m], n,
+				    kind))
+					return true;
+	return false;
 }

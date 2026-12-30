@@ -1,0 +1,58 @@
+<!doctype html><html><head><meta charset=utf-8><title>Moving</title>
+<!-- Transitions, animations and turned things: tests/moving.txt has what's right -->
+<style>
+body { margin: 0; font: 16px/20px sans-serif; }
+div { width: 100px; height: 20px; }
+@keyframes a { from { left: 0; color: #000; transform: none; opacity: 0 } 50% { left: 100px; opacity: 1 } to { left: 50%; color: rgb(200, 100, 0); transform: rotate(90deg) scale(2) } }
+@keyframes b { to { width: 300px; margin-left: 32px; background-color: rgba(255, 0, 0, .5); visibility: hidden; border-radius: 10px; font-size: 32px } }
+@keyframes c { 0%, 20% { height: 10px; animation-timing-function: steps(4) } 100% { height: 50px } }
+.p { position: relative; animation-play-state: paused; animation-timing-function: linear; animation-duration: 10s; animation-name: a; }
+#t { transition: width .1s linear, opacity .05s .03s, color 1s; width: 100px; }
+#h { box-shadow: 0 0 10px red; transition: box-shadow 10s linear, transform 10s linear; }
+</style></head><body>
+<div id=a1 class=p style="animation-delay:-2.5s">x</div><div id=a2 class=p style="animation-delay:-7.5s">x</div>
+<div id=b1 class=p style="animation-name:b;animation-delay:-5s">x<b>y</b></div>
+<div id=c1 class=p style="animation-name:c;animation-delay:-6.5s">x</div>
+<div id=d1 class=p style="animation:b 10s ease -2s paused">x</div>
+<div id=d2 class=p style="animation:b 10s cubic-bezier(.5,-1,.5,2) -3s 3 alternate paused">x</div>
+<div id=d3 class=p style="animation:b 10s linear -13s 3 alternate paused">x</div>
+<div id=d4 class=p style="animation:b 10s linear -13s forwards paused">x</div>
+<div id=d5 class=p style="animation:b 10s linear -13s paused">x</div>
+<div id=d6 class=p style="animation:b 10s linear 13s backwards reverse paused">x</div>
+<div id=d7 class=p style="animation:nope 10s, b 10s linear -1s paused">x</div>
+<div id=t>x</div><div id=h>x</div><div id=w>x</div>
+<div id=o style="position:absolute;left:300px;top:100px"><div id=i style="transform:rotate(90deg)">x</div><div id=j style="transform:scale(2) translate(10px, 50%);transform-origin:0 0">x</div></div>
+<div id=n style="transition:all 10s linear;padding:4px;opacity:.5">x</div>
+<pre id=out></pre>
+<script>
+const lines = [], str = v => typeof v === 'number' ? String(Math.round(v * 100) / 100) : Array.isArray(v) ? '[' + v.map(str).join(', ') + ']' : String(v).replace(/-?\d+\.\d+/g, n => String(Math.round(n * 100) / 100));
+let count = 0;
+const t = f => { let v; try { v = str(f()); } catch (e) { v = 'throws ' + e.name; } lines.push(`${++count} ${String(f).replace(/^\(\) => /, '').replace(/\s+/g, ' ').slice(0, 90)}: ${v}`); };
+const s = (e, ...k) => { const c = getComputedStyle(e); return k.map(x => c[x]); };
+const box = e => { const r = e.getBoundingClientRect(); return [r.x, r.y, r.width, r.height]; };
+t(() => s(a1, 'left', 'opacity', 'color', 'transform'));
+t(() => s(a2, 'left', 'opacity', 'color', 'transform'));
+t(() => s(b1, 'width', 'marginLeft', 'backgroundColor', 'visibility', 'borderTopLeftRadius', 'fontSize'));
+t(() => s(b1.lastChild, 'fontSize', 'visibility'));
+t(() => s(c1, 'height'));
+t(() => [d1, d2, d3, d4, d5, d6, d7].map(e => s(e, 'width')[0]));
+t(() => { const v = s(t1(), 'width'); return v; function t1() { return document.getElementById('t'); } });
+t(() => { const e = document.getElementById('h'); getComputedStyle(e).boxShadow; e.style.boxShadow = 'none'; e.style.transform = 'translateX(100px)'; return s(e, 'transform')[0]; });
+t(() => box(i)); t(() => [i.offsetWidth, i.offsetHeight, i.offsetTop]);
+t(() => box(j)); t(() => s(j, 'transform', 'transformOrigin'));
+t(() => [document.elementFromPoint(350, 60 + 20)?.id, document.elementFromPoint(305, 105)?.id, document.elementFromPoint(420, 145)?.id]);
+t(() => { getComputedStyle(n).paddingTop; n.style.padding = '24px'; const a = n.getAnimations().length; return [s(n, 'paddingTop', 'opacity')]; });
+t(() => { const a = w.animate([{ width: '200px' }, { width: '400px' }], { duration: 1000, fill: 'both' }); a.pause(); a.currentTime = 250; return [s(w, 'width'), a.playState, a.currentTime, a.effect.getComputedTiming().duration, w.getAnimations().length]; });
+t(() => { const a = w.animate({ opacity: [0, 1], height: ['0px', '50px', '20px'] }, 1000); a.pause(); a.currentTime = 500; const v = s(w, 'opacity', 'height'); a.cancel(); return [v, s(w, 'opacity', 'height'), a.playState]; });
+t(() => [a1.style.animationDelay, s(a1, 'animationName', 'animationDuration', 'animationDelay', 'animationIterationCount', 'animationDirection', 'animationFillMode', 'animationPlayState', 'animationTimingFunction')]);
+t(() => s(document.getElementById('t'), 'transitionProperty', 'transitionDuration', 'transitionDelay', 'transitionTimingFunction'));
+const wait = [], later = (name, p) => wait.push(Promise.race([p, new Promise(r => setTimeout(r, 3000, 'nothing'))]).then(v => `${name}: ${str(v)}`));
+const T = document.getElementById('t');
+later('transitions', new Promise(done => { const l = []; for (const k of ['transitionrun', 'transitionstart', 'transitionend']) T.addEventListener(k, e => { l.push(k.slice(10) + ' ' + e.propertyName + ' ' + e.elapsedTime); if (l.length === 6) done(l.sort()); }); getComputedStyle(T).width; T.style.width = '200px'; T.style.opacity = '.2'; }));
+later('at the end', new Promise(done => setTimeout(() => done(s(T, 'width', 'opacity')), 700)));
+later('animation', new Promise(done => { const e = document.createElement('div'), l = []; e.style.animation = 'c .05s 3'; document.body.append(e); for (const k of ['animationstart', 'animationiteration', 'animationend']) e.addEventListener(k, x => { l.push(k.slice(9) + ' ' + x.animationName); if (k === 'animationend') { e.remove(); done(l); } }); }));
+later('animate', w.animate([{ opacity: 0 }, { opacity: 1 }], 50).finished.then(a => a.playState));
+later('onfinish', new Promise(done => { w.animate({ opacity: 0 }, 30).onfinish = e => done(e.type); }));
+later('cancel', w.animate({ opacity: 0 }, 5000).finished.catch(e => e.name)); w.getAnimations().at(-1).cancel();
+addEventListener('load', () => Promise.all(wait).then(all => { out.textContent = lines.concat(all).join('\n'); document.title = 'done'; }));
+</script></body></html>

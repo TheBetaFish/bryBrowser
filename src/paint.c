@@ -528,19 +528,6 @@ back_draw(struct image *im, struct sight *s, const struct style *st,
 	    W_repeat || k->repeat == W_repeat_y, r, opacity);
 }
 
-/* One color for a background that's blurred beyond recognition */
-static uint32_t
-middle_color(const struct style *st)
-{
-	struct gradient g;
-
-	if (st->nback > 0 && st->back[0].image != NULL && css_gradient(st,
-	    (struct span){ st->back[0].image, strlen(st->back[0].image) },
-	    &g) && g.n > 0)
-		return fainter(g.stop[0].color, 0.5f);
-	return st->bg;
-}
-
 static void
 background(struct image *im, struct sight *s, const struct style *st,
     const struct round *r, float x, float y, float w, float h, float opacity)
@@ -945,7 +932,8 @@ text(struct image *im, struct sight *s, const struct item *t, float ox,
 static void
 item_draw(struct image *im, struct sight *s, const struct item *t)
 {
-	float ox = t->fixed ? 0 : -s->x, oy = t->fixed ? 0 : -s->y;
+	float ox = t->fixed ? -s->fixed_x : -s->x, oy = t->fixed ?
+	    -s->fixed_y : -s->y;
 	const struct style *st = t->box->style;
 	struct limits l = limit(im, floorf(t->clip[0] + ox + 0.5f),
 	    floorf(t->clip[1] + oy + 0.5f), floorf(t->clip[2] + ox + 0.5f),
@@ -956,8 +944,7 @@ item_draw(struct image *im, struct sight *s, const struct item *t)
 
 	if (l.x1 <= l.x0 || l.y1 <= l.y0)
 		return;
-	if (t->kind != ITEM_MARK && !st->shadow.on &&
-	    st->blur == 0 && (t->y + oy > (float)l.y1 +
+	if (t->kind != ITEM_MARK && !st->shadow.on && (t->y + oy > (float)l.y1 +
 	    40 || t->y + h + oy < (float)l.y0 - 40 || t->x + ox > (float)l.x1 +
 	    40 || t->x + w + ox < (float)l.x0 - 40))
 		return;
@@ -992,14 +979,6 @@ item_draw(struct image *im, struct sight *s, const struct item *t)
 			shadow(&part, &r, st->shadow.x, st->shadow.y,
 			    st->shadow.spread, st->shadow.blur, fainter(
 			    st->shadow.color, t->opacity), true);
-		if (st->blur > 0) {
-			/* Like the shadow of itself */
-			uint32_t c = middle_color(st);
-
-			shadow(&part, &r, 0, 0, 0, st->blur * 2, fainter(c,
-			    t->opacity), false);
-			break;
-		}
 		background(&part, s, st, &r, t->x + ox + t->box->border[LEFT],
 		    t->y + oy + t->box->border[TOP], w - t->box->border[LEFT] -
 		    t->box->border[RIGHT], h - t->box->border[TOP] -
@@ -1016,7 +995,635 @@ item_draw(struct image *im, struct sight *s, const struct item *t)
 	case ITEM_MARK:
 		bullet(&part, t, t->x + ox, t->y + oy);
 		break;
+	default:
+		break;
 	}
+}
+
+/* ---- Parts that are drawn on their own ----
+ * Everything here draws on something that's there already, so how much of that
+ * can still be seen is found by drawing twice: on black, and on white. */
+
+struct sheet_of_paper {
+	struct sheet_of_paper *next;
+	int item, w, h;
+	float x, y;		/* on the page */
+	uint32_t *px;		/* already multiplied by how much is there */
+};
+
+static void items_draw(struct image *im, struct sight *s, int from, int to);
+
+/* Where a group ends */
+static int
+shut_of(const struct layout *l, int i)
+{
+	int group = l->items[i].group;
+
+	while (++i < l->nitems && !(l->items[i].kind == ITEM_SHUT &&
+	    l->items[i].group == group))
+		;
+	return i;
+}
+
+static void
+wider(float *r, float x0, float y0, float x1, float y1)
+{
+	r[0] = fminf(r[0], x0);
+	r[1] = fminf(r[1], y0);
+	r[2] = fmaxf(r[2], x1);
+	r[3] = fmaxf(r[3], y1);
+}
+
+/* How much space it needs, before it's turned */
+static void
+space_of(const struct layout *l, int from, int to, float *r)
+{
+	int i, k, end;
+
+	for (i = from; i < to; i++) {
+		const struct item *t = &l->items[i];
+		float all[4] = { 1e9f, 1e9f, -1e9f, -1e9f }, x, y, more = 2;
+
+		if (t->kind == ITEM_OPEN) {
+			const struct bundle *g = &l->groups[t->group - 1];
+
+			end = shut_of(l, i);
+			space_of(l, i + 1, end, all);
+			for (k = 0; k < 4 && all[0] < all[2]; k++) {
+				matrix_at(g->m, all[k & 1 ? 2 : 0], all[k & 2 ?
+				    3 : 1], &x, &y);
+				wider(r, x, y, x, y);
+			}
+			i = end;
+			continue;
+		}
+		if (t->kind == ITEM_SHUT)
+			continue;
+		if (t->kind == ITEM_BOX && t->box->style->shadow.on) {
+			const struct style *st = t->box->style;
+
+			more += st->shadow.blur + fmaxf(st->shadow.spread, 0) +
+			    fmaxf(fabsf(st->shadow.x), fabsf(st->shadow.y));
+		} else if (t->kind == ITEM_TEXT || t->kind == ITEM_MARK)
+			more = t->box->style->font_size * (t->kind == ITEM_MARK
+			    ? 3 : 1);
+		wider(r, fmaxf(t->x - more, t->clip[0]), fmaxf(t->y - more,
+		    t->clip[1]), fminf(t->x + t->w + more, t->clip[2]),
+		    fminf(t->y + t->h + more, t->clip[3]));
+	}
+}
+
+/* One direction of a blur, three times: that's nearly a round one. */
+static void
+blur_lines(uint32_t *px, int n, int step, int lines, int line_step, int by)
+{
+	uint32_t *copy = xmalloc(sizeof(*copy) * (size_t)n);
+	int i, k, line, all = by * 2 + 1;
+
+	for (line = 0; line < lines; line++, px += line_step) {
+		unsigned sum[4] = { 0 };
+
+		for (i = 0; i < n; i++)
+			copy[i] = px[i * step];
+		for (i = 0; i < by && i < n; i++)
+			for (k = 0; k < 4; k++)
+				sum[k] += copy[i] >> k * 8 & 255;
+		for (i = 0; i < n; i++) {
+			uint32_t c = 0;
+
+			for (k = 0; k < 4; k++) {
+				if (i + by < n)
+					sum[k] += copy[i + by] >> k * 8 & 255;
+				if (i - by - 1 >= 0)
+					sum[k] -= copy[i - by - 1] >> k * 8 &
+					    255;
+				c |= sum[k] / (unsigned)all << k * 8;
+			}
+			px[i * step] = c;
+		}
+	}
+	free(copy);
+}
+
+static void
+blur(struct sheet_of_paper *p, float by)
+{
+	int r = (int)(by * 0.94f + 0.5f), i;
+
+	for (i = 0; i < 3 && r > 0; i++) {
+		blur_lines(p->px, p->w, 1, p->h, p->w, r);
+		blur_lines(p->px, p->h, p->w, p->w, 1, r);
+	}
+}
+
+/* filter: 9 numbers that mix the colors, and one to add */
+static void
+colors_mix(struct sheet_of_paper *p, const float *m, float add, float faint)
+{
+	size_t i, n = (size_t)p->w * (size_t)p->h;
+	int k;
+
+	for (i = 0; i < n; i++) {
+		uint32_t c = p->px[i], a = c >> 24, out = 0;
+		float v[3], x;
+
+		if (a == 0)
+			continue;
+		for (k = 0; k < 3; k++)
+			v[k] = (float)(c >> (16 - k * 8) & 255);
+		for (k = 0; k < 3; k++) {
+			x = v[0] * m[k * 3] + v[1] * m[k * 3 + 1] + v[2] * m[k *
+			    3 + 2] + add * (float)a;
+			x = fminf(fmaxf(x, 0), (float)a) * faint;
+			out |= (uint32_t)(x + 0.5f) << (16 - k * 8);
+		}
+		p->px[i] = out | (uint32_t)((float)a * faint + 0.5f) << 24;
+	}
+}
+
+static float
+filter_number(const struct span *in, float usual)
+{
+	float v;
+
+	if (in->n == 0)
+		return usual;
+	v = (float)atof(in->s);
+	if (in->s[in->n - 1] == '%')
+		v /= 100;
+	return v;
+}
+
+/* How many pixels it needs around it */
+static float
+filter_space(const struct style *st)
+{
+	struct span all = { st->filter, strlen(st->filter) }, one, in, part;
+	struct len l;
+	float r = 0;
+
+	while (span_next(&all, &one, ' '))
+		if (span_call(one, "blur", &in)) {
+			if (css_length(st, in, &l))
+				r += fminf(fmaxf(l.px, 0), 200) * 3;
+		} else if (span_call(one, "drop-shadow", &in))
+			while (span_next(&in, &part, ' '))
+				if (css_length(st, part, &l))
+					r += fminf(fabsf(l.px), 200) * 2;
+	return r;
+}
+
+static void
+filter(struct sheet_of_paper *p, const struct style *st)
+{
+	struct span all = { st->filter, strlen(st->filter) }, one, in, part;
+	struct len l;
+
+	while (span_next(&all, &one, ' ')) {
+		float v, m[9] = { 1, 0, 0, 0, 1, 0, 0, 0, 1 }, add = 0, a = 1;
+		const float g[3] = { 0.2126f, 0.7152f, 0.0722f };
+		const float s[9] = { 0.393f, 0.769f, 0.189f, 0.349f, 0.686f,
+		    0.168f, 0.272f, 0.534f, 0.131f };
+		int i;
+
+		if (span_call(one, "blur", &in)) {
+			if (css_length(st, in, &l) && l.px > 0)
+				blur(p, fminf(l.px, 200));
+			continue;
+		}
+		if (span_call(one, "drop-shadow", &in)) {
+			struct sheet_of_paper q = *p;
+			float x[3] = { 0 };
+			uint32_t color = st->color;
+			int k = 0, px, py;
+
+			while (span_next(&in, &part, ' '))
+				if (k < 3 && css_length(st, part, &l))
+					x[k++] = l.px;
+				else
+					css_color(st, part, &color);
+			q.px = xcalloc((size_t)p->w * (size_t)p->h, 4);
+			for (py = 0; py < p->h; py++)
+				for (px = 0; px < p->w; px++) {
+					int fx = px - (int)x[0], fy = py -
+					    (int)x[1];
+					uint32_t c = 0;
+
+					if (fx >= 0 && fy >= 0 && fx < p->w &&
+					    fy < p->h)
+						c = p->px[fy * p->w + fx] >> 24;
+					c = c * (color >> 24) / 255;
+					q.px[py * p->w + px] = c << 24 | (c *
+					    (color >> 16 & 255) / 255) << 16 |
+					    (c * (color >> 8 & 255) / 255) <<
+					    8 | c * (color & 255) / 255;
+				}
+			if (x[2] > 0)
+				blur(&q, x[2] / 2);
+			for (i = 0; i < p->w * p->h; i++) {
+				uint32_t under = q.px[i], over = p->px[i],
+				    left = 255 - (over >> 24), c = 0;
+
+				for (k = 0; k < 32; k += 8)
+					c |= ((over >> k & 255) + (under >> k &
+					    255) * left / 255) << k;
+				p->px[i] = c;
+			}
+			free(q.px);
+			continue;
+		}
+		if (span_call(one, "brightness", &in))
+			m[0] = m[4] = m[8] = filter_number(&in, 1);
+		else if (span_call(one, "contrast", &in)) {
+			v = filter_number(&in, 1);
+			m[0] = m[4] = m[8] = v;
+			add = 0.5f - v / 2;
+		} else if (span_call(one, "opacity", &in))
+			a = fminf(fmaxf(filter_number(&in, 1), 0), 1);
+		else if (span_call(one, "invert", &in)) {
+			v = fminf(filter_number(&in, 1), 1);
+			m[0] = m[4] = m[8] = 1 - 2 * v;
+			add = v;
+		} else if (span_call(one, "grayscale", &in) || span_call(one,
+		    "saturate", &in)) {
+			v = filter_number(&in, 1);
+			if (lower(*one.s) == 'g')
+				v = 1 - fminf(v, 1);
+			for (i = 0; i < 9; i++)
+				m[i] = g[i % 3] * (1 - v) + (i % 4 == 0 ? v :
+				    0);
+		} else if (span_call(one, "sepia", &in)) {
+			v = fminf(filter_number(&in, 1), 1);
+			for (i = 0; i < 9; i++)
+				m[i] = s[i] * v + (i % 4 == 0 ? 1 - v : 0);
+		} else if (span_call(one, "hue-rotate", &in)) {
+			float c, n;
+
+			v = (float)atof(in.s);
+			if (in.n > 3 && lower(in.s[in.n - 1]) == 'n')
+				v *= 360;	/* turn */
+			else if (in.n > 3 && lower(in.s[in.n - 1]) == 'd')
+				v *= 57.29578f;	/* rad */
+			c = cosf(v / 57.29578f);
+			n = sinf(v / 57.29578f);
+			m[0] = 0.213f + c * 0.787f - n * 0.213f;
+			m[1] = 0.715f - c * 0.715f - n * 0.715f;
+			m[2] = 0.072f - c * 0.072f + n * 0.928f;
+			m[3] = 0.213f - c * 0.213f + n * 0.143f;
+			m[4] = 0.715f + c * 0.285f + n * 0.140f;
+			m[5] = 0.072f - c * 0.072f - n * 0.283f;
+			m[6] = 0.213f - c * 0.213f - n * 0.787f;
+			m[7] = 0.715f - c * 0.715f + n * 0.715f;
+			m[8] = 0.072f + c * 0.928f + n * 0.072f;
+		} else
+			continue;
+		colors_mix(p, m, add, a);
+	}
+}
+
+static float
+clip_length(const struct style *st, struct span s, float of)
+{
+	struct len l;
+
+	if (span_is(s, "center"))
+		return of / 2;
+	if (span_is(s, "left") || span_is(s, "top"))
+		return 0;
+	if (span_is(s, "right") || span_is(s, "bottom"))
+		return of;
+	return css_length(st, s, &l) ? len_px(l, of) : 0;
+}
+
+/* clip-path: only some of it is there. Each pixel is asked at 4 places. */
+static void
+clip(struct sheet_of_paper *p, const struct bundle *g, const struct style *st)
+{
+	struct span v = { st->clip_path, strlen(st->clip_path) }, s, in, one;
+	enum { SHAPE_BOX, SHAPE_OVAL, SHAPE_POINTS } shape;
+	float x0 = g->x, y0 = g->y, side[4], round = 0, pt[128][2];
+	int n = 0, i, k, x, y, inside_of;
+	bool odd = false;
+
+	if (!span_next(&v, &s, ' '))
+		return;
+	if (span_call(s, "inset", &in)) {
+		shape = SHAPE_BOX;
+		while (n < 4 && span_next(&in, &one, ' ')) {
+			if (span_is(one, "round")) {
+				if (span_next(&in, &one, ' '))
+					round = clip_length(st, one, g->w);
+				break;
+			}
+			side[n] = clip_length(st, one, n % 2 == 0 ? g->h :
+			    g->w);
+			n++;
+		}
+		if (span_next(&in, &one, ' ') && span_is(one, "round") &&
+		    span_next(&in, &one, ' '))
+			round = clip_length(st, one, g->w);
+		if (n == 0)
+			return;
+		if (n < 2)
+			side[1] = side[0];
+		if (n < 3)
+			side[2] = side[0];
+		if (n < 4)
+			side[3] = side[1];
+		side[0] = y0 + side[0];
+		side[1] = x0 + g->w - side[1];
+		side[2] = y0 + g->h - side[2];
+		side[3] = x0 + side[3];
+		round = fminf(round, fminf(side[1] - side[3], side[2] -
+		    side[0]) / 2);
+	} else if (span_call(s, "circle", &in) || span_call(s, "ellipse",
+	    &in)) {
+		bool circle = lower(*s.s) == 'c';
+		float r[2] = { -1, -1 }, c[2] = { g->w / 2, g->h / 2 };
+		char word[2] = { 'c', 'c' };	/* closest-side */
+
+		shape = SHAPE_OVAL;
+		while (span_next(&in, &one, ' ')) {
+			if (span_is(one, "at")) {
+				for (k = 0; k < 2 && span_next(&in, &one, ' ');
+				    k++)
+					c[k] = clip_length(st, one, k == 0 ?
+					    g->w : g->h);
+				break;
+			}
+			if (n < 2 && one.n > 5 && lower(one.s[one.n - 1]) ==
+			    'e' && is_alpha(*one.s))
+				word[n++] = lower(*one.s);
+			else if (n < 2) {
+				r[n] = clip_length(st, one, circle ? sqrtf((g->w
+				    * g->w + g->h * g->h) / 2) : n == 0 ? g->w :
+				    g->h);
+				n++;
+			}
+		}
+		for (k = 0; k < 2; k++) {
+			float a = k == 0 ? g->w : g->h;
+
+			if (r[k] < 0)
+				r[k] = word[k] == 'f' ? fmaxf(c[k], a - c[k]) :
+				    fminf(c[k], a - c[k]);
+		}
+		if (circle)
+			r[1] = r[0] = n > 0 && word[0] != 'f' ? r[0] :
+			    word[0] == 'f' ? fmaxf(r[0], r[1]) : fminf(r[0],
+			    r[1]);
+		side[0] = x0 + c[0];
+		side[1] = y0 + c[1];
+		side[2] = fmaxf(r[0], 0.001f);
+		side[3] = fmaxf(r[1], 0.001f);
+	} else if (span_call(s, "polygon", &in)) {
+		shape = SHAPE_POINTS;
+		while (n < 128 && span_next(&in, &one, ',')) {
+			struct span a, b;
+
+			if (span_is(one, "evenodd") || span_is(one,
+			    "nonzero")) {
+				odd = span_is(one, "evenodd");
+				continue;
+			}
+			if (!span_next(&one, &a, ' ') || !span_next(&one, &b,
+			    ' '))
+				continue;
+			pt[n][0] = x0 + clip_length(st, a, g->w);
+			pt[n++][1] = y0 + clip_length(st, b, g->h);
+		}
+	} else
+		return;
+	for (y = 0; y < p->h; y++)
+		for (x = 0; x < p->w; x++) {
+			uint32_t *c = &p->px[y * p->w + x], out = 0;
+
+			if (*c >> 24 == 0)
+				continue;
+			inside_of = 0;
+			for (k = 0; k < 4; k++) {
+				float px = p->x + (float)x + 0.25f + (float)(k &
+				    1) / 2, py = p->y + (float)y + 0.25f +
+				    (float)(k >> 1) / 2;
+				float dx, dy;
+				int turns = 0;
+
+				switch (shape) {
+				case SHAPE_BOX:
+					dx = fmaxf(side[3] + round - px, px -
+					    side[1] + round);
+					dy = fmaxf(side[0] + round - py, py -
+					    side[2] + round);
+					turns = dx > 0 && dy > 0 ? dx * dx + dy
+					    * dy <= round * round : dx <= round
+					    && dy <= round;
+					break;
+				case SHAPE_OVAL:
+					dx = (px - side[0]) / side[2];
+					dy = (py - side[1]) / side[3];
+					turns = dx * dx + dy * dy <= 1;
+					break;
+				default:
+					for (i = 0; i < n; i++) {
+						const float *a = pt[i], *b =
+						    pt[(i + 1) % n];
+
+						if ((a[1] <= py) == (b[1] <=
+						    py) || px >= a[0] + (py -
+						    a[1]) / (b[1] - a[1]) *
+						    (b[0] - a[0]))
+							continue;
+						turns += odd || b[1] > a[1] ?
+						    1 : -1;
+					}
+					if (odd)
+						turns &= 1;
+				}
+				inside_of += turns != 0;
+			}
+			if (inside_of == 4)
+				continue;
+			for (k = 0; k < 32; k += 8)
+				out |= (*c >> k & 255) * (uint32_t)inside_of /
+				    4 << k;
+			*c = out;
+		}
+}
+
+/* Draw a group for itself. The part of the page that matters is given. */
+static struct sheet_of_paper *
+paper(struct sight *s, int item, const float *want)
+{
+	const struct layout *l = s->l;
+	const struct bundle *g = &l->groups[l->items[item].group - 1];
+	const struct style *st = g->box->style;
+	struct sheet_of_paper *p;
+	float r[4] = { 1e9f, 1e9f, -1e9f, -1e9f }, more = st->filter != NULL ?
+	    filter_space(st) : 0;
+	struct image im;
+	struct sight own = *s;
+	uint32_t *white;
+	size_t n, i;
+
+	for (p = s->papers; p != NULL; p = p->next)
+		if (p->item == item)
+			return p;
+	space_of(l, item + 1, shut_of(l, item), r);
+	r[0] = floorf(fmaxf(r[0] - more, want[0] - more - 1));
+	r[1] = floorf(fmaxf(r[1] - more, want[1] - more - 1));
+	r[2] = ceilf(fminf(r[2] + more, want[2] + more + 1));
+	r[3] = ceilf(fminf(r[3] + more, want[3] + more + 1));
+	if (r[2] <= r[0] || r[3] <= r[1])
+		return NULL;
+	r[2] = fminf(r[2], r[0] + 6000);
+	r[3] = fminf(r[3], r[1] + 6000);
+	p = xcalloc(1, sizeof(*p));
+	p->item = item;
+	p->x = r[0];
+	p->y = r[1];
+	p->w = (int)(r[2] - r[0]);
+	p->h = (int)(r[3] - r[1]);
+	n = (size_t)p->w * (size_t)p->h;
+	p->px = xmalloc(n * 4);
+	white = xmalloc(n * 4);
+	for (i = 0; i < n; i++) {
+		p->px[i] = 0xff000000;
+		white[i] = 0xffffffff;
+	}
+	own.x = own.fixed_x = r[0];
+	own.y = own.fixed_y = r[1];
+	im = (struct image){ p->px, p->w, p->h, p->w };
+	items_draw(&im, &own, item + 1, shut_of(l, item));
+	im.px = white;
+	items_draw(&im, &own, item + 1, shut_of(l, item));
+	s->papers = own.papers;
+	if (own.next != 0)
+		s->next = own.next;
+	for (i = 0; i < n; i++) {
+		uint32_t b = p->px[i], w = white[i];
+		int a = 255 - (((int)(w >> 16 & 255) - (int)(b >> 16 & 255) +
+		    (int)(w >> 8 & 255) - (int)(b >> 8 & 255) + (int)(w & 255) -
+		    (int)(b & 255) + 1) / 3);
+
+		p->px[i] = (b & 0xffffff) | (uint32_t)(a < 0 ? 0 : a > 255 ?
+		    255 : a) << 24;
+	}
+	free(white);
+	if (st->filter != NULL)
+		filter(p, st);
+	if (st->clip_path != NULL)
+		clip(p, g, st);
+	p->next = s->papers;
+	s->papers = p;
+	return p;
+}
+
+/* The color at a place between pixels, as four numbers */
+static inline void
+between(const struct sheet_of_paper *p, float x, float y, float *v)
+{
+	int ix = (int)floorf(x), iy = (int)floorf(y), i, k;
+	float fx = x - (float)ix, fy = y - (float)iy;
+
+	for (i = 0; i < 4; i++) {
+		int px = ix + (i & 1), py = iy + (i >> 1);
+		float part = (i & 1 ? fx : 1 - fx) * (i & 2 ? fy : 1 - fy);
+		uint32_t c;
+
+		if (px < 0 || py < 0 || px >= p->w || py >= p->h || part == 0)
+			continue;
+		c = p->px[(size_t)py * (size_t)p->w + (size_t)px];
+		for (k = 0; k < 4; k++)
+			v[k] += (float)(c >> k * 8 & 255) * part;
+	}
+}
+
+static void
+group_draw(struct image *im, struct sight *s, int item)
+{
+	const struct item *t = &s->l->items[item];
+	const struct bundle *g = &s->l->groups[t->group - 1];
+	struct sheet_of_paper *p;
+	float ox = g->fixed ? -s->fixed_x : -s->x, oy = g->fixed ? -s->fixed_y :
+	    -s->y, want[4] = { 1e9f, 1e9f, -1e9f, -1e9f }, x, y, r[4] = { 1e9f,
+	    1e9f, -1e9f, -1e9f }, across, down;
+	struct limits lim;
+	int i, k, px, py, many;
+
+	if (g->flat || g->opacity <= 0.002f)
+		return;
+	lim = limit(im, floorf(g->clip[0] + ox + 0.5f), floorf(g->clip[1] + oy +
+	    0.5f), floorf(g->clip[2] + ox + 0.5f), floorf(g->clip[3] + oy +
+	    0.5f));
+	if (lim.x1 <= lim.x0 || lim.y1 <= lim.y0)
+		return;
+	for (i = 0; i < 4; i++) {
+		matrix_at(g->back, (float)(i & 1 ? lim.x1 : lim.x0) - ox,
+		    (float)(i & 2 ? lim.y1 : lim.y0) - oy, &x, &y);
+		wider(want, x, y, x, y);
+	}
+	p = paper(s, item, want);
+	if (p == NULL)
+		return;
+	for (i = 0; i < 4; i++) {
+		matrix_at(g->m, p->x + (i & 1 ? (float)p->w : 0), p->y + (i & 2
+		    ? (float)p->h : 0), &x, &y);
+		wider(r, x + ox, y + oy, x + ox, y + oy);
+	}
+	lim.x0 = (int)fmaxf((float)lim.x0, floorf(r[0]) - 1);
+	lim.y0 = (int)fmaxf((float)lim.y0, floorf(r[1]) - 1);
+	lim.x1 = (int)fminf((float)lim.x1, ceilf(r[2]) + 1);
+	lim.y1 = (int)fminf((float)lim.y1, ceilf(r[3]) + 1);
+	/* If it gets smaller, look at more than one place for each pixel. */
+	across = fmaxf(fabsf(g->back[0]) + fabsf(g->back[1]), fabsf(g->back[2])
+	    + fabsf(g->back[3]));
+	many = (int)fminf(ceilf(across - 0.5f), 8);
+	if (many < 1)
+		many = 1;
+	down = 1 / (float)many;
+	for (py = lim.y0; py < lim.y1; py++) {
+		uint32_t *to = im->px + (size_t)py * (size_t)im->stride;
+
+		for (px = lim.x0; px < lim.x1; px++) {
+			float v[4] = { 0 }, left;
+			uint32_t c = to[px], out = 0xff000000;
+
+			for (i = 0; i < many * many; i++) {
+				matrix_at(g->back, (float)px + ((float)(i %
+				    many) + 0.5f) * down - ox, (float)py +
+				    ((float)(i / many) + 0.5f) * down - oy, &x,
+				    &y);
+				x -= p->x + 0.5f;
+				y -= p->y + 0.5f;
+				if (x > -1 && y > -1 && x < (float)p->w && y <
+				    (float)p->h)
+					between(p, x, y, v);
+			}
+			if (v[3] == 0)
+				continue;
+			left = g->opacity * down * down;
+			for (k = 0; k < 4; k++)
+				v[k] *= left;
+			left = 1 - v[3] / 255;
+			for (k = 0; k < 3; k++)
+				out |= (uint32_t)fminf(v[k] + (float)(c >> k * 8
+				    & 255) * left + 0.5f, 255) << k * 8;
+			to[px] = out;
+		}
+	}
+}
+
+static void
+items_draw(struct image *im, struct sight *s, int from, int to)
+{
+	int i;
+
+	for (i = from; i < to; i++)
+		if (s->l->items[i].kind == ITEM_OPEN) {
+			group_draw(im, s, i);
+			i = shut_of(s->l, i);
+		} else
+			item_draw(im, s, &s->l->items[i]);
 }
 
 void
@@ -1039,15 +1646,23 @@ paint(struct image *im, struct sight *s)
 		    -s->y, whole ? all.x1 : fmaxf(l->w, all.x1), whole ?
 		    all.y1 : fmaxf(l->h, all.y1), 1);
 	}
-	for (i = 0; i < l->nitems; i++)
-		item_draw(im, s, &l->items[i]);
+	s->papers = NULL;
+	items_draw(im, s, 0, l->nitems);
+	while (s->papers != NULL) {
+		struct sheet_of_paper *p = s->papers;
+
+		s->papers = p->next;
+		free(p->px);
+		free(p);
+	}
 	/* A frame around what Tab went to */
 	for (i = 0; s->focus != NULL && i < l->nitems; i++) {
 		const struct item *t = &l->items[i];
 		float ox = t->fixed ? 0 : -s->x, oy = t->fixed ? 0 : -s->y;
 		struct round r;
 
-		if (t->kind != ITEM_BOX || t->box->node != s->focus ||
+		if (t->kind != ITEM_BOX || t->group != 0 || t->box->node !=
+		    s->focus ||
 		    t->box->made_up)
 			continue;
 		r = round_of(t->box->style, t->x + ox - 2, t->y + oy - 2, t->w +
@@ -1062,7 +1677,7 @@ paint(struct image *im, struct sight *s)
 		const struct node *n = t->box->node;
 		float ox = t->fixed ? 0 : -s->x, oy = t->fixed ? 0 : -s->y;
 
-		if (t->kind != ITEM_TEXT)
+		if (t->kind != ITEM_TEXT || t->group != 0)
 			continue;
 		while (n != NULL && n != s->focus)
 			n = n->parent;
@@ -1075,13 +1690,28 @@ paint(struct image *im, struct sight *s)
 struct item *
 paint_at(const struct sight *s, float x, float y)
 {
-	int i;
+	int i, group = 0;
+	float gx = 0, gy = 0;
+	bool in = false;
 
 	for (i = s->l != NULL ? s->l->nitems - 1 : -1; i >= 0; i--) {
 		struct item *t = &s->l->items[i];
 		float px = t->fixed ? x : x + s->x, py = t->fixed ? y : y +
 		    s->y;
 
+		if (t->kind >= ITEM_OPEN)
+			continue;
+		if (t->group != 0) {
+			if (t->group != group) {
+				group = t->group;
+				in = layout_into(s->l, group, x, y, s->x, s->y,
+				    &gx, &gy);
+			}
+			if (!in)
+				continue;
+			px = gx;
+			py = gy;
+		}
 		if (t->kind != ITEM_MARK && px >= t->x && px < t->x + t->w &&
 		    py >= t->y && py < t->y + t->h && px >= t->clip[0] && px <
 		    t->clip[2] && py >= t->clip[1] && py < t->clip[3])
@@ -1103,6 +1733,9 @@ paint_spot(const struct sight *s, float x, float y, struct spot *spot)
 		    s->y, dx, dy, d;
 
 		if (t->kind != ITEM_TEXT || t->w <= 0)
+			continue;
+		if (t->group != 0 && !layout_into(s->l, t->group, x, y, s->x,
+		    s->y, &qx, &qy))
 			continue;
 		dx = qx < t->x ? t->x - qx : qx > t->x + t->w ? qx - t->x -
 		    t->w : 0;

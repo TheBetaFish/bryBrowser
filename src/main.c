@@ -2878,7 +2878,7 @@ alone(const char *url, const char *out, int w, int h, float zoom, bool whole,
 {
 	struct page *p;
 	struct pollfd f = { net_fd(), POLLIN, 0 };
-	int64_t end = now_ms() + 30000, quiet = 0, t;
+	int64_t end = now_ms() + 30000, quiet = now_ms(), t;
 	struct image im;
 	struct buf b = { 0 };
 	FILE *o;

@@ -756,7 +756,8 @@ holds_late(const struct box *b)
 	    &b->style->also_x, &b->style->also_y };
 	int i;
 
-	if (b->style->position != W_static_)
+	if (b->style->position != W_static_ || b->style->transform != NULL ||
+	    b->style->turns || b->style->filter != NULL)
 		return true;
 	for (i = 0; i < COUNT(l); i++)
 		if (l[i]->px != 0 || l[i]->pct != 0)
@@ -873,6 +874,10 @@ struct view {
 	float clip[4], late_clip[4];
 	float opacity;
 	bool fixed, link;
+	int group;
+	float deep[16];			/* how it's turned, with the ones
+					 * around it */
+	bool in_deep;
 };
 
 struct over {				/* drawn on top of the others */
@@ -915,7 +920,8 @@ item_add(struct walk *w, enum item_kind kind, struct box *b,
 	t->h = height;
 	memcpy(t->clip, v->clip, sizeof(t->clip));
 	t->opacity = v->opacity;
-	if (!v->fixed && width > 0 && height > 0) {
+	t->group = v->group;
+	if (v->group == 0 && !v->fixed && width > 0 && height > 0) {
 		l->w = fmaxf(l->w, fminf(x + width, v->clip[2]));
 		l->h = fmaxf(l->h, fminf(y + height, v->clip[3]));
 	}
@@ -935,7 +941,7 @@ static bool
 stands_out(const struct box *b)
 {
 	return !nobody(b) && (b->style->position != W_static_ ||
-	    b->style->opacity < 1 || (!b->style->z_auto && b->parent != NULL &&
+	    (b->style->stacks && b->kind != BOX_INLINE) || (!b->style->z_auto && b->parent != NULL &&
 	    (b->parent->kind == BOX_FLEX || b->parent->kind == BOX_GRID)));
 }
 
@@ -943,7 +949,8 @@ static bool
 makes_pile(const struct box *b)
 {
 	return !nobody(b) && ((b->style->position != W_static_ &&
-	    !b->style->z_auto) || b->style->opacity < 1 ||
+	    !b->style->z_auto) || (b->style->stacks && b->kind !=
+	    BOX_INLINE) ||
 	    b->style->position == W_fixed || b->style->position == W_sticky);
 }
 
@@ -956,6 +963,8 @@ has_look(const struct style *s)
 }
 
 static void draw_box(struct walk *w, struct box *b, struct view v,
+    struct pile *pile);
+static void draw_alone(struct walk *w, struct box *b, struct view v,
     struct pile *pile);
 
 /* A child: now, or on top of the others later */
@@ -1072,8 +1081,125 @@ draw_inside(struct walk *w, struct box *b, struct view *v, struct pile *pile)
 			draw_child(w, k, b, v, pile);
 }
 
+void
+matrix_at(const float *m, float x, float y, float *to_x, float *to_y)
+{
+	*to_x = m[0] * x + m[2] * y + m[4];
+	*to_y = m[1] * x + m[3] * y + m[5];
+}
+
+/* Does it have to be drawn on its own first? */
+static bool
+makes_group(const struct box *b)
+{
+	const struct style *st = b->style;
+
+	return !nobody(b) && b->kind != BOX_INLINE && b->kind != BOX_ROW &&
+	    b->kind != BOX_GROUP && (st->turns || st->filter != NULL ||
+	    st->clip_path != NULL || (st->opacity < 1 && has_look(st) &&
+	    b->first != NULL));
+}
+
+/* Draw what's in it on its own. False if there's nothing to see */
+static bool
+group_open(struct walk *w, struct box *b, struct view *v)
+{
+	struct layout *l = w->l;
+	const struct style *st = b->style;
+	struct bundle *g;
+	struct item *t;
+	float by, x, y, x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f, deep[16];
+	int i, k;
+
+	if (l->ngroups == l->groups_room) {
+		l->groups_room = l->groups_room > 0 ? l->groups_room * 2 : 16;
+		l->groups = xrealloc(l->groups, sizeof(*l->groups) *
+		    (size_t)l->groups_room);
+	}
+	g = &l->groups[l->ngroups++];
+	memset(g, 0, sizeof(*g));
+	g->box = b;
+	g->outer = v->group;
+	g->fixed = v->fixed;
+	g->opacity = v->opacity;
+	memcpy(g->clip, v->clip, sizeof(g->clip));
+	g->x = v->x;
+	g->y = v->y;
+	g->w = b->w;
+	g->h = b->h;
+	g->m[0] = g->m[3] = 1;
+	if (st->turns) {
+		css_matrix(st, b->w, b->h, g->m, deep);
+		/* Around the corner of the page, not that of the box */
+		g->m[4] += v->x - g->m[0] * v->x - g->m[2] * v->y;
+		g->m[5] += v->y - g->m[1] * v->x - g->m[3] * v->y;
+		if (v->in_deep) {
+			float both[16];
+
+			for (i = 0; i < 4; i++)
+				for (k = 0; k < 4; k++)
+					both[i * 4 + k] = v->deep[k] * deep[i *
+					    4] + v->deep[4 + k] * deep[i * 4 +
+					    1] + v->deep[8 + k] * deep[i * 4 +
+					    2];
+			memcpy(deep, both, sizeof(deep));
+		}
+		memcpy(v->deep, deep, sizeof(deep));
+	}
+	v->in_deep = st->deep && (st->turns || v->in_deep);
+	by = g->m[0] * g->m[3] - g->m[1] * g->m[2];
+	g->flat = !(fabsf(by) > 1e-6f);
+	if (!g->flat) {
+		g->back[0] = g->m[3] / by;
+		g->back[1] = -g->m[1] / by;
+		g->back[2] = -g->m[2] / by;
+		g->back[3] = g->m[0] / by;
+		g->back[4] = (g->m[2] * g->m[5] - g->m[3] * g->m[4]) / by;
+		g->back[5] = (g->m[1] * g->m[4] - g->m[0] * g->m[5]) / by;
+	}
+	for (i = 0; i < 4; i++) {
+		matrix_at(g->m, v->x + (i & 1 ? b->w : 0), v->y + (i & 2 ?
+		    b->h : 0), &x, &y);
+		x0 = fminf(x0, x);
+		x1 = fmaxf(x1, x);
+		y0 = fminf(y0, y);
+		y1 = fmaxf(y1, y);
+	}
+	t = item_add(w, ITEM_OPEN, b, v, x0, y0, x1 - x0, y1 - y0);
+	t->group = v->group = l->ngroups;
+	for (i = 0; i < 4; i++)
+		v->clip[i] = v->late_clip[i] = i < 2 ? -1e9f : 1e9f;
+	v->opacity = 1;
+	return !g->flat;
+}
+
 static void
 draw_box(struct walk *w, struct box *b, struct view v, struct pile *outer)
+{
+	bool turned = b->style->one_sided && !nobody(b), group;
+	struct view was = v;
+
+	v.opacity *= nobody(b) ? 1 : b->style->opacity;
+	if (v.opacity <= 0.002f && !layout_all)
+		return;
+	group = makes_group(b);
+	if (!group) {
+		if (!turned || !v.in_deep || v.deep[10] >= 0)
+			draw_alone(w, b, v, outer);
+		return;
+	}
+	if (group_open(w, b, &v) && !(turned && v.deep[10] < 0)) {
+		struct pile own = { 0 };
+		int start = w->l->nitems;
+
+		draw_alone(w, b, v, &own);
+		pile_end(w, &own, start);
+	}
+	item_add(w, ITEM_SHUT, b, &was, 0, 0, 0, 0)->group = v.group;
+}
+
+static void
+draw_alone(struct walk *w, struct box *b, struct view v, struct pile *outer)
 {
 	const struct style *st = b->style;
 	struct pile own = { 0 }, *pile = outer;
@@ -1081,9 +1207,6 @@ draw_box(struct walk *w, struct box *b, struct view v, struct pile *outer)
 	struct node *n = b->made_up ? NULL : b->node;
 	int start, k;
 
-	v.opacity *= nobody(b) ? 1 : st->opacity;
-	if (v.opacity <= 0.002f)
-		return;
 	if (n != NULL && n->tag == TAG_a)
 		v.link = true;
 	scrolls = st->overflow_x != W_visible || st->overflow_y != W_visible;
@@ -1131,6 +1254,9 @@ draw_box(struct walk *w, struct box *b, struct view v, struct pile *outer)
 		for (k = start; k < w->l->nitems; k++) {
 			const struct item *t = &w->l->items[k];
 
+			if (t->group != v.group && !(t->kind == ITEM_OPEN &&
+			    w->l->groups[t->group - 1].outer == v.group))
+				continue;
 			b->full_w = fmaxf(b->full_w, t->x + t->w - v.x +
 			    b->padding[RIGHT] + b->border[RIGHT]);
 			b->full_h = fmaxf(b->full_h, t->y + t->h - v.y +
@@ -1146,12 +1272,13 @@ void
 layout_items(struct layout *l, float window_w, float window_h)
 {
 	struct walk w = { l, window_w, window_h };
-	struct view v = { .opacity = 1, .clip = { -1e9f, -1e9f, 1e9f, 1e9f },
+	struct view v = { .opacity = 1, .deep = { [0] = 1, [5] = 1, [10] = 1,
+	    [15] = 1 }, .clip = { -1e9f, -1e9f, 1e9f, 1e9f },
 	    .late_clip = { -1e9f, -1e9f, 1e9f, 1e9f } };
 	struct pile pile = { 0 };
 	const struct box *html = l->root->first, *body;
 
-	l->nitems = 0;
+	l->nitems = l->ngroups = 0;
 	l->texts = 0;
 	l->w = 0;
 	l->h = l->root->h;
@@ -1226,6 +1353,81 @@ layout_seen(const struct node *n, float *x, float *y, bool *fixed)
 	return n->box != NULL;
 }
 
+bool
+layout_rect(const struct node *n, float *r, bool *fixed)
+{
+	const struct box *b = n->box, *was = NULL;
+	float dx, dy, x0 = 0, y0 = 0, x1, y1;
+
+	*fixed = false;
+	if (b == NULL)
+		return false;
+	x1 = b->w;
+	y1 = b->h;
+	for (; b != NULL; was = b, b = b->from) {
+		if (was != NULL && b->node != NULL && !b->made_up &&
+		    (b->style->overflow_x != W_visible || b->style->overflow_y
+		    != W_visible) && b->node->tag != TAG_html) {
+			x0 -= b->node->scroll_x;
+			x1 -= b->node->scroll_x;
+			y0 -= b->node->scroll_y;
+			y1 -= b->node->scroll_y;
+		}
+		if (b->style != NULL && b->style->turns && !nobody(b) &&
+		    b->kind != BOX_INLINE) {
+			float m[6], x[4], y[4];
+			int i;
+
+			css_matrix(b->style, b->w, b->h, m, NULL);
+			for (i = 0; i < 4; i++)
+				matrix_at(m, i & 1 ? x1 : x0, i & 2 ? y1 : y0,
+				    &x[i], &y[i]);
+			x0 = fminf(fminf(x[0], x[1]), fminf(x[2], x[3]));
+			x1 = fmaxf(fmaxf(x[0], x[1]), fmaxf(x[2], x[3]));
+			y0 = fminf(fminf(y[0], y[1]), fminf(y[2], y[3]));
+			y1 = fmaxf(fmaxf(y[0], y[1]), fmaxf(y[2], y[3]));
+		}
+		box_shift(b, &dx, &dy);
+		x0 += b->x + dx;
+		x1 += b->x + dx;
+		y0 += b->y + dy;
+		y1 += b->y + dy;
+		if (b->from == NULL && b->style != NULL && b->style->position ==
+		    W_fixed)
+			*fixed = true;
+	}
+	r[0] = x0;
+	r[1] = y0;
+	r[2] = x1 - x0;
+	r[3] = y1 - y0;
+	return true;
+}
+
+bool
+layout_into(const struct layout *l, int group, float x, float y,
+    float scroll_x, float scroll_y, float *to_x, float *to_y)
+{
+	const struct bundle *g;
+
+	*to_x = x;
+	*to_y = y;
+	if (group == 0)
+		return true;
+	g = &l->groups[group - 1];
+	if (g->outer != 0) {
+		if (!layout_into(l, g->outer, x, y, scroll_x, scroll_y, &x, &y))
+			return false;
+	} else if (!g->fixed) {
+		x += scroll_x;
+		y += scroll_y;
+	}
+	if (g->flat || x < g->clip[0] || y < g->clip[1] || x >= g->clip[2] ||
+	    y >= g->clip[3])
+		return false;
+	matrix_at(g->back, x, y, to_x, to_y);
+	return true;
+}
+
 void
 layout_free(struct layout *l)
 {
@@ -1233,5 +1435,6 @@ layout_free(struct layout *l)
 		return;
 	arena_free(&l->arena);
 	free(l->items);
+	free(l->groups);
 	free(l);
 }
