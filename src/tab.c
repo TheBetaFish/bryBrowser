@@ -9,6 +9,7 @@
 #include "own.h"
 #include "page.h"
 #include "recall.h"
+#include "zone.h"
 
 #include <sys/mman.h>
 
@@ -1162,6 +1163,7 @@ hear(struct tab *t, struct msg *m)
 	struct wanted *w;
 	struct url u;
 	char *text;
+	size_t n;
 	int i;
 
 	switch (m->what) {
@@ -1204,6 +1206,13 @@ hear(struct tab *t, struct msg *m)
 	case FROM_COOKIES:
 		text = cookies_seen(t->url);
 		tab_answer(t, text);
+		free(text);
+		break;
+	case FROM_ZONE:
+		text = zone_file(get_line(r), &n);
+		put_bytes(wire_begin(&t->to, TO_ANSWER), text != NULL ? text :
+		    "", text != NULL ? n : 0);
+		wire_end(&t->to);
 		free(text);
 		break;
 	case FROM_COOKIE:

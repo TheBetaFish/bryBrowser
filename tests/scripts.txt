@@ -154,11 +154,22 @@
 154 { const e = $('#none-there'); return e.id; }: throws TypeError
 155 [new Intl.NumberFormat('en-US').format(1234567.891), new Intl.NumberFormat('en-US', { style: 'curren: ["1,234,567.891", "$5.00", "26%"]
 156 [new Date(0).toLocaleDateString('en-US', { timeZone: 'UTC' }), new Intl.PluralRules('en').select(1),: ["1/1/1970", "one", "a, b, and c"]
-157 { const log = []; class El extends HTMLElement { static observedAttributes = ['a']; constructor() { : ["new; a null 1; in true; new; a null 2; in true; out; new; out; new; in true; out", 1, "<my-el a=\"2\" b=\"2\"></my-el>", true]
-158 customElements.define('my-el', class extends HTMLElement {}): throws NotSupportedError
-159 customElements.define('myel', class extends HTMLElement {}): throws SyntaxError
-160 { const h = make('div', '<i>light</i>'); const s = h.attachShadow({ mode: 'open' }); s.innerHTML = ': ["<i>light</i>", true, true, "dark", null, 1, true]
-161 { const h = make('div'), s = h.attachShadow({ mode: 'open' }); s.innerHTML = '<b></b>'; let r; h.add: [true, 3]
+157 { // what day it is in New York, like daily puzzles do it const p = {}; for (const { type, value } o: "2026-12-30T00:00:00.000Z"
+158 ['America/New_York', 'Europe/Berlin', 'Asia/Kolkata', 'Australia/Sydney', '-03:30', 'UTC'].map(timeZ: [["7:00 AM EST", "8:00 AM EDT"], ["1:00 PM GMT+1", "2:00 PM GMT+2"], ["5:30 PM GMT+5:30", "5:30 PM GMT+5:30"], ["11:00 PM GMT+11", "10:00 PM GMT+10"], ["8:30 AM GMT-3:30", "8:30 AM GMT-3:30"], ["12:00 PM UTC", "12:00 PM UTC"]]
+159 [1900, 1943, 1974, 2010, 2060].map(y => new Date(Date.UTC(y, 1, 5)).toLocaleString('sv', { timeZone:: ["1900-02-04 19:00:00", "1943-02-04 20:00:00", "1974-02-04 20:00:00", "2010-02-04 19:00:00", "2060-02-04 19:00:00"]
+160 ['en-US', 'en-GB', 'en-CA', 'de', 'fr', 'sv', 'ja'].map(l => new Intl.DateTimeFormat(l, { dateStyle:: ["9/9/01, 1:46 AM", "09/09/2001, 01:46", "2001-09-09, 1:46 a.m.", "09.09.01, 01:46", "09/09/2001 01:46", "2001-09-09 01:46", "2001/09/09 1:46"]
+161 new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', dateStyle: 'full', timeStyle: 'long' }).formatTo: ["weekday=Sunday", "literal=, ", "month=September", "literal= ", "day=9", "literal=, ", "year=2001", "literal= at ", "hour=1", "literal=:", "minute=46", "literal=:", "second=40", "literal= ", "dayPeriod=AM", "literal= ", "timeZoneName=UTC"]
+162 [Intl.DateTimeFormat() instanceof Intl.DateTimeFormat, new Intl.DateTimeFormat('de', { timeZone: 'As: [true, {locale: "de", calendar: "gregory", numberingSystem: "latn", timeZone: "Asia/Tokyo", hour12: false, hourCycle: "h23", hour: "numeric"}]
+163 new Intl.DateTimeFormat('en', { timeZone: 'Nowhere/Bad' }): throws RangeError
+164 new Intl.DateTimeFormat('en', { timeZone: '../../../etc/passwd' }): throws RangeError
+165 new Intl.DateTimeFormat('en').format(NaN): throws RangeError
+166 new Intl.DateTimeFormat('en', { month: 'x' }): throws RangeError
+167 new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).formatToParts(-1234.5).map(x : ["minusSign=-", "currency=$", "integer=1", "group=,", "integer=234", "decimal=.", "fraction=50"]
+168 { const log = []; class El extends HTMLElement { static observedAttributes = ['a']; constructor() { : ["new; a null 1; in true; new; a null 2; in true; out; new; out; new; in true; out", 1, "<my-el a=\"2\" b=\"2\"></my-el>", true]
+169 customElements.define('my-el', class extends HTMLElement {}): throws NotSupportedError
+170 customElements.define('myel', class extends HTMLElement {}): throws SyntaxError
+171 { const h = make('div', '<i>light</i>'); const s = h.attachShadow({ mode: 'open' }); s.innerHTML = ': ["<i>light</i>", true, true, "dark", null, 1, true]
+172 { const h = make('div'), s = h.attachShadow({ mode: 'open' }); s.innerHTML = '<b></b>'; let r; h.add: [true, 3]
 order: ["now", "q", "p", "t1", "m", "t2"]
 mutation: [["childList", "DIV", 2, 0, null, null], ["attributes", "DIV", 0, 0, "id", null], ["attributes", "DIV", 0, 0, "id", "q"], ["characterData", "#text", 0, 0, null, null], ["childList", "DIV", 0, 1, null, null]]
 intersection: [true, 1, <DIV#box>]

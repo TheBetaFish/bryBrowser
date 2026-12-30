@@ -3,6 +3,7 @@
 #include "font.h"
 #include "view.h"
 #include "wire.h"
+#include "zone.h"
 #include "world.h"
 
 #include <sys/mman.h>
@@ -70,22 +71,16 @@ notice(int which, const char *text)
 }
 
 /* The window's answer. What else comes has to wait, in its order. */
-static char *
+static struct msg *
 answer_wait(void)
 {
 	struct msg *m;
-	const char *s;
-	char *r;
 
 	wire_flush(&me.to, true);
 	for (;;) {
 		while ((m = wire_next(&me.to)) != NULL) {
-			if (m->what == TO_ANSWER) {
-				s = get_text(&m->r);
-				r = s != NULL ? xstrdup(s) : NULL;
-				free(m);
-				return r;
-			}
+			if (m->what == TO_ANSWER)
+				return m;
 			*me.late_end = m;
 			me.late_end = &m->next;
 		}
@@ -93,6 +88,37 @@ answer_wait(void)
 			_exit(0);
 		wire_read(&me.to, true);
 	}
+}
+
+static char *
+answer_text(void)
+{
+	struct msg *m = answer_wait();
+	const char *s = get_text(&m->r);
+	char *r = s != NULL ? xstrdup(s) : NULL;
+
+	free(m);
+	return r;
+}
+
+/* What the system knows about a time zone */
+static char *
+zone(const char *name, size_t *n)
+{
+	struct msg *m;
+	const char *p;
+	char *r = NULL;
+
+	put_text(wire_begin(&me.to, FROM_ZONE), name);
+	wire_end(&me.to);
+	m = answer_wait();
+	p = get_bytes(&m->r, n);
+	if (!m->r.bad && *n > 0) {
+		r = xmalloc(*n);
+		memcpy(r, p, *n);
+	}
+	free(m);
+	return r;
 }
 
 static char *
@@ -105,7 +131,7 @@ ask(int kind, const char *text, const char *with)
 	put_text(b, text);
 	put_text(b, with);
 	wire_end(&me.to);
-	r = answer_wait();
+	r = answer_text();
 	/* The button is up by now, wherever that was. */
 	me.down = me.selecting = me.in_field = false;
 	me.buttons = 0;
@@ -116,7 +142,7 @@ static char *
 cookies(void)
 {
 	wire_say(&me.to, FROM_COOKIES);
-	return answer_wait();
+	return answer_text();
 }
 
 static void
@@ -1847,6 +1873,7 @@ view_run(int fd)
 	about.cookies = cookies;
 	about.cookie = cookie;
 	about.keep = keep;
+	zone_read = zone;
 	me.p = page_new();
 	for (;;) {
 		struct pollfd p = { fd, POLLIN, 0 };

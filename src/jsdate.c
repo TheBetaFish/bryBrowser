@@ -7,6 +7,7 @@
 #include <unistd.h>
 
 #include "jsint.h"
+#include "zone.h"
 
 #define FN(name) static jsv name(js *J, jsv self, int n, jsv *a)
 #define DAY 86400000.0
@@ -300,8 +301,9 @@ read_date(const char *s)
 						p[i] = p[i] * 10 + *s - '0';
 				}
 				if (*s == '.')
-					for (s++; is_digit(*s); s++)
-						;
+					for (s++, i = 100; is_digit(*s);
+					    s++, i /= 10)
+						p[MILLI] += (*s - '0') * i;
 				continue;
 			}
 			if ((len > 2 || v > 31) && p[YEAR] != p[YEAR] &&
@@ -355,7 +357,7 @@ time_of(js *J, jsv v)
 	return &((struct js_wrap *)js_ptr(v))->t;
 }
 
-enum { TO_ALL, TO_DATE, TO_TIME, TO_UTC, TO_ISO };
+enum { TO_ALL, TO_DATE, TO_TIME, TO_UTC, TO_ISO, TO_GIVEN };
 
 static jsv
 write_date(js *J, double t, int how)
@@ -579,166 +581,121 @@ option(js *J, jsv o, const char *name)
 	return v == JS_UNDEF ? NULL : js_utf8(J, js_to_str(J, v), NULL);
 }
 
-FN(date_locale)
-{
-	double t = *time_of(J, self), p[PARTS];
-	int how = J->callee->magic, h;
-	const char *lang = js_is_str(ARG(0)) ? js_utf8(J, a[0], NULL) :
-	    "en-US", *weekday, *year, *month, *day, *hour, *minute, *second,
-	    *zone, *date_style, *time_style, *h12, *zone_name;
-	jsv o = ARG(1);
-	struct buf b = { 0 };
-	bool any_date, any_time, twelve = starts(lang, "en") && !starts(lang,
-	    "en-GB"), utc, words;
-	char local[40];
+/* How numbers stand in dates: d and M have as many digits as there are, dd and
+ * MM have two. Months with names are English everywhere. */
+static const struct tongue {
+	const char *name;
+	const char *all, *day_month, *month_year, *small, *medium;
+	const char *glue;		/* between the date and the time */
+	const char *half;		/* a.m. and p.m., or NULL for 24 hours */
+	bool two;			/* 09:05 and not 9:05 */
+	char colon;
+} tongues[] = {
+	/* What's not here is like the first one. */
+	{ "en", "M/d/y", "M/d", "M/y", "M/d/yy", NULL, ", ", "AM\0PM", false,
+	    ':' },
+	{ "en-GB", "dd/MM/y", "dd/MM", "MM/y", "dd/MM/y", NULL, ", ", NULL,
+	    true, ':' },
+	{ "en-CA", "y-MM-dd", "MM-dd", "y-MM", "y-MM-dd", NULL, ", ",
+	    "a.m.\0p.m.", false, ':' },
+	{ "en-AU", "dd/MM/y", "d/M", "MM/y", "d/M/yy", NULL, ", ", "am\0pm",
+	    false, ':' },
+	{ "en-IN", "d/M/y", "dd/MM", "MM/y", "dd/MM/yy", NULL, ", ", "am\0pm",
+	    false, ':' },
+	{ "en-NZ", "d/MM/y", "d/M", "MM/y", "dd/MM/y", NULL, ", ", "am\0pm",
+	    false, ':' },
+	{ "en-IE", "d/M/y", "d/M", "MM/y", "dd/MM/y", NULL, ", ", NULL, true,
+	    ':' },
+	{ "en-ZA", "y/MM/dd", "MM/dd", "MM/y", "y/MM/dd", NULL, ", ", NULL,
+	    true, ':' },
+	{ "de", "d.M.y", "d.M.", "M/y", "dd.MM.yy", "dd.MM.y", ", ", NULL,
+	    true, ':' },
+	{ "fr", "dd/MM/y", "dd/MM", "MM/y", "dd/MM/y", NULL, " ", NULL, true,
+	    ':' },
+	{ "fr-CA", "y-MM-dd", "MM-dd", "y-MM", "y-MM-dd", NULL, " ", NULL,
+	    true, ':' },
+	{ "es-MX", "d/M/y", "d/M", "M/y", "dd/MM/yy", NULL, ", ",
+	    "a.m.\0p.m.", false, ':' },
+	{ "es", "d/M/y", "d/M", "M/y", "d/M/yy", NULL, ", ", NULL, false,
+	    ':' },
+	{ "it", "dd/MM/y", "dd/MM", "MM/y", "dd/MM/yy", NULL, ", ", NULL,
+	    true, ':' },
+	{ "pt", "dd/MM/y", "dd/MM", "MM/y", "dd/MM/y", NULL, ", ", NULL,
+	    true, ':' },
+	{ "nl", "d-M-y", "d-M", "M-y", "dd-MM-y", NULL, ", ", NULL, true,
+	    ':' },
+	{ "sv", "y-MM-dd", "d/M", "y-MM", "y-MM-dd", NULL, " ", NULL, true,
+	    ':' },
+	{ "da", "d.M.y", "d.M", "M.y", "dd.MM.y", NULL, ", ", NULL, true,
+	    '.' },
+	{ "nb", "d.M.y", "d.M.", "M.y", "dd.MM.y", NULL, ", ", NULL, true,
+	    ':' },
+	{ "no", "d.M.y", "d.M.", "M.y", "dd.MM.y", NULL, ", ", NULL, true,
+	    ':' },
+	{ "fi", "d.M.y", "d.M.", "M.y", "d.M.y", "d.M.y", " klo ", NULL,
+	    false, '.' },
+	{ "pl", "d.MM.y", "d.MM", "MM.y", "d.MM.y", NULL, ", ", NULL, true,
+	    ':' },
+	{ "cs", "d. M. y", "d. M.", "M/y", "dd.MM.yy", "d. M. y", " ", NULL,
+	    false, ':' },
+	{ "sk", "d. M. y", "d. M.", "M/y", "d. M. y", "d. M. y", " ", NULL,
+	    false, ':' },
+	{ "hu", "y. MM. dd.", "M. d.", "y. M.", "y. MM. dd.", NULL, " ", NULL,
+	    false, ':' },
+	{ "ro", "dd.MM.y", "dd.MM", "MM.y", "dd.MM.y", NULL, ", ", NULL,
+	    true, ':' },
+	{ "tr", "dd.MM.y", "d/M", "MM/y", "d.MM.y", NULL, " ", NULL, true,
+	    ':' },
+	{ "ru", "dd.MM.y", "dd.MM", "MM.y", "dd.MM.y", NULL, ", ", NULL,
+	    true, ':' },
+	{ "uk", "dd.MM.y", "dd.MM", "MM.y", "dd.MM.yy", NULL, ", ", NULL,
+	    true, ':' },
+	{ "ja", "y/M/d", "M/d", "y/M", "y/MM/dd", "y/MM/dd", " ", NULL, false,
+	    ':' },
+	{ "zh", "y/M/d", "M/d", "y/M", "y/M/d", NULL, " ", NULL, true, ':' },
+	{ "ko", "y. M. d.", "M. d.", "y. M.", "yy. M. d.", "y. M. d.", " ",
+	    NULL, true, ':' },
+	{ "id", "d/M/y", "d/M", "M/y", "dd/MM/yy", NULL, ", ", NULL, true,
+	    '.' },
+};
 
-	if (t != t)
-		return js_text(J, "Invalid Date");
-	weekday = option(J, o, "weekday");
-	year = option(J, o, "year");
-	month = option(J, o, "month");
-	day = option(J, o, "day");
-	hour = option(J, o, "hour");
-	minute = option(J, o, "minute");
-	second = option(J, o, "second");
-	zone = option(J, o, "timeZone");
-	zone_name = option(J, o, "timeZoneName");
-	date_style = option(J, o, "dateStyle");
-	time_style = option(J, o, "timeStyle");
-	h12 = option(J, o, "hour12");
-	if (h12 != NULL)
-		twelve = strcmp(h12, "true") == 0;
-	utc = zone != NULL && (same(zone, "UTC") || same(zone, "GMT"));
-	if (date_style != NULL || time_style != NULL) {
-		if (date_style != NULL) {
-			bool full = strcmp(date_style, "full") == 0;
+/* What clocks are called where most people know it, else it's GMT+2 */
+static const struct {
+	const char *place, *abbr, *full, *short_any, *any;
+} clocks[] = {
+	{ "America/", "EST", "Eastern Standard Time", "ET", "Eastern Time" },
+	{ "America/", "EDT", "Eastern Daylight Time", "ET", "Eastern Time" },
+	{ "America/", "CST", "Central Standard Time", "CT", "Central Time" },
+	{ "America/", "CDT", "Central Daylight Time", "CT", "Central Time" },
+	{ "America/", "MST", "Mountain Standard Time", "MT", "Mountain Time" },
+	{ "America/", "MDT", "Mountain Daylight Time", "MT", "Mountain Time" },
+	{ "America/", "PST", "Pacific Standard Time", "PT", "Pacific Time" },
+	{ "America/", "PDT", "Pacific Daylight Time", "PT", "Pacific Time" },
+	{ "America/", "AKST", "Alaska Standard Time", "AKT", "Alaska Time" },
+	{ "America/", "AKDT", "Alaska Daylight Time", "AKT", "Alaska Time" },
+	{ "Pacific/", "HST", "Hawaii-Aleutian Standard Time", "HST",
+	    "Hawaii-Aleutian Time" },
+	{ "Europe/", "GMT", "Greenwich Mean Time", NULL, NULL },
+	{ "Europe/", "BST", "British Summer Time", NULL, NULL },
+	{ "Europe/", "CET", "Central European Standard Time", NULL,
+	    "Central European Time" },
+	{ "Europe/", "CEST", "Central European Summer Time", NULL,
+	    "Central European Time" },
+	{ "Europe/", "EET", "Eastern European Standard Time", NULL,
+	    "Eastern European Time" },
+	{ "Europe/", "EEST", "Eastern European Summer Time", NULL,
+	    "Eastern European Time" },
+	{ "Asia/Tokyo", "JST", "Japan Standard Time", NULL, "Japan Time" },
+	{ "Asia/Seoul", "KST", "Korean Standard Time", NULL, "Korean Time" },
+	{ "Asia/", "IST", "India Standard Time", NULL, "India Standard Time" },
+	{ "Australia/", "AEST", "Australian Eastern Standard Time", NULL,
+	    "Eastern Australia Time" },
+	{ "Australia/", "AEDT", "Australian Eastern Daylight Time", NULL,
+	    "Eastern Australia Time" },
+};
 
-			if (full)
-				weekday = "long";
-			year = strcmp(date_style, "short") == 0 ? "2-digit" :
-			    "numeric";
-			day = "numeric";
-			month = strcmp(date_style, "short") == 0 ? "numeric" :
-			    strcmp(date_style, "medium") == 0 ? "short" :
-			    "long";
-		}
-		if (time_style != NULL) {
-			hour = "numeric";
-			minute = "2-digit";
-			if (strcmp(time_style, "short") != 0)
-				second = "2-digit";
-		}
-	}
-	any_date = weekday != NULL || year != NULL || month != NULL || day !=
-	    NULL;
-	any_time = hour != NULL || minute != NULL || second != NULL;
-	if ((!any_date && !any_time) || (how == TO_DATE && !any_date) || (how
-	    == TO_TIME && !any_time)) {
-		if (how != TO_TIME)
-			year = month = day = "numeric";
-		if (how != TO_DATE) {
-			hour = "numeric";
-			minute = second = "2-digit";
-		}
-		any_date = any_date || how != TO_TIME;
-		any_time = any_time || how != TO_DATE;
-	}
-	strcpy(local, "UTC");
-	split(utc ? t : t + offset(t, local), p);
-#define TWO(what, v) buf_printf(&b, (what) != NULL && strcmp(what, "2-digit") \
-	== 0 ? "%02d" : "%d", (v))
-	words = month != NULL && strcmp(month, "numeric") != 0 && strcmp(month,
-	    "2-digit") != 0;
-	if (weekday != NULL) {
-		buf_printf(&b, strcmp(weekday, "long") == 0 ? "%s" : strcmp(
-		    weekday, "narrow") == 0 ? "%.1s" : "%.3s", days[(int)p[
-		    WEEKDAY]]);
-		if (year != NULL || month != NULL || day != NULL)
-			buf_str(&b, ", ");
-	}
-	if (words) {
-		bool first = !starts(lang, "en") || starts(lang, "en-GB");
-
-		if (first && day != NULL) {
-			TWO(day, (int)p[DATE]);
-			buf_char(&b, ' ');
-		}
-		buf_printf(&b, strcmp(month, "long") == 0 ? "%s" : strcmp(
-		    month, "narrow") == 0 ? "%.1s" : "%.3s", months[(int)p[
-		    MONTH]]);
-		if (!first && day != NULL) {
-			buf_char(&b, ' ');
-			TWO(day, (int)p[DATE]);
-		}
-		if (year != NULL)
-			buf_str(&b, first || day == NULL ? " " : ", ");
-	} else if (month != NULL || day != NULL) {
-		/* In the order of that language */
-		const char *sep = starts(lang, "de") || starts(lang, "ru") ||
-		    starts(lang, "pl") || starts(lang, "fi") || starts(lang,
-		    "nb") || starts(lang, "tr") ? "." : starts(lang, "nl") ?
-		    "-" : "/";
-		bool us = starts(lang, "en") && !starts(lang, "en-GB") &&
-		    !starts(lang, "en-CA"), iso = starts(lang, "en-CA") ||
-		    starts(lang, "sv"), pad = starts(lang, "en-GB") ||
-		    starts(lang, "fr") || starts(lang, "pt") || starts(lang,
-		    "ru") || starts(lang, "pl");
-		int i;
-
-		if (iso && year != NULL) {
-			buf_printf(&b, "%04d-%02d-%02d", (int)p[YEAR],
-			    (int)p[MONTH] + 1, (int)p[DATE]);
-			year = NULL;
-		} else
-			for (i = 0; i < 2; i++) {
-				const char *what = (i == 0) == us ? month :
-				    day;
-				int v = (i == 0) == us ? (int)p[MONTH] + 1 :
-				    (int)p[DATE];
-
-				if (what == NULL)
-					continue;
-				if (i == 1 && (us ? month : day) != NULL)
-					buf_str(&b, sep);
-				if (pad && year != NULL)
-					buf_printf(&b, "%02d", v);
-				else
-					TWO(what, v);
-			}
-		if (year != NULL)
-			buf_str(&b, sep);
-	}
-	if (year != NULL)
-		buf_printf(&b, strcmp(year, "2-digit") == 0 ? "%02d" : "%d",
-		    strcmp(year, "2-digit") == 0 ? abs((int)p[YEAR]) % 100 :
-		    (int)p[YEAR]);
-	if (any_date && any_time)
-		buf_str(&b, date_style != NULL && (strcmp(date_style, "long")
-		    == 0 || strcmp(date_style, "full") == 0) ? " at " : ", ");
-	h = (int)p[HOUR];
-	if (hour != NULL) {
-		if (twelve)
-			TWO(hour, h % 12 == 0 ? 12 : h % 12);
-		else
-			buf_printf(&b, "%02d", h);
-	}
-	if (minute != NULL)
-		buf_printf(&b, "%s%0*d", hour != NULL ? ":" : "", hour !=
-		    NULL || second != NULL ? 2 : 1, (int)p[MINUTE]);
-	if (second != NULL)
-		buf_printf(&b, "%s%0*d", minute != NULL ? ":" : "", minute !=
-		    NULL ? 2 : 1, (int)p[SECOND]);
-	if (hour != NULL && twelve)
-		buf_str(&b, h < 12 ? " AM" : " PM");
-	if (zone_name != NULL || (time_style != NULL && (strcmp(time_style,
-	    "long") == 0 || strcmp(time_style, "full") == 0)))
-		buf_printf(&b, " %s", local);
-	return js_text_buf(J, &b);
-}
-
-/* The name of the place whose clock it is, for Intl */
-/* The name of the time zone: read once, as pages can't open files */
-static char zone[300];
+/* The name of the time zone here: read once, as pages can't open files */
+static char here[300];
 
 void
 js_date_ready(void)
@@ -753,23 +710,432 @@ js_date_ready(void)
 	if (z != NULL && *z == ':')
 		z++;
 	if (z != NULL && strchr(z, '/') != NULL && *z != '/') {
-		snprintf(zone, sizeof(zone), "%s", z);
+		snprintf(here, sizeof(here), "%s", z);
 		return;
 	}
-	len = readlink("/etc/localtime", zone, sizeof(zone) - 1);
-	zone[len > 0 ? len : 0] = '\0';
-	if ((z = strstr(zone, "zoneinfo/")) != NULL)
-		memmove(zone, z + 9, strlen(z + 9) + 1);
-	else
-		strcpy(zone, "UTC");
+	len = readlink("/etc/localtime", here, sizeof(here) - 1);
+	here[len > 0 ? len : 0] = '\0';
+	if ((z = strstr(here, "zoneinfo/")) != NULL)
+		memmove(here, z + 9, strlen(z + 9) + 1);
+	else {
+		/* FreeBSD copies the file, and writes down its name. */
+		FILE *f = fopen("/var/db/zoneinfo", "r");
+
+		if (f == NULL || fgets(here, sizeof(here), f) == NULL)
+			here[0] = '\0';
+		if (f != NULL)
+			fclose(f);
+		here[strcspn(here, "\r\n")] = '\0';
+	}
+	if (here[0] == '\0' || strncmp(here, "Etc/", 4) == 0)
+		strcpy(here, "UTC");
 }
 
+/* A date as text; in parts if there's a list */
+struct out {
+	js *J;
+	struct buf all, plain;
+	struct js_arr *list;
+};
+
+static void
+out_part(struct out *o, const char *type, const char *text)
+{
+	struct js_obj *p;
+
+	if (*text == '\0')
+		return;
+	buf_str(&o->all, text);
+	if (o->list == NULL)
+		return;
+	p = js_obj_new(o->J, P_OBJECT);
+	js_push(o->J, o->list, js_from_obj(p));
+	js_put_text(o->J, js_from_obj(p), "type", js_text(o->J, type));
+	js_put_text(o->J, js_from_obj(p), "value", js_text(o->J, text));
+}
+
+/* What's between them comes as one, however many pieces it had. */
+static void
+out_plain(struct out *o, const char *text)
+{
+	buf_str(&o->plain, text);
+}
+
+static void
+out(struct out *o, const char *type, const char *text)
+{
+	if (o->plain.n > 0) {
+		out_part(o, "literal", o->plain.p);
+		o->plain.n = 0;
+	}
+	if (type != NULL)
+		out_part(o, type, text);
+}
+
+static void
+out_num(struct out *o, const char *type, int v, bool two)
+{
+	char s[20];
+
+	snprintf(s, sizeof(s), two ? "%02d" : "%d", two && strcmp(type, "year")
+	    == 0 ? abs(v) % 100 : v);
+	out(o, type, s);
+}
+
+static const struct tongue *
+tongue_for(const char *lang)
+{
+	const struct tongue *best = &tongues[0];
+	size_t len = 0;
+	int i;
+
+	for (i = 0; i < COUNT(tongues); i++) {
+		size_t n = strlen(tongues[i].name);
+
+		if (n > len && same_n(lang, n, tongues[i].name) && (lang[n] ==
+		    '\0' || lang[n] == '-')) {
+			best = &tongues[i];
+			len = n;
+		}
+	}
+	return best;
+}
+
+static void
+zone_text(char s[80], const struct zone *z, const char *place, double off,
+    const char *abbr, const char *how, const char *lang)
+{
+	bool is_long = starts(how, "long"), any = strstr(how, "Generic") !=
+	    NULL;
+	int m = (int)fabs(off / 60000), i;
+
+	(void)z;
+	if (strcmp(place, "UTC") == 0 && !any && strstr(how, "Offset") ==
+	    NULL) {
+		strcpy(s, is_long ? "Coordinated Universal Time" : "UTC");
+		return;
+	}
+	for (i = 0; i < COUNT(clocks) && strstr(how, "Offset") == NULL; i++) {
+		const char *t;
+		bool eu = starts(clocks[i].place, "Europe");
+
+		if (strcmp(clocks[i].abbr, abbr) != 0 || !starts(place,
+		    clocks[i].place))
+			continue;
+		t = any ? is_long ? clocks[i].any : clocks[i].short_any :
+		    is_long ? clocks[i].full : clocks[i].abbr;
+		/* The short ones are only known at home. */
+		if (!is_long && (eu ? !starts(lang, "en-GB") : clocks[i].
+		    short_any == NULL || !starts(lang, "en") || starts(lang,
+		    "en-GB")))
+			t = NULL;
+		if (t != NULL) {
+			strcpy(s, t);
+			return;
+		}
+	}
+	strcpy(s, "GMT");
+	if (m == 0)
+		return;
+	if (is_long)
+		snprintf(s, 80, "GMT%c%02d:%02d", off < 0 ? '-' : '+', m / 60,
+		    m % 60);
+	else if (m % 60 != 0)
+		snprintf(s, 80, "GMT%c%d:%02d", off < 0 ? '-' : '+', m / 60,
+		    m % 60);
+	else
+		snprintf(s, 80, "GMT%c%d", off < 0 ? '-' : '+', m / 60);
+}
+
+/* The first language that's asked for */
+static const char *
+language(js *J, jsv v)
+{
+	if (js_is_obj(v)) {
+		jsv first = js_get_text(J, v, "0");
+
+		if (first == JS_UNDEF)
+			first = js_get_text(J, v, "baseName");
+		v = first;
+	}
+	return js_is_str(v) ? js_utf8(J, v, NULL) : "en-US";
+}
+
+/* TO_GIVEN: only what the options say */
+static void
+when_text(struct out *o, double t, jsv lang_v, jsv opt, int how)
+{
+	js *J = o->J;
+	const char *lang = language(J, lang_v), *weekday, *era, *year, *month,
+	    *day, *hour, *minute, *second, *part, *place, *zone_how, *dates,
+	    *times, *h12, *cycle, *abbr, *form = NULL, *s;
+	const struct tongue *l = tongue_for(lang);
+	const struct zone *z = NULL;
+	bool any_date, any_time, words, us, twelve = l->half != NULL, has_h;
+	double p[PARTS], off;
+	char local[40], text[80];
+	int h, i;
+
+	weekday = option(J, opt, "weekday");
+	era = option(J, opt, "era");
+	year = option(J, opt, "year");
+	month = option(J, opt, "month");
+	day = option(J, opt, "day");
+	hour = option(J, opt, "hour");
+	minute = option(J, opt, "minute");
+	second = option(J, opt, "second");
+	part = option(J, opt, "fractionalSecondDigits");
+	place = option(J, opt, "timeZone");
+	zone_how = option(J, opt, "timeZoneName");
+	dates = option(J, opt, "dateStyle");
+	times = option(J, opt, "timeStyle");
+	h12 = option(J, opt, "hour12");
+	cycle = option(J, opt, "hourCycle");
+	if (place != NULL && (z = zone_get(place)) == NULL)
+		js_fail(J, P_RANGE_ERROR, "Invalid time zone specified: %s",
+		    place);
+	if (h12 != NULL) {
+		twelve = strcmp(h12, "true") == 0;
+		cycle = NULL;
+	} else if (cycle != NULL)
+		twelve = strcmp(cycle, "h12") == 0 || strcmp(cycle, "h11") ==
+		    0;
+	if (dates != NULL) {
+		bool full = strcmp(dates, "full") == 0, medium = strcmp(dates,
+		    "medium") == 0;
+
+		year = day = month = "numeric";
+		if (strcmp(dates, "short") == 0)
+			form = l->small;
+		else if (medium && l->medium != NULL)
+			form = l->medium;
+		else
+			month = medium ? "short" : "long";
+		if (full)
+			weekday = "long";
+	}
+	if (times != NULL) {
+		hour = "numeric";
+		minute = "2-digit";
+		if (strcmp(times, "short") != 0)
+			second = "2-digit";
+		if (strcmp(times, "long") == 0)
+			zone_how = "short";
+		else if (strcmp(times, "full") == 0)
+			zone_how = "long";
+	}
+	any_date = weekday != NULL || year != NULL || month != NULL || day !=
+	    NULL;
+	any_time = hour != NULL || minute != NULL || second != NULL || part !=
+	    NULL;
+	if (dates == NULL && times == NULL && ((!any_date && !any_time) || (how
+	    == TO_DATE && !any_date) || (how == TO_TIME && !any_time))) {
+		if (how != TO_TIME)
+			year = month = day = "numeric";
+		if (how == TO_ALL || how == TO_TIME)
+			hour = minute = second = "numeric";
+		any_date = any_date || year != NULL;
+		any_time = any_time || hour != NULL;
+	}
+	if (z != NULL) {
+		off = zone_offset(z, (int64_t)floor(t / 1000), &abbr) * 1000.0;
+		place = zone_name(z);
+	} else {
+		off = offset(t, local);
+		abbr = local;
+		place = here;
+	}
+	split(t + off, p);
+#define TWO(what) (strcmp(what, "2-digit") == 0)
+#define NAME_OF(list, i, what) \
+	snprintf(text, sizeof(text), strcmp(what, "long") == 0 ? "%s" : \
+	    strcmp(what, "narrow") == 0 ? "%.1s" : "%.3s", list[i])
+	words = month != NULL && strcmp(month, "numeric") != 0 && !TWO(month);
+	us = l == &tongues[0] || strcmp(l->name, "en-CA") == 0;
+	if (weekday != NULL) {
+		bool only = year == NULL && month == NULL;
+
+		if (l == &tongues[0] && only && day != NULL) {	/* 9 Friday */
+			out_num(o, "day", (int)p[DATE], TWO(day));
+			out_plain(o, " ");
+			day = NULL;
+		}
+		NAME_OF(days, (int)p[WEEKDAY], weekday);
+		out(o, "weekday", text);
+		if (!only || day != NULL)
+			out_plain(o, only || (words && !us && year == NULL) ?
+			    " " : ", ");
+	}
+	if (words) {
+		if (!us && day != NULL) {
+			out_num(o, "day", (int)p[DATE], TWO(day));
+			out_plain(o, " ");
+		}
+		NAME_OF(months, (int)p[MONTH], month);
+		out(o, "month", text);
+		if (us && day != NULL) {
+			out_plain(o, " ");
+			out_num(o, "day", (int)p[DATE], TWO(day));
+		}
+		if (year != NULL)
+			out_plain(o, us && day != NULL ? ", " : " ");
+	} else if (month != NULL && (day != NULL || year != NULL)) {
+		if (form == NULL)
+			form = day == NULL ? l->month_year : year == NULL ?
+			    l->day_month : l->all;
+		for (s = form; *s != '\0'; s += i) {
+			char c[2] = { *s, '\0' };
+
+			for (i = 1; is_alpha(*s) && s[i] == *s; i++)
+				;
+			if (*s == 'd')
+				out_num(o, "day", (int)p[DATE], i == 2 ||
+				    TWO(day));
+			else if (*s == 'M')
+				out_num(o, "month", (int)p[MONTH] + 1, i == 2 ||
+				    TWO(month));
+			else if (*s == 'y')
+				out_num(o, "year", (int)p[YEAR], i == 2 ||
+				    TWO(year));
+			else
+				out_plain(o, c);
+		}
+		year = NULL;
+	} else if (month != NULL)
+		out_num(o, "month", (int)p[MONTH] + 1, TWO(month));
+	else if (day != NULL && year != NULL) {		/* odd, but so it is */
+		out_num(o, "year", (int)p[YEAR], TWO(year));
+		out_plain(o, " (day: ");
+		out_num(o, "day", (int)p[DATE], TWO(day));
+		out_plain(o, ")");
+		year = NULL;
+	} else if (day != NULL)
+		out_num(o, "day", (int)p[DATE], TWO(day));
+	if (year != NULL)
+		out_num(o, "year", (int)p[YEAR], TWO(year));
+	if (era != NULL && any_date) {
+		out_plain(o, " ");
+		out(o, "era", strcmp(era, "long") == 0 ? p[YEAR] > 0 ?
+		    "Anno Domini" : "Before Christ" : strcmp(era, "narrow") ==
+		    0 ? p[YEAR] > 0 ? "A" : "B" : p[YEAR] > 0 ? "AD" : "BC");
+	}
+	if (any_date && any_time)
+		out_plain(o, words && day != NULL && strcmp(month, "long") == 0
+		    && starts(l->name, "en") ? " at " : weekday != NULL && day
+		    == NULL && month == NULL && twelve ? " " : l->glue);
+	h = (int)p[HOUR];
+	has_h = hour != NULL;
+	if (has_h) {
+		if (twelve)
+			h = cycle != NULL && strcmp(cycle, "h11") == 0 ? h % 12
+			    : (h + 11) % 12 + 1;
+		else if (cycle != NULL && strcmp(cycle, "h24") == 0 && h == 0)
+			h = 24;
+		/* 09:05, but 9:05 where it's asked for as a numeric hour and a
+		 * 2-digit minute */
+		out_num(o, "hour", h, TWO(hour) || (!twelve && (l->half != NULL
+		    || (l->two && (times != NULL || zone_how != NULL || minute
+		    == NULL || !TWO(minute))))));
+	}
+	text[0] = l->colon;
+	text[1] = '\0';
+	if (minute != NULL) {
+		if (has_h)
+			out_plain(o, text);
+		out_num(o, "minute", (int)p[MINUTE], has_h || second != NULL);
+	}
+	if (second != NULL) {
+		if (minute != NULL || has_h) {
+			text[0] = l->colon;
+			text[1] = '\0';
+			out_plain(o, text);
+		}
+		out_num(o, "second", (int)p[SECOND], minute != NULL || has_h);
+	}
+	if (part != NULL && *part >= '1' && *part <= '3') {
+		if (second != NULL)
+			out_plain(o, ".");
+		snprintf(text, sizeof(text), "%03d", (int)p[MILLI]);
+		text[*part - '0'] = '\0';
+		out(o, "fractionalSecond", text);
+	}
+	if (has_h && twelve) {
+		s = l->half != NULL ? l->half : strcmp(l->name, "en-GB") == 0 ?
+		    "am\0pm" : "AM\0PM";
+		out_plain(o, " ");
+		out(o, "dayPeriod", p[HOUR] < 12 ? s : s + strlen(s) + 1);
+	}
+	if (zone_how != NULL) {
+		if (any_date || any_time)
+			out_plain(o, any_time ? " " : ", ");
+		zone_text(text, z, place, off, abbr, zone_how, lang);
+		out(o, "timeZoneName", text);
+	}
+	out(o, NULL, "");
+#undef TWO
+#undef NAME_OF
+}
+
+FN(date_locale)
+{
+	double t = *time_of(J, self);
+	struct out o = { .J = J };
+	jsv r;
+
+	if (t != t)
+		return js_text(J, "Invalid Date");
+	when_text(&o, t, ARG(0), ARG(1), J->callee->magic);
+	r = js_text(J, o.all.p != NULL ? o.all.p : "");
+	buf_free(&o.all);
+	buf_free(&o.plain);
+	return r;
+}
+
+/* For Intl.DateTimeFormat: a time, languages and options, and if it's wanted in
+ * parts */
+FN(date_when)
+{
+	double t = clip(js_to_num(J, ARG(0)));
+	bool parts = ARG(3) == JS_TRUE;
+	struct out o = { .J = J };
+	jsv r;
+
+	(void)self;
+	if (t != t)
+		js_fail(J, P_RANGE_ERROR, "Invalid time value");
+	if (parts)
+		o.list = js_arr_new(J, 8);
+	when_text(&o, t, ARG(1), ARG(2), TO_GIVEN);
+	r = parts ? js_from_obj(o.list) : js_text(J, o.all.p != NULL ? o.all.p :
+	    "");
+	buf_free(&o.all);
+	buf_free(&o.plain);
+	return r;
+}
+
+/* The proper name of a time zone, or undefined; without one, of that here */
 FN(date_zone)
 {
-	(void)self, (void)n, (void)a;
-	if (zone[0] == '\0')
-		js_date_ready();
-	return js_text(J, zone);
+	const struct zone *z;
+
+	(void)self;
+	if (ARG(0) == JS_UNDEF) {
+		if (here[0] == '\0')
+			js_date_ready();
+		return js_text(J, here);
+	}
+	z = zone_get(js_utf8(J, js_to_str(J, a[0]), NULL));
+	return z != NULL ? js_text(J, zone_name(z)) : JS_UNDEF;
+}
+
+/* The language that dates are written in, of those asked for */
+FN(date_tongue)
+{
+	const char *lang = language(J, ARG(0));
+
+	(void)self;
+	return js_text(J, tongue_for(lang) == &tongues[0] && !starts(lang,
+	    "en-") ? "en-US" : lang);
 }
 
 void
@@ -825,6 +1191,11 @@ js_lib_date(js *J)
 		}
 	f = js_fn_new(J, date_prim, "[Symbol.toPrimitive]", 1);
 	js_def(J, p, SYM(toPrimitive), js_from_obj(f), PC);
+	/* For web.js, which takes them away from there */
 	js_def(J, J->global, js_text_key(J, "__zone"), js_from_obj(js_fn_new(J,
 	    date_zone, "zone", 0)), PW | PC);
+	js_def(J, J->global, js_text_key(J, "__when"), js_from_obj(js_fn_new(J,
+	    date_when, "when", 0)), PW | PC);
+	js_def(J, J->global, js_text_key(J, "__tongue"), js_from_obj(js_fn_new(
+	    J, date_tongue, "tongue", 0)), PW | PC);
 }

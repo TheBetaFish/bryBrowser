@@ -30,7 +30,8 @@ enum {
 	TO_SCROLL,		/* y */
 	TO_STOP,
 	TO_STAY,		/* nothing came of where it wanted to go */
-	TO_ANSWER,		/* text or NULL: of FROM_SAY and FROM_COOKIES */
+	TO_ANSWER,		/* text or NULL: of FROM_SAY and FROM_COOKIES;
+				 * or bytes of FROM_ZONE */
 	TO_PING,
 	TO_DUMP,		/* what, w, h, after, now */
 };
@@ -48,6 +49,7 @@ enum {
 	FROM_FETCH,		/* for a script */
 	FROM_UNWANT,		/* id */
 	FROM_COOKIES,
+	FROM_ZONE,		/* the name of a time zone, for its file */
 	FROM_COOKIE,		/* line */
 	FROM_STORE,		/* session, key, value */
 	FROM_SAY,		/* kind, text, with */

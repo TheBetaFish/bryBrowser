@@ -7057,27 +7057,65 @@ for (const k of ['addEventListener', 'removeEventListener', 'dispatchEvent'])
 
 // Only English, and not much of it
 if (typeof Intl === 'undefined') {
+	const { __zone: zoneOf, __when: when, __tongue: tongue } = window;
+	for (const k of ['__zone', '__when', '__tongue'])
+		delete window[k];
+	const languages = l => l === undefined ? [] : [l].flat().map(x => {
+		x = text(x);
+		if (!/^[a-z]{2,8}(-[a-z0-9]{1,8})*$/i.test(x))
+			throw new RangeError(
+				`Incorrect locale information provided`);
+		return x;
+	});
 	const base = (more) => class {
 		constructor(l, how) {
+			languages(l);
 			hidden(this, '_', { ...how });
 			more?.call(this);
 		}
-		static supportedLocalesOf(l) { return l === undefined ? [] :
-			list([l].flat()); }
+		static supportedLocalesOf(l) { return languages(l); }
 		resolvedOptions() {
 			return { locale: 'en-US', numberingSystem: 'latn',
-				calendar: 'gregory', timeZone: Date.zone?.() ??
-				'UTC', ...this._ };
+				...this._ };
 		}
+	};
+	// These work without new, too.
+	const callable = (name, C) => {
+		const F = function (...a) {
+			return Reflect.construct(C, a, new.target ?? F);
+		};
+		F.prototype = C.prototype;
+		defineProperty(F, 'prototype', { writable: false });
+		defineProperty(F, 'name', { value: name });
+		defineProperty(F, 'length', { value: 0 });
+		hidden(F, 'supportedLocalesOf', C.supportedLocalesOf);
+		hidden(F.prototype, 'constructor', F);
+		defineProperty(F.prototype, Symbol.toStringTag, { value:
+			'Intl.' + name, configurable: true });
+		Intl[name] = F;
 	};
 	const later2 = (o, k, f) => get(o, k, function () { return f.bind(
 		this); });
 	const Intl = {};
-	Intl.NumberFormat = class NumberFormat extends base() {
+	callable('NumberFormat', class extends base() {
 		formatToParts(v) {
-			return [{ type: 'literal', value: this.format(v) }];
+			let after = false;
+			return [...this.format(v).matchAll(
+				/\d+|[,.%+-]|[^\d,.%+-]+/g)].map(([value]) => {
+				if (/\d/.test(value))
+					return { type: after ? 'fraction' :
+						'integer', value };
+				after ||= value === '.';
+				return { type: { ',': 'group', '.': 'decimal',
+					'%': 'percentSign', '-': 'minusSign',
+					'+': 'plusSign' }[value] ?? ({ currency:
+					'currency', unit: 'unit' }[
+					this._.style] ?? (this._.notation ===
+					'compact' ? 'compact' : 'literal')),
+					value };
+			});
 		}
-	};
+	});
 	later2(Intl.NumberFormat.prototype, 'format', function (v) {
 		const o = this._;
 		if (o.notation === 'compact') {
@@ -7118,28 +7156,95 @@ if (typeof Intl === 'undefined') {
 			(o.signDisplay === 'exceptZero' && s > 0) ? '+' : '') +
 			t;
 	});
-	Intl.DateTimeFormat = class DateTimeFormat extends base() {
+	const wide = '2-digit numeric', name = 'narrow short long';
+	const choices = { weekday: name, era: name, year: wide, month: wide +
+		' ' + name, day: wide, dayPeriod: name, hour: wide, minute:
+		wide, second: wide, timeZoneName: 'short long shortOffset ' +
+		'longOffset shortGeneric longGeneric', hourCycle:
+		'h11 h12 h23 h24', dateStyle: 'full long medium short',
+		timeStyle: 'full long medium short' };
+	const fields = ['weekday', 'year', 'month', 'day', 'dayPeriod', 'hour',
+		'minute', 'second', 'fractionalSecondDigits'];
+	const time = d => d === undefined ? Date.now() : +d;
+	callable('DateTimeFormat', class extends base() {
+		constructor(l, how) {
+			super(l);
+			const o = {};
+			for (const k in choices) {
+				const v = how?.[k];
+				if (v === undefined)
+					continue;
+				if (!choices[k].split(' ').includes(text(v)))
+					throw new RangeError(`Value ${v
+						} out of range for Intl.` +
+						'DateTimeFormat options ' +
+						`property ${k}`);
+				o[k] = text(v);
+			}
+			const part = how?.fractionalSecondDigits;
+			if (part !== undefined) {
+				if (!(part >= 1 && part <= 3))
+					throw new RangeError('fractional' +
+						'SecondDigits value is out of' +
+						' range.');
+				o.fractionalSecondDigits = Math.floor(part);
+			}
+			if (how?.hour12 !== undefined)
+				o.hour12 = !!how.hour12;
+			const zone = how?.timeZone;
+			if (zone !== undefined) {
+				o.timeZone = zoneOf(text(zone));
+				if (o.timeZone === undefined)
+					throw new RangeError('Invalid time ' +
+						`zone specified: ${zone}`);
+			}
+			const own = fields.find(k => o[k] !== undefined);
+			if (o.dateStyle || o.timeStyle) {
+				if (own)
+					throw new TypeError(`Can't set option ${
+						own} when ${o.dateStyle ?
+						'dateStyle' : 'timeStyle'
+						} is used`);
+			} else if (!own)
+				o.year = o.month = o.day = 'numeric';
+			this._ = o;
+			hidden(this, 'lang', tongue(languages(l)[0]));
+		}
 		formatToParts(d) {
-			return this.format(d).split(/(\W+)/).filter(s => s).map(
-				value => ({ type: /^\d{4}$/.test(value) ?
-				'year' : /^\d+$/.test(value) ? 'day' :
-				/^[A-Za-z]+$/.test(value) ? 'month' : 'literal',
-				value }));
+			return when(time(d), this.lang, this._, true);
+		}
+		formatRangeToParts(a, b) {
+			const x = this.formatToParts(a), y = this.formatToParts(
+				b), of = (all, source) => all.map(q => ({ ...q,
+				source }));
+			return this.format(a) === this.format(b) ? of(x,
+				'shared') : [...of(x, 'startRange'), { type:
+				'literal', value: ' \u2013 ', source: 'shared'
+				}, ...of(y, 'endRange')];
 		}
 		formatRange(a, b) {
-			return `${this.format(a)} – ${this.format(b)}`;
+			return this.formatRangeToParts(a, b).map(q => q.value
+				).join('');
 		}
-	};
-	later2(Intl.DateTimeFormat.prototype, 'format', function (d) {
-		d = d === undefined ? new Date() : new Date(d);
-		const o = this._, time = o.hour || o.minute || o.second ||
-			o.timeStyle, date = o.year || o.month || o.day ||
-			o.weekday || o.dateStyle;
-		return time && date ? d.toLocaleString('en-US', o) : time ?
-			d.toLocaleTimeString('en-US', o) :
-			d.toLocaleDateString('en-US', o);
+		resolvedOptions() {
+			const { hourCycle, hour12, timeZone, ...o } = this._;
+			const r = { locale: this.lang, calendar: 'gregory',
+				numberingSystem: 'latn', timeZone: timeZone ??
+				zoneOf() };
+			if (o.hour || o.timeStyle) {
+				r.hour12 = hour12 ?? (hourCycle ? /1[12]/.test(
+					hourCycle) : when(0, this.lang, { hour:
+					'numeric' }, true).length > 1);
+				r.hourCycle = hour12 === undefined && hourCycle
+					|| (r.hour12 ? 'h12' : 'h23');
+			}
+			return assign(r, o);
+		}
 	});
-	Intl.Collator = class Collator extends base() {};
+	later2(Intl.DateTimeFormat.prototype, 'format', function (d) {
+		return when(time(d), this.lang, this._, false);
+	});
+	callable('Collator', class extends base() {});
 	later2(Intl.Collator.prototype, 'compare', function (a, b) {
 		a = text(a);
 		b = text(b);
@@ -7215,7 +7320,8 @@ if (typeof Intl === 'undefined') {
 		}
 		toString() { return this.baseName; }
 	};
-	Intl.getCanonicalLocales = l => l === undefined ? [] : [l].flat();
+	Intl.getCanonicalLocales = languages;
+	Intl.supportedValuesOf = () => [];
 	defineProperty(Intl, Symbol.toStringTag, { value: 'Intl' });
 	hidden(window, 'Intl', Intl);
 }

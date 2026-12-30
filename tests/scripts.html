@@ -212,6 +212,20 @@ t(() => { const x = new DOMException('m', 'AbortError'); return [x.name, x.messa
 t(() => { const e = $('#none-there'); return e.id; });
 t(() => [new Intl.NumberFormat('en-US').format(1234567.891), new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(5), (0.256).toLocaleString('en-US', { style: 'percent' })]);
 t(() => [new Date(0).toLocaleDateString('en-US', { timeZone: 'UTC' }), new Intl.PluralRules('en').select(1), new Intl.ListFormat('en').format(['a', 'b', 'c'])]);
+t(() => {	// what day it is in New York, like daily puzzles do it
+	const p = {};
+	for (const { type, value } of new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(Date.UTC(2026, 11, 31, 4, 30)))
+		p[type] = value;
+	return new Date(`${p.year}-${p.month}-${p.day}T00:00:00Z`).toISOString();
+});
+t(() => ['America/New_York', 'Europe/Berlin', 'Asia/Kolkata', 'Australia/Sydney', '-03:30', 'UTC'].map(timeZone => [0, 6].map(m => new Date(Date.UTC(2026, m, 5, 12)).toLocaleString('en-US', { timeZone, hour: 'numeric', minute: '2-digit', timeZoneName: 'short' }))));
+t(() => [1900, 1943, 1974, 2010, 2060].map(y => new Date(Date.UTC(y, 1, 5)).toLocaleString('sv', { timeZone: 'America/New_York' })));
+t(() => ['en-US', 'en-GB', 'en-CA', 'de', 'fr', 'sv', 'ja'].map(l => new Intl.DateTimeFormat(l, { dateStyle: 'short', timeStyle: 'short', timeZone: 'UTC' }).format(1e12)));
+t(() => new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', dateStyle: 'full', timeStyle: 'long' }).formatToParts(1e12).map(x => x.type + '=' + x.value));
+t(() => [Intl.DateTimeFormat() instanceof Intl.DateTimeFormat, new Intl.DateTimeFormat('de', { timeZone: 'Asia/Tokyo', hour: 'numeric' }).resolvedOptions()]);
+for (const f of [() => new Intl.DateTimeFormat('en', { timeZone: 'Nowhere/Bad' }), () => new Intl.DateTimeFormat('en', { timeZone: '../../../etc/passwd' }), () => new Intl.DateTimeFormat('en').format(NaN), () => new Intl.DateTimeFormat('en', { month: 'x' })])
+	t(f);
+t(() => new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).formatToParts(-1234.5).map(x => x.type + '=' + x.value));
 
 // Elements of one's own
 t(() => {
