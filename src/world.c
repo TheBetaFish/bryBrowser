@@ -1269,6 +1269,23 @@ FN(fn_copy)
 	return JS_UNDEF;
 }
 
+/* Which of two pieces of bytes comes first: -1, 0, 1 */
+FN(fn_order)
+{
+	const struct js_typed *x = js_is(ARG(0), OBJ_TYPED) ? js_ptr(ARG(0)) :
+	    NULL, *y = js_is(ARG(1), OBJ_TYPED) ? js_ptr(ARG(1)) : NULL;
+	int c;
+
+	(void)self;
+	(void)J;
+	if (x == NULL || y == NULL || x->type != TY_U8 || y->type != TY_U8)
+		return js_num(0);
+	c = memcmp(x->buf->p + x->at, y->buf->p + y->at, x->n < y->n ? x->n :
+	    y->n);
+	return js_num(c != 0 ? (c < 0 ? -1 : 1) : x->n < y->n ? -1 : x->n >
+	    y->n);
+}
+
 FN(fn_random)
 {
 	struct js_bytes *b = js_buffer(J, (size_t)fmin(js_to_num(J, ARG(0)),
@@ -1482,7 +1499,7 @@ begin(js *J, void *with)
 		{ "cookie", fn_cookie, 1, 0, 0 },
 		{ "blob", fn_blob, 3, 0, 0 }, { "ask", fn_ask, 3, 0, 0 },
 		{ "copy", fn_copy, 1, 0, 0 },
-		{ "random", fn_random, 1, 0, 0 },
+		{ "random", fn_random, 1, 0, 0 }, { "order", fn_order, 2, 0, 0 },
 		{ "encode", fn_encode, 1, 0, 0 },
 		{ "decode", fn_decode, 4, 0, 0 },
 		{ "media", fn_media, 1, 0, 0 },

@@ -45,6 +45,8 @@ enum {
 	TO_CAST,		/* the channel's name, what it is */
 	TO_GONE,		/* who, id: that window isn't there any more */
 	TO_SOCK,		/* id, one of SOCK_..., bytes, code, clean */
+	TO_KEPT,		/* id, one of KEPT_..., a number, a list of
+				 * (there, bytes): see vault.h */
 };
 
 /* From a page to the window */
@@ -89,6 +91,7 @@ enum {
 	FROM_CAST,		/* the channel's name, what it is */
 	FROM_CLOSE,		/* who, id: that window */
 	FROM_SOCK,		/* id, one of LIVE_..., and what it needs */
+	FROM_KEEP,		/* for IndexedDB: see vault.h */
 };
 
 /* For TO_SHOW. Awake: it isn't seen, but has things to do. */

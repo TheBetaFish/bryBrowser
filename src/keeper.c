@@ -20,13 +20,14 @@
 #include <string.h>
 #include <unistd.h>
 
-enum { FILE_MOST = 32 * 1024 * 1024, NAME_MOST = 200, URL_MOST = 1 << 20,
+enum { FILE_MOST = 200 * 1024 * 1024, NAME_MOST = 200, URL_MOST = 1 << 20,
     VISIT_MOST = 64 * 1024 * 1024 };
 
 /* What the browser asks. The answer has a file for downloads. */
 struct ask {
 	char what;		/* 'd' a download; 'r' read, 'w' write, 'n'
-				 * write without an answer, 'x' remove */
+				 * write without an answer, 'a' add to the end
+				 * without one, 'x' remove */
 	char name[NAME_MOST + 1];
 	uint32_t n;		/* how many bytes follow */
 };
@@ -161,13 +162,14 @@ static bool
 known(const char *name)
 {
 	static const char *const names[] = { "bookmarks", "cookies", "history",
-	    "tabs", "settings", "sites" };
+	    "tabs", "settings", "sites", "data" };
 	int i;
 
 	for (i = 0; i < COUNT(names); i++)
 		if (strcmp(name, names[i]) == 0)
 			return true;
-	return strncmp(name, "site-", 5) == 0 && strlen(name) == 37 &&
+	return (strncmp(name, "site-", 5) == 0 || strncmp(name, "data-", 5) ==
+	    0) && strlen(name) == 37 &&
 	    strspn(name + 5, "0123456789abcdef") == 32;
 }
 
@@ -192,6 +194,20 @@ file_write(const char *path, const char *data, size_t n)
 			unlink(other);
 	}
 	free(other);
+	return e;
+}
+
+static int
+file_add(const char *path, const char *data, size_t n)
+{
+	int fd = open(path, O_WRONLY | O_APPEND | O_CLOEXEC | O_NOFOLLOW), e =
+	    0;
+
+	if (fd < 0)
+		return errno;
+	if (!write_all(fd, data, n))
+		e = errno;
+	close(fd);
 	return e;
 }
 
@@ -284,7 +300,8 @@ keep(int fd, int listener, int visits, const char *folder,
 
 			if (!read_all(fd, text, q.n))
 				_exit(0);
-			a.error = file_write(path, text, q.n);
+			a.error = q.what == 'a' ? file_add(path, text, q.n) :
+			    file_write(path, text, q.n);
 			if (a.error != 0)
 				fprintf(stderr, "bryBrowser: %s: %s\n", path,
 				    strerror(a.error));
@@ -534,7 +551,7 @@ file_ask(char what, const char *name, const void *data, size_t n,
 		errno = EFBIG;
 		return false;
 	}
-	if (what == 'n' || what == 'x')
+	if (what == 'n' || what == 'a' || what == 'x')
 		return link_fd >= 0 && write_all(link_fd, &q, sizeof(q)) &&
 		    write_all(link_fd, data, n);
 	return ask(&q, data, n, a, &file);
@@ -571,6 +588,12 @@ void
 keeper_note(const char *name, const void *data, size_t n)
 {
 	file_ask('n', name, data, n, NULL);
+}
+
+void
+keeper_add(const char *name, const void *data, size_t n)
+{
+	file_ask('a', name, data, n, NULL);
 }
 
 void

@@ -18,7 +18,9 @@ const nothing = () => {};
 
 const ON = Symbol('on'), LISTEN = Symbol('listen'), WATCH = Symbol('watch'),
 	KEEP = Symbol('keep'), CUSTOM = Symbol('custom'), TRUSTED = Symbol('own'),
-	FRAMES = Symbol('frames'), RANGES = Symbol('ranges');
+	FRAMES = Symbol('frames'), RANGES = Symbol('ranges'), STOP = Symbol('stop'),
+	IDLE = Symbol('idle'), PLACE = Symbol('place'), STEP = Symbol('step'),
+	ALONE = Symbol('alone'), DB = Symbol('database');
 
 // ---- Defining things ----
 
@@ -569,8 +571,10 @@ function dispatch(target, e, trusted, checked) {
 	s.checked = !!checked;
 	while (o) {
 		path.push({ at: o, target: to });
-		if (!(o instanceof Node))
-			break;
+		if (!(o instanceof Node)) {
+			o = o[DB]?.tx ?? o[DB]?.db;	// of IndexedDB
+			continue;
+		}
 		let up = o.parentNode;
 		if (up?.nodeType === 1 && shadowOf(up)) {
 			// What's in a shadow's host goes through its slot.
@@ -8771,9 +8775,1177 @@ class WebSocket extends EventTarget {
 handlers(WebSocket.prototype, ['open', 'message', 'error', 'close']);
 numbers(WebSocket, { CONNECTING: 0, OPEN: 1, CLOSING: 2, CLOSED: 3 });
 
+// ---- IndexedDB ----
+
+// The browser keeps bytes in the order of their names, and gives out locks:
+// see vault.h. Names are, with [] for a key as encode() makes it:
+//   m [database]				what's in it, as JSON
+//   d id store 0 [key]				a value
+//   d id store index [its key] [the value's key]	where to find one
+//   n id store					the next number for a key
+const kept2 = new Map();		// who waits for which answer
+let asks = 0;
+const KEEP_LOCK = 0, KEEP_GET = 1, KEEP_FETCH = 2, KEEP_COUNT = 3, KEEP_PUT = 4,
+	KEEP_CLEAR = 5, KEEP_END = 6;
+const askVault = (what, lock, a, b, list2) => new Promise(ok => {
+	kept2.set(++asks, ok);
+	$.keep(what, asks, lock, a, b, list2);
+});
+
+// Keys as bytes that have the same order: a letter for the type, and then what
+// is less comes first. 0 is only at the end of something.
+const swap = new DataView(new ArrayBuffer(8));
+function encode(v, out, inside = []) {
+	const num = (type, n) => {
+		swap.setFloat64(0, n === 0 ? 0 : n);
+		const minus = swap.getUint8(0) & 128;
+		out.push(type);
+		for (let i = 0; i < 8; i++)
+			out.push(minus ? 255 - swap.getUint8(i) : i ?
+				swap.getUint8(i) : swap.getUint8(i) | 128);
+	};
+	const units = (type, n, at) => {
+		out.push(type);
+		for (let i = 0; i < n; i++) {
+			const c = at(i) + 1;
+			if (c < 0x80)
+				out.push(c);
+			else if (c < 0x4000)
+				out.push(0x80 | c >> 8, c & 255);
+			else
+				out.push(0xc0 | c >> 16, c >> 8 & 255, c & 255);
+		}
+		out.push(0);
+	};
+	if (typeof v === 'number' && v === v)
+		num(0x10, v);
+	else if (v instanceof Date && !isNaN(v))
+		num(0x20, +v);
+	else if (typeof v === 'string')
+		units(0x30, v.length, i => v.charCodeAt(i));
+	else if (v instanceof ArrayBuffer || ArrayBuffer.isView(v)) {
+		const b = bytes(v);
+		units(0x40, b.length, i => b[i]);
+	} else if (isArray(v) && !inside.includes(v)) {
+		out.push(0x50);
+		for (let i = 0; i < v.length; i++)
+			if (!(i in v) || !encode(v[i], out, [...inside, v]))
+				return false;
+		out.push(0);
+	} else
+		return false;
+	return true;
+}
+function keyBytes(v) {
+	const out = [];
+	return encode(v, out) ? Uint8Array.from(out) : null;
+}
+const goodKey = v => keyBytes(v) ?? fail('DataError',
+	'The parameter is not a valid key.');
+// From b, starting at at.i
+function decode(b, at) {
+	const type = b[at.i++];
+	if (type < 0x30) {
+		const minus = !(b[at.i] & 128);
+		for (let i = 0; i < 8; i++) {
+			const c = b[at.i++];
+			swap.setUint8(i, minus ? 255 - c : i ? c : c & 127);
+		}
+		const n = swap.getFloat64(0);
+		return type === 0x10 ? n : new Date(n);
+	}
+	const out = [];
+	if (type === 0x50) {
+		while (b[at.i])
+			out.push(decode(b, at));
+		at.i++;
+		return out;
+	}
+	for (let c; c = b[at.i++];)
+		out.push((c < 0x80 ? c : c < 0xc0 ? (c & 63) << 8 | b[at.i++] :
+			(c & 63) << 16 | b[at.i++] << 8 | b[at.i++]) - 1);
+	if (type === 0x40)
+		return Uint8Array.from(out).buffer;
+	let s = '';
+	for (let i = 0; i < out.length; i += 1000)
+		s += String.fromCharCode(...out.slice(i, i + 1000));
+	return s;
+}
+const joined = (...all) => {
+	const out = new Uint8Array(all.reduce((n, b) => n + b.length, 0));
+	let at = 0;
+	for (const b of all) {
+		out.set(b, at);
+		at += b.length;
+	}
+	return out;
+};
+const LAST = Uint8Array.of(255);
+const four = n => [n >>> 24, n >> 16 & 255, n >> 8 & 255, n & 255];
+const same2 = (a, b) => a.length === b.length && a.every((c, i) => c === b[i]);
+
+// Values: how long the tree of pack() is, that, and each buffer
+function valueBytes(v) {
+	const m = pack(v), t = utf8(JSON.stringify([m.v])), all = [Uint8Array.from(
+		four(t.length)), t];
+	for (const b of m.bufs)
+		all.push(Uint8Array.from(four(b.byteLength)), new Uint8Array(b));
+	return joined(...all);
+}
+function valueOf2(b) {
+	const n = at => (b[at] << 24 | b[at + 1] << 16 | b[at + 2] << 8 | b[at +
+		3]) >>> 0;
+	const end = 4 + n(0), bufs = [];
+	for (let at = end; at < b.length; at += 4 + n(at))
+		bufs.push(b.slice(at + 4, at + 4 + n(at)).buffer);
+	return unpack({ v: JSON.parse(new TextDecoder().decode(b.subarray(4, end)))[0],
+		bufs, ports: [] });
+}
+
+const goodPath = p => typeof p === 'string' && (p === '' || p.split('.')
+	.every(s => /^[\p{L}\p{Nl}$_][\p{L}\p{Nl}\p{Mn}\p{Mc}\p{Nd}\p{Pc}$\u200c\u200d]*$/u
+		.test(s)));
+function pathOf(p) {
+	if (p === null || p === undefined)
+		return null;
+	if (isArray(p)) {
+		p = p.map(text);
+		if (p.length && p.every(goodPath))
+			return p;
+	} else if (goodPath(p = text(p)))
+		return p;
+	fail('SyntaxError', 'The keyPath argument contains an invalid key path.');
+}
+// What's there in a value; undefined if there's nothing
+function reach(v, path) {
+	if (isArray(path)) {
+		const all = path.map(p => reach(v, p));
+		return all.includes(undefined) ? undefined : all;
+	}
+	if (path === '')
+		return v;
+	for (const k of path.split('.')) {
+		if (typeof v === 'string' && k === 'length')
+			v = v.length;
+		else if (v instanceof Blob && ['size', 'type', 'name',
+			'lastModified'].includes(k))
+			v = v[k];
+		else if (typeof v === 'object' && v !== null && own(v, k))
+			v = v[k];
+		else
+			return undefined;
+	}
+	return v;
+}
+function putAt(v, path, key) {
+	const all = path.split('.'), last = all.pop();
+	for (const k of all) {
+		if (!own(v, k))
+			v[k] = {};
+		v = v[k];
+		if (typeof v !== 'object' || v === null)
+			return false;
+	}
+	if (typeof v !== 'object' || v === null)
+		return false;
+	v[last] = key;
+	return true;
+}
+
+class IDBKeyRange {
+	constructor(key, lower, upper, lowerOpen, upperOpen) {
+		closed(key);
+		freeze(assign(this, { lower, upper, lowerOpen: !!lowerOpen,
+			upperOpen: !!upperOpen }));
+	}
+	static only(v) {
+		goodKey(v);
+		return new IDBKeyRange(TRUSTED, v, v);
+	}
+	static lowerBound(v, open) {
+		goodKey(v);
+		return new IDBKeyRange(TRUSTED, v, undefined, open, true);
+	}
+	static upperBound(v, open) {
+		goodKey(v);
+		return new IDBKeyRange(TRUSTED, undefined, v, true, open);
+	}
+	static bound(a, b, openA, openB) {
+		const c = $.order(goodKey(a), goodKey(b));
+		if (c > 0 || !c && (openA || openB))
+			fail('DataError', 'The lower key is greater than the ' +
+				'upper key.');
+		return new IDBKeyRange(TRUSTED, a, b, openA, openB);
+	}
+	includes(v) {
+		const k = goodKey(v), a = this.lower === undefined ? 1 : $.order(k,
+			goodKey(this.lower)), b = this.upper === undefined ? -1 :
+			$.order(k, goodKey(this.upper));
+		return (this.lowerOpen ? a > 0 : a >= 0) && (this.upperOpen ? b <
+			0 : b <= 0);
+	}
+}
+// The names from where to where: not that one any more
+function span(before, q, must) {
+	if (q === undefined || q === null) {
+		if (must)
+			goodKey(q);
+		return [before, joined(before, LAST)];
+	}
+	if (!(q instanceof IDBKeyRange)) {
+		const k = joined(before, goodKey(q));
+		return [k, joined(k, LAST)];
+	}
+	const a = q.lower === undefined ? [] : goodKey(q.lower), b = q.upper ===
+		undefined ? null : goodKey(q.upper);
+	return [q.lowerOpen && a.length ? joined(before, a, LAST) : joined(before,
+		a), !b ? joined(before, LAST) : q.upperOpen ? joined(before, b) :
+		joined(before, b, LAST)];
+}
+
+class IDBRequest extends EventTarget {
+	constructor(key, source, tx) {
+		super();
+		closed(key);
+		hidden(this, DB, { source, tx, state: 'pending' });
+	}
+	#ready() {
+		if (this[DB].state === 'pending')
+			fail('InvalidStateError', 'The request has not finished.');
+	}
+	get source() { return this[DB].source ?? null; }
+	get transaction() { return this[DB].tx ?? null; }
+	get readyState() { return this[DB].state; }
+	get result() {
+		this.#ready();
+		return this[DB].result;
+	}
+	get error() {
+		this.#ready();
+		return this[DB].error ?? null;
+	}
+}
+handlers(IDBRequest.prototype, ['success', 'error']);
+class IDBOpenDBRequest extends IDBRequest {}
+handlers(IDBOpenDBRequest.prototype, ['blocked', 'upgradeneeded']);
+const IDBVersionChangeEvent = kind('IDBVersionChangeEvent', Event, {
+	oldVersion: 0, newVersion: null });
+// An answer: scripts hear of it.
+function answered(q, result, error) {
+	const s = q[DB];
+	s.state = 'done';
+	s.result = result;
+	s.error = error;
+	if (!error)
+		return dispatch(q, new Event('success'), true);
+	return dispatch(q, new Event('error', { bubbles: true, cancelable: true }),
+		true);
+}
+
+const names2 = all => {
+	const v = all.sort((a, b) => a < b ? -1 : a > b ? 1 : 0);
+	return new DOMStringList(TRUSTED, v);
+};
+class DOMStringList {
+	constructor(key, all) {
+		closed(key);
+		hidden(this, KEEP, all);
+		assign(this, all);
+	}
+	get length() { return this[KEEP].length; }
+	item(i) { return this[KEEP][i] ?? null; }
+	contains(s) { return this[KEEP].includes(text(s)); }
+	[Symbol.iterator]() { return this[KEEP][Symbol.iterator](); }
+}
+
+// Its requests are done one after the other. When there's none any more, it's
+// over, and all of it counts.
+class IDBTransaction extends EventTarget {
+	constructor(key, db, names, mode, durability, lock) {
+		super();
+		closed(key);
+		const d = db[DB], t = { db, names, mode, durability, queue: [],
+			state: 0, error: null, stores: new Map(), next: new Map(),
+			turn: 0, runs: true };
+		hidden(this, DB, t);
+		d.open.add(this);
+		if (lock)
+			t.lock = lock;
+		else {
+			t.begun = askVault(KEEP_LOCK, 0, mode === 'readonly' ? 0 :
+				1, 0, names.map(n => joined(utf8('s'), d.prefix,
+				Uint8Array.from(four(d.meta.stores[n].id)))));
+			t.lock = asks;
+		}
+		this.#run();
+	}
+	get db() { return this[DB].db; }
+	get mode() { return this[DB].mode; }
+	get durability() { return this[DB].durability; }
+	get error() { return this[DB].error; }
+	get objectStoreNames() {
+		return names2(this[DB].mode === 'versionchange' ? Object.keys(
+			this[DB].db[DB].meta.stores) : [...this[DB].names]);
+	}
+	objectStore(name) {
+		const t = this[DB], d = t.db[DB];
+		name = text(name);
+		if (t.state)
+			fail('InvalidStateError', 'The transaction has finished.');
+		if (!own(d.meta.stores, name) || !(t.mode === 'versionchange' ||
+			t.names.includes(name)))
+			fail('NotFoundError', 'The specified object store was ' +
+				'not found.');
+		let s = t.stores.get(name);
+		if (!s) {
+			s = new IDBObjectStore(TRUSTED, this, name);
+			t.stores.set(name, s);
+		}
+		return s;
+	}
+	async #run() {
+		const t = this[DB];
+		await t.begun;
+		await null;
+		while (t.queue.length) {
+			const [q, work] = t.queue.shift();
+			let v, e = null;
+			if (t.state > 1)
+				return;
+			try {
+				v = await work();
+			} catch (x) {
+				e = x;
+			}
+			if (t.state > 1)
+				return;
+			if (e && (q[DB].quiet || answered(q, undefined, e))) {
+				this[STOP](e);
+				return;
+			}
+			if (!e && !q[DB].quiet)
+				answered(q, v);
+			await null;
+		}
+		t.runs = false;
+		if (t.state === 1)
+			this.#end();
+		else
+			this[IDLE]();
+	}
+	// Nothing left to do? Once those who may still want something had time to
+	// say so, it's over.
+	[IDLE]() {
+		const t = this[DB], turn = ++t.turn;
+		later(() => {
+			if (!t.runs && !t.state && turn === t.turn)
+				this.#end();
+		});
+	}
+	async #end() {
+		const t = this[DB];
+		t.state = 2;
+		t.finish?.();
+		const m = await askVault(KEEP_END, t.lock, 1, 0, []);
+		if (m.code) {
+			t.error = new DOMException('There is no more room.',
+				'QuotaExceededError');
+			this.#over('abort');
+		} else
+			this.#over('complete');
+	}
+	#over(type) {
+		const t = this[DB], d = t.db[DB];
+		t.state = 3;
+		d.open.delete(this);
+		if (type === 'abort' && t.before)
+			d.meta = t.before;
+		dispatch(this, new Event(type, { bubbles: type === 'abort' }),
+			true);
+		t.after?.(type === 'complete');
+		quit(t.db);
+	}
+	[PLACE](source, work, q = new IDBRequest(TRUSTED, source, this)) {
+		const t = this[DB];
+		if (t.state)
+			fail('TransactionInactiveError', 'The transaction has ' +
+				'finished.');
+		q[DB].state = 'pending';
+		t.queue.push([q, work]);
+		t.turn++;
+		if (!t.runs) {
+			t.runs = true;
+			this.#run();
+		}
+		return q;
+	}
+	[STOP](e) {
+		const t = this[DB], all = t.queue;
+		t.state = 2;
+		t.error = e;
+		t.queue = [];
+		askVault(KEEP_END, t.lock, 0, 0, []);
+		later(() => {
+			for (const [q] of all.filter(([q]) => !q[DB].quiet))
+				answered(q, undefined, new DOMException(
+					'The transaction was aborted.',
+					'AbortError'));
+			this.#over('abort');
+		});
+	}
+	abort() {
+		if (this[DB].state)
+			fail('InvalidStateError', 'The transaction has finished.');
+		this[STOP](null);
+	}
+	commit() {
+		if (this[DB].state)
+			fail('InvalidStateError', 'The transaction has finished.');
+		this[DB].state = 1;
+		if (!this[DB].runs)
+			this.#end();
+	}
+}
+handlers(IDBTransaction.prototype, ['abort', 'complete', 'error']);
+
+// What a transaction asks for, one after the other
+const peek = (t, from, to, how, most) => askVault(KEEP_GET, t.lock, how, most, [
+	from, to]);
+async function lookAll(t, from, to, names, most) {
+	const out = [];
+	for (;;) {
+		const m = await peek(t, from, to, names ? 2 : 0, Math.min(most,
+			1 << 20));
+		for (const b of m.list)
+			out.push(b);
+		most -= names ? m.list.length : m.list.length / 2;
+		if (!m.code || most <= 0)
+			return out;
+		from = joined(m.list.at(names ? -1 : -2), Uint8Array.of(0));
+	}
+}
+const limit = n => {
+	if (n === undefined)
+		return Infinity;
+	n = Number(n);
+	if (!(n >= 0 && n <= 4294967295))
+		throw new TypeError("Value is outside the 'unsigned long' value" +
+			' range.');
+	return Math.floor(n) || Infinity;
+};
+// getAll() has got an object with all of it, too.
+const wish = (q, n) => q !== null && typeof q === 'object' && !(q instanceof
+	IDBKeyRange) && !isArray(q) && !(q instanceof Date) && !(q instanceof
+	ArrayBuffer) && !ArrayBuffer.isView(q) ? [q.query, q.count] : [q, n];
+
+// What stores and indexes have in common: this[DB] has tx, meta, prefix (of
+// their names) and gone.
+class Shelf {
+	#some(f) {
+		const s = this[DB];
+		if (s.gone)
+			fail('InvalidStateError', 'It has been deleted.');
+		return s.tx[PLACE](this, f);
+	}
+	#key(b) { return decode(b, { i: this[DB].prefix.length }); }
+	// The names of values, from those of what's here
+	#owners(all) {
+		const s = this[DB];
+		if (!s.store)
+			return all;
+		return all.map(b => {
+			const at = { i: s.prefix.length };
+			decode(b, at);
+			return joined(s.store[DB].prefix, b.subarray(at.i));
+		});
+	}
+	#primary(b) {
+		const s = this[DB], at = { i: s.prefix.length }, k = decode(b, at);
+		return s.store ? decode(b, at) : k;
+	}
+	#get(q, f, how) {
+		const s = this[DB], [from, to] = span(s.prefix, q, true);
+		return this.#some(async () => {
+			const m = await peek(s.tx[DB], from, to, how, 1);
+			return m.list.length ? f(m.list) : undefined;
+		});
+	}
+	get(q) {
+		const s = this[DB];
+		return this.#get(q, async ([b, v]) => {
+			if (s.store)
+				[v] = (await askVault(KEEP_FETCH, s.tx[DB].lock, 0,
+					0, this.#owners([b]))).list;
+			return v ? valueOf2(v) : undefined;
+		}, 0);
+	}
+	getKey(q) { return this.#get(q, ([b]) => this.#primary(b), 2); }
+	getAll(q, n) {
+		[q, n] = wish(q, n);
+		const s = this[DB], [from, to] = span(s.prefix, q), most = limit(n);
+		return this.#some(async () => {
+			if (!s.store)
+				return (await lookAll(s.tx[DB], from, to, false,
+					most)).filter((b, i) => i % 2).map(
+					valueOf2);
+			const all = this.#owners(await lookAll(s.tx[DB], from, to,
+				true, most)), out = [];
+			for (let i = 0; i < all.length; i += 1000)
+				for (const v of (await askVault(KEEP_FETCH, s.tx[DB]
+					.lock, 0, 0, all.slice(i, i + 1000))).list)
+					v && out.push(valueOf2(v));
+			return out;
+		});
+	}
+	getAllKeys(q, n) {
+		[q, n] = wish(q, n);
+		const s = this[DB], [from, to] = span(s.prefix, q), most = limit(n);
+		return this.#some(async () => (await lookAll(s.tx[DB], from, to,
+			true, most)).map(b => this.#primary(b)));
+	}
+	count(q) {
+		const s = this[DB], [from, to] = span(s.prefix, q);
+		return this.#some(async () => (await askVault(KEEP_COUNT, s.tx[DB]
+			.lock, 0, 0, [from, to])).code);
+	}
+	#cursor(q, way = 'next', names) {
+		const s = this[DB], [from, to] = span(s.prefix, q);
+		if (!['next', 'nextunique', 'prev', 'prevunique'].includes(way))
+			throw new TypeError(`The provided value '${way}' is not ` +
+				'a valid enum value of type IDBCursorDirection.');
+		const c = new (names ? IDBCursor : IDBCursorWithValue)(TRUSTED, {
+			source: this, way, names, from, to });
+		return c[DB].request = this.#some(() => this[STEP](c, 1));
+	}
+	openCursor(q, way) { return this.#cursor(q, way, false); }
+	openKeyCursor(q, way) { return this.#cursor(q, way, true); }
+	// To the next one, or that many further; at least to this key.
+	async [STEP](c, by, key, primary) {
+		const s = this[DB], t = s.tx[DB], o = c[DB], back2 = o.way
+			.startsWith('prev'), once = o.way.endsWith('unique');
+		if (key) {
+			const to = joined(s.prefix, key, primary ?? []);
+			if (back2)
+				o.to = joined(to, LAST);
+			else
+				o.from = to;
+			o.ahead = null;
+		}
+		// Those that come next are fetched together, as long as nothing is
+		// changed meanwhile.
+		if (o.changes !== s.owner.changes || once)
+			o.ahead = null;
+		while (by > 0) {
+			if (!o.ahead?.length) {
+				const bare = o.names || s.store, m = await peek(t, o
+					.from, o.to, (back2 ? 1 : 0) | (bare ? 2 :
+					0), once ? 1 : o.many = Math.max(by,
+					Math.min(100, (o.many ?? 0.5) * 2)));
+				o.ahead = [];
+				for (let i = 0; i < m.list.length; i += bare ? 1 :
+					2)
+					o.ahead.push([m.list[i], bare ? null :
+						m.list[i + 1]]);
+				o.changes = s.owner.changes;
+				if (s.store && !o.names && m.list.length)
+					(await askVault(KEEP_FETCH, t.lock, 0, 0,
+						this.#owners(m.list))).list
+						.forEach((v, i) => o.ahead[i][1] =
+						v);
+				if (!m.list.length) {
+					o.at = null;
+					o.key = o.primary = o.value = undefined;
+					return null;
+				}
+			}
+			o.at = o.ahead.shift();
+			by--;
+			const at = { i: s.prefix.length };
+			decode(o.at[0], at);
+			const only = o.at[0].subarray(0, at.i);
+			if (back2)
+				o.to = once ? only : o.at[0];
+			else
+				o.from = once ? joined(only, LAST) : joined(o.at[0],
+					Uint8Array.of(0));
+			if (once)
+				o.ahead = null;
+			// Of those with the same key, it's always the first one.
+			if (o.way === 'prevunique' && s.store && !by) {
+				const m = await peek(t, only, joined(only, LAST), 2,
+					1);
+				o.at = [m.list[0], o.names ? null : (await askVault(
+					KEEP_FETCH, t.lock, 0, 0, this.#owners(
+					m.list))).list[0]];
+			}
+		}
+		o.key = this.#key(o.at[0]);
+		o.primary = s.store ? this.#primary(o.at[0]) : o.key;
+		if (!o.names)
+			o.value = o.at[1] ? valueOf2(o.at[1]) : undefined;
+		o.waits = false;
+		return c;
+	}
+}
+const goodName = (all, name, was) => {
+	name = text(name);
+	if (own(all, name) && name !== was)
+		fail('ConstraintError', `'${name}' already exists.`);
+	return name;
+};
+const upgrading = tx => {
+	if (tx?.[DB].mode !== 'versionchange')
+		fail('InvalidStateError', 'The database is not running a version' +
+			' change transaction.');
+	if (tx[DB].state)
+		fail('TransactionInactiveError', 'The transaction has finished.');
+	return tx[DB].db[DB].meta;
+};
+class IDBObjectStore extends Shelf {
+	constructor(key, tx, name) {
+		super();
+		closed(key);
+		const d = tx[DB].db[DB], meta = d.meta.stores[name];
+		const o = { tx, name, meta, gone: false, changes: 0, indexes:
+			new Map(), prefix: joined(d.prefix, Uint8Array.from([
+			...four(meta.id), 0, 0, 0, 0])), base: joined(d.prefix,
+			Uint8Array.from(four(meta.id))) };
+		o.owner = o;
+		hidden(this, DB, o);
+	}
+	get name() { return this[DB].name; }
+	set name(v) {
+		const s = this[DB], all = upgrading(s.tx).stores;
+		v = goodName(all, v, s.name);
+		delete all[s.name];
+		all[v] = s.meta;
+		s.tx[DB].stores.delete(s.name);
+		s.tx[DB].stores.set(v, this);
+		s.name = v;
+	}
+	get keyPath() { return this[DB].meta.path; }
+	get autoIncrement() { return this[DB].meta.auto; }
+	get transaction() { return this[DB].tx; }
+	get indexNames() { return names2(Object.keys(this[DB].meta.indexes)); }
+	index(name) {
+		const s = this[DB];
+		name = text(name);
+		if (s.gone || s.tx[DB].state)
+			fail('InvalidStateError', 'The transaction has finished.');
+		if (!own(s.meta.indexes, name))
+			fail('NotFoundError', 'The specified index was not found.');
+		let x = s.indexes.get(name);
+		if (!x)
+			s.indexes.set(name, x = new IDBIndex(TRUSTED, this, name));
+		return x;
+	}
+	#write() {
+		const s = this[DB];
+		if (s.gone)
+			fail('InvalidStateError', 'The object store has been ' +
+				'deleted.');
+		if (s.tx[DB].state)
+			fail('TransactionInactiveError', 'The transaction has ' +
+				'finished.');
+		if (s.tx[DB].mode === 'readonly')
+			fail('ReadOnlyError', 'The transaction is read-only.');
+		return s;
+	}
+	// The names that a value has in the indexes: [name, index]
+	#places(v, primary) {
+		const s = this[DB], out = [];
+		for (const x of Object.values(s.meta.indexes)) {
+			const k = reach(v, x.path), all = x.multi && isArray(k) ?
+				k.map(keyBytes).filter((b, i, l) => b && l
+				.findIndex(c => c && same2(b, c)) === i) : [k ===
+				undefined ? null : keyBytes(k)];
+			for (const b of all)
+				if (b)
+					out.push([joined(s.base, Uint8Array.from(
+						four(x.id)), b, primary), x, b]);
+		}
+		return out;
+	}
+	async #next(least) {
+		const s = this[DB], t = s.tx[DB], id = s.meta.id, name = joined(
+			utf8('n'), s.base.subarray(1));
+		if (!t.next.has(id)) {
+			const [b] = (await askVault(KEEP_FETCH, t.lock, 0, 0, [name]))
+				.list;
+			t.next.set(id, b ? decode(b, { i: 0 }) : 1);
+		}
+		let n = t.next.get(id);
+		if (least === undefined) {
+			if (n > 2 ** 53)
+				fail('ConstraintError', 'There are no more keys.');
+			least = n;
+		}
+		if (least >= n) {
+			t.next.set(id, n = Math.min(Math.floor(least) + 1, 2 ** 53 +
+				2));
+			$.keep(KEEP_PUT, 0, t.lock, 0, 0, [name, keyBytes(n)]);
+		}
+		return least;
+	}
+	#put(v, key, over) {
+		const s = this.#write(), t = s.tx[DB], { path, auto } = s.meta;
+		let b = null;
+		if (path !== null && key !== undefined)
+			fail('DataError', 'The object store uses in-line keys and ' +
+				'the key parameter was provided.');
+		if (key !== undefined)
+			b = goodKey(key);
+		else if (path === null && !auto)
+			fail('DataError', 'The object store uses out-of-line keys ' +
+				'and has no key generator and the key parameter ' +
+				'was not provided.');
+		const m = valueBytes(v), some = Object.keys(s.meta.indexes).length;
+		if (path !== null || some)
+			v = valueOf2(m);
+		if (path !== null) {
+			key = reach(v, path);
+			if (key !== undefined)
+				b = goodKey(key);
+			else if (!auto || !putAt(v, path, 1))
+				fail('DataError', 'Evaluating the object store\'s ' +
+					'key path did not yield a value.');
+		}
+		return s.tx[PLACE](this, async () => {
+			let value = m;
+			if (!b) {
+				b = keyBytes(key = await this.#next());
+				if (path !== null) {
+					putAt(v, path, key);
+					value = valueBytes(v);
+				}
+			} else if (auto && typeof key === 'number')
+				await this.#next(key);
+			const name = joined(s.prefix, b), puts = [];
+			if (!over || some) {
+				const [was] = (await askVault(KEEP_FETCH, t.lock, 0, 0,
+					[name])).list;
+				if (was && !over)
+					fail('ConstraintError', 'Key already exists ' +
+						'in the object store.');
+				if (was)
+					for (const [p] of this.#places(valueOf2(was),
+						b))
+						puts.push(p, null);
+			}
+			for (const [p, x, k] of some ? this.#places(v, b) : []) {
+				if (x.unique)
+					await this[ALONE](x, k, b);
+				puts.push(p, utf8(''));
+			}
+			s.changes++;
+			$.keep(KEEP_PUT, 0, t.lock, 0, 0, [...puts, name, value]);
+			return key;
+		});
+	}
+	// Only one may have this key in a unique index.
+	async [ALONE](x, k, primary) {
+		const s = this[DB], from = joined(s.base, Uint8Array.from(four(x.id)),
+			k), all = (await peek(s.tx[DB], from, joined(from, LAST), 2,
+			2)).list;
+		if (all.some(b => !same2(b.subarray(from.length), primary)))
+			fail('ConstraintError', 'Unable to add key to index: at ' +
+				'least one key does not satisfy the uniqueness ' +
+				'requirements.');
+	}
+	put(v, key) { return this.#put(v, key, true); }
+	add(v, key) { return this.#put(v, key, false); }
+	delete(q) {
+		const s = this.#write(), t = s.tx[DB], [from, to] = span(s.prefix, q,
+			true);
+		return t && s.tx[PLACE](this, async () => {
+			s.changes++;
+			if (Object.keys(s.meta.indexes).length) {
+				const all = await lookAll(t, from, to, false,
+					Infinity), puts = [];
+				for (let i = 0; i < all.length; i += 2)
+					for (const [p] of this.#places(valueOf2(all[i +
+						1]), all[i].subarray(s.prefix.length)))
+						puts.push(p, null);
+				if (puts.length)
+					$.keep(KEEP_PUT, 0, t.lock, 0, 0, puts);
+			}
+			$.keep(KEEP_CLEAR, 0, t.lock, 0, 0, [from, to]);
+		});
+	}
+	clear() {
+		const s = this.#write();
+		return s.tx[PLACE](this, async () => {
+			s.changes++;
+			$.keep(KEEP_CLEAR, 0, s.tx[DB].lock, 0, 0, [s.base, joined(
+				s.base, LAST)]);
+		});
+	}
+	createIndex(name, path, how) {
+		const s = this[DB], d = upgrading(s.tx);
+		if (s.gone)
+			fail('InvalidStateError', 'The object store has been ' +
+				'deleted.');
+		name = goodName(s.meta.indexes, name);
+		path = pathOf(path ?? 'undefined');
+		if (isArray(path) && how?.multiEntry)
+			fail('InvalidAccessError', 'The keyPath argument was an ' +
+				'array and the multiEntry option is true.');
+		const x = s.meta.indexes[name] = { id: d.next++, path, unique:
+			!!how?.unique, multi: !!how?.multiEntry };
+		const q = s.tx[PLACE](this, async () => {
+			const all = await lookAll(s.tx[DB], s.prefix, joined(s.prefix,
+				LAST), false, Infinity);
+			for (let i = 0; i < all.length; i += 2) {
+				const b = all[i].subarray(s.prefix.length);
+				for (const [p, y, k] of this.#places(valueOf2(all[i +
+					1]), b)) {
+					if (y !== x)
+						continue;
+					if (x.unique)
+						await this[ALONE](x, k, b);
+					$.keep(KEEP_PUT, 0, s.tx[DB].lock, 0, 0, [p,
+						utf8('')]);
+				}
+			}
+		});
+		q[DB].quiet = true;
+		return this.index(name);
+	}
+	deleteIndex(name) {
+		const s = this[DB];
+		upgrading(s.tx);
+		name = text(name);
+		if (!own(s.meta.indexes, name))
+			fail('NotFoundError', 'The specified index was not found.');
+		const from = joined(s.base, Uint8Array.from(four(s.meta.indexes[name]
+			.id)));
+		delete s.meta.indexes[name];
+		if (s.indexes.has(name))
+			s.indexes.get(name)[DB].gone = true;
+		s.indexes.delete(name);
+		s.tx[PLACE](this, async () => $.keep(KEEP_CLEAR, 0, s.tx[DB].lock, 0,
+			0, [from, joined(from, LAST)]))[DB].quiet = true;
+	}
+}
+class IDBIndex extends Shelf {
+	constructor(key, store, name) {
+		super();
+		closed(key);
+		const s = store[DB], meta = s.meta.indexes[name];
+		hidden(this, DB, { tx: s.tx, store, name, meta, gone: false, owner:
+			s, prefix: joined(s.base, Uint8Array.from(four(meta.id)))
+			});
+	}
+	get name() { return this[DB].name; }
+	set name(v) {
+		const x = this[DB], s = x.store[DB], all = s.meta.indexes;
+		upgrading(x.tx);
+		v = goodName(all, v, x.name);
+		delete all[x.name];
+		all[v] = x.meta;
+		s.indexes.delete(x.name);
+		s.indexes.set(v, this);
+		x.name = v;
+	}
+	get objectStore() { return this[DB].store; }
+	get keyPath() { return this[DB].meta.path; }
+	get multiEntry() { return this[DB].meta.multi; }
+	get unique() { return this[DB].meta.unique; }
+}
+class IDBCursor {
+	constructor(key, o) {
+		closed(key);
+		hidden(this, DB, o);
+		o.waits = true;
+	}
+	get source() { return this[DB].source; }
+	get direction() { return this[DB].way; }
+	get key() { return this[DB].key; }
+	get primaryKey() { return this[DB].primary; }
+	get request() { return this[DB].request; }
+	#go(...a) {
+		const o = this[DB], tx = o.source[DB].tx;
+		if (tx[DB].state)
+			fail('TransactionInactiveError', 'The transaction has ' +
+				'finished.');
+		if (o.waits || !o.at)
+			fail('InvalidStateError', 'The cursor is being iterated ' +
+				'or has iterated past its end.');
+		tx[PLACE](o.source, () => o.source[STEP](this, ...a), o.request);
+		o.waits = true;
+	}
+	#after(b, at) {
+		const c = $.order(b, at);
+		if (this[DB].way.startsWith('prev') ? c >= 0 : c <= 0)
+			fail('DataError', 'The parameter is less than or equal to ' +
+				'this cursor\'s position.');
+		return b;
+	}
+	advance(n) {
+		n = Math.floor(Number(n));
+		if (!(n > 0 && n <= 4294967295))
+			throw new TypeError('A count argument with value 0 (zero) ' +
+				'was supplied, must be greater than 0.');
+		this.#go(n);
+	}
+	continue(key) {
+		this.#go(1, key === undefined ? null : this.#after(goodKey(key),
+			this[DB].at ? goodKey(this[DB].key) : []));
+	}
+	continuePrimaryKey(key, primary) {
+		if (!this[DB].source[DB].store || this[DB].way.endsWith('unique'))
+			fail('InvalidAccessError', 'The cursor\'s source is not ' +
+				'an index.');
+		const a = goodKey(key), b = goodKey(primary);
+		this.#after(joined(a, b), joined(goodKey(this[DB].key), goodKey(
+			this[DB].primary)));
+		this.#go(1, a, b);
+	}
+	#store() {
+		const o = this[DB], s = o.source[DB].store ?? o.source;
+		if (o.waits || !o.at || o.names)
+			fail('InvalidStateError', 'The cursor has no value.');
+		return s;
+	}
+	update(v) {
+		const s = this.#store(), path = s.keyPath, key = this[DB].primary;
+		if (path === null)
+			return s.put(v, key);
+		const k = keyBytes(reach(v, path));
+		if (!k || !same2(k, keyBytes(key)))
+			fail('DataError', 'The effective object store of this ' +
+				'cursor uses in-line keys and evaluating the key ' +
+				'path results in a different value.');
+		return s.put(v);
+	}
+	delete() { return this.#store().delete(this[DB].primary); }
+}
+class IDBCursorWithValue extends IDBCursor {
+	get value() { return this[DB].value; }
+}
+
+const holders = new Map();		// by their locks: databases that are open
+class IDBDatabase extends EventTarget {
+	constructor(key, d) {
+		super();
+		closed(key);
+		hidden(this, DB, d);
+	}
+	get name() { return this[DB].name; }
+	get version() { return this[DB].meta.version; }
+	get objectStoreNames() { return names2(Object.keys(this[DB].meta.stores)); }
+	transaction(names, mode = 'readonly', how) {
+		const d = this[DB];
+		names = [...new Set(typeof names === 'string' || !names?.[
+			Symbol.iterator] ? [text(names)] : [...names].map(text))];
+		if (d.closing || d.upgrade)
+			fail('InvalidStateError', d.closing ? 'The database ' +
+				'connection is closing.' : 'A version change ' +
+				'transaction is running.');
+		if (names.some(n => !own(d.meta.stores, n)))
+			fail('NotFoundError', 'One of the specified object stores ' +
+				'was not found.');
+		if (!names.length)
+			fail('InvalidAccessError', 'The storeNames parameter was ' +
+				'empty.');
+		if (mode !== 'readonly' && mode !== 'readwrite')
+			throw new TypeError(`The provided value '${text(mode)
+				}' is not a valid enum value of type ` +
+				'IDBTransactionMode.');
+		return new IDBTransaction(TRUSTED, this, names, mode, how
+			?.durability ?? 'default');
+	}
+	createObjectStore(name, how) {
+		const d = this[DB], all = upgrading(d.upgrade), path = pathOf(how
+			?.keyPath), auto = !!how?.autoIncrement;
+		name = goodName(all.stores, name);
+		if (auto && (path === '' || isArray(path)))
+			fail('InvalidAccessError', 'The autoIncrement option was ' +
+				'set but the keyPath option was empty or an array.');
+		all.stores[name] = { id: all.next++, path, auto, indexes: {} };
+		return d.upgrade.objectStore(name);
+	}
+	deleteObjectStore(name) {
+		const d = this[DB], all = upgrading(d.upgrade).stores;
+		name = text(name);
+		if (!own(all, name))
+			fail('NotFoundError', 'The specified object store was not ' +
+				'found.');
+		const s = d.upgrade.objectStore(name), b = s[DB].base, n = joined(
+			utf8('n'), b.subarray(1));
+		delete all[name];
+		s[DB].gone = true;
+		d.upgrade[DB].stores.delete(name);
+		d.upgrade[PLACE](s, async () => {
+			const { lock } = d.upgrade[DB];
+			$.keep(KEEP_CLEAR, 0, lock, 0, 0, [b, joined(b, LAST)]);
+			$.keep(KEEP_PUT, 0, lock, 0, 0, [n, null]);
+		})[DB].quiet = true;
+	}
+	close() {
+		this[DB].closing = true;
+		quit(this);
+	}
+}
+handlers(IDBDatabase.prototype, ['abort', 'close', 'error', 'versionchange']);
+// It's closed for good once the last of its transactions is over.
+function quit(db) {
+	const d = db[DB];
+	if (!d.closing || d.open.size || !d.lock)
+		return;
+	askVault(KEEP_END, d.lock, 1, 0, []);
+	holders.delete(d.lock);
+	d.lock = 0;
+}
+
+const lockUp = async (what, name, write, note = 0) => {
+	const got = askVault(KEEP_LOCK, 0, write ? 1 : 0, note, [joined(utf8(
+		what), keyBytes(name))]), lock = asks;
+	if ((await got).code)
+		fail('SecurityError', 'This page may not keep anything.');
+	return lock;
+};
+// To be alone with a database: others are asked to leave.
+async function alone(name, q, from, to) {
+	let there = false;
+	const got = lockUp('c', name, true, to ?? 0);
+	const t = window.setTimeout(() => {
+		if (!there)
+			dispatch(q, new IDBVersionChangeEvent('blocked', {
+				oldVersion: from, newVersion: to }), true);
+	}, 200);
+	const lock = await got;
+	there = true;
+	window.clearTimeout(t);
+	return lock;
+}
+const metaName = name => joined(utf8('m'), keyBytes(name));
+const mayKeep = () => {
+	if (kin.origin === 'null' && !/^(file|blob):/.test($.url(false)))
+		fail('SecurityError', 'This page may not keep anything.');
+};
+async function openIt(q, name, version) {
+	const s = q[DB], door = await lockUp('o', name, true);
+	const end = () => askVault(KEEP_END, door, 1, 0, []);
+	const [b] = (await askVault(KEEP_FETCH, door, 0, 0, [metaName(name)])).list;
+	const meta = b ? JSON.parse(new TextDecoder().decode(b)) : { version: 0, id: [
+		...new Uint8Array($.random(8))], next: 1, stores: {} };
+	const d = { name, meta, open: new Set(), closing: false, lock: 0, upgrade:
+		null, prefix: Uint8Array.of(100, ...meta.id) };
+	const db = new IDBDatabase(TRUSTED, d), was = meta.version;
+	version ??= was || 1;
+	if (version < was) {
+		end();
+		return answered(q, undefined, new DOMException('The requested ' +
+			`version (${version}) is less than the existing version (${
+			was}).`, 'VersionError'));
+	}
+	if (version > was) {
+		const lock = await alone(name, q, was, version);
+		const before = JSON.parse(JSON.stringify(meta));
+		meta.version = version;
+		const tx = d.upgrade = new IDBTransaction(TRUSTED, db, [],
+			'versionchange', 'default', lock), t = tx[DB];
+		// What's in it is written down after all that it does.
+		t.before = before;
+		assign(s, { state: 'done', result: db, tx, error: null });
+		const over = new Promise(ok => { t.after = ok; });
+		t.finish = () => $.keep(KEEP_PUT, 0, lock, 0, 0, [metaName(name),
+			utf8(JSON.stringify(d.meta))]);
+		dispatch(q, new IDBVersionChangeEvent('upgradeneeded', { oldVersion:
+			was, newVersion: version }), true);
+		const fine = await over;
+		d.upgrade = null;
+		s.tx = null;
+		if (!fine || d.closing) {
+			d.closing = true;
+			end();
+			return answered(q, undefined, new DOMException('The ' +
+				'connection was closed, or the version change ' +
+				'transaction was aborted.', 'AbortError'));
+		}
+	}
+	d.lock = await lockUp('c', name, false);
+	holders.set(d.lock, db);
+	end();
+	answered(q, db);
+}
+class IDBFactory {
+	constructor(key) { closed(key); }
+	open(name, version) {
+		if (version !== undefined) {
+			version = Math.floor(Number(version));
+			if (!(version >= 1 && version <= 2 ** 53))
+				throw new TypeError('The version provided must not' +
+					' be 0.');
+		}
+		mayKeep();
+		const q = new IDBOpenDBRequest(TRUSTED, null, null);
+		openIt(q, text(name), version).catch(e => answered(q, undefined,
+			e));
+		return q;
+	}
+	deleteDatabase(name) {
+		mayKeep();
+		const q = new IDBOpenDBRequest(TRUSTED, null, null);
+		name = text(name);
+		(async () => {
+			const door = await lockUp('o', name, true);
+			const [b] = (await askVault(KEEP_FETCH, door, 0, 0, [metaName(
+				name)])).list;
+			const meta = b ? JSON.parse(new TextDecoder().decode(b)) : null;
+			const was = meta?.version ?? 0;
+			if (meta) {
+				const lock = await alone(name, q, was, null);
+				for (const c of [100, 110]) {
+					const p = Uint8Array.of(c, ...meta.id);
+					$.keep(KEEP_CLEAR, 0, lock, 0, 0, [p, joined(p,
+						LAST)]);
+				}
+				$.keep(KEEP_PUT, 0, lock, 0, 0, [metaName(name), null]);
+				await askVault(KEEP_END, lock, 1, 0, []);
+			}
+			askVault(KEEP_END, door, 1, 0, []);
+			assign(q[DB], { state: 'done', result: undefined });
+			dispatch(q, new IDBVersionChangeEvent('success', { oldVersion:
+				was, newVersion: null }), true);
+		})().catch(e => answered(q, undefined, e));
+		return q;
+	}
+	async databases() {
+		mayKeep();
+		const lock = await lockUp('l', '', false), out = [];
+		const all = await lookAll({ lock }, utf8('m'), utf8('n'), false,
+			Infinity);
+		askVault(KEEP_END, lock, 1, 0, []);
+		for (let i = 0; i < all.length; i += 2)
+			out.push({ name: decode(all[i], { i: 1 }), version: JSON.parse(
+				new TextDecoder().decode(all[i + 1])).version });
+		return out;
+	}
+	cmp(a, b) { return $.order(goodKey(a), goodKey(b)); }
+}
+function vaultSays(what, id, code, all) {
+	if (what) {
+		// Somebody wants to be alone with it.
+		const db = holders.get(id);
+		if (db && !db[DB].closing)
+			dispatch(db, new IDBVersionChangeEvent('versionchange', {
+				oldVersion: db.version, newVersion: code || null }),
+				true);
+		return;
+	}
+	const f = kept2.get(id);
+	kept2.delete(id);
+	f?.({ code, list: all });
+}
+
 // What the window says of all these
 function told(what, who, id, name2, a, b, c) {
 	switch (what) {
+	case 'kept':
+		vaultSays(who, id, b, a);
+		break;
 	case 'sock':
 		socks.get(id)?.(who, a, b, c);
 		break;
@@ -9116,6 +10288,9 @@ give(Node, CharacterData, Text, CDATASection, Comment, Attr, NamedNodeMap,
 	FontFace, FontFaceSet,
 	Document, HTMLDocument, DocumentType, DOMImplementation, DOMParser,
 	XMLSerializer, TreeWalker, NodeIterator, AbstractRange, Range,
+	IDBFactory, IDBKeyRange, IDBRequest, IDBOpenDBRequest, IDBDatabase,
+	IDBTransaction, IDBObjectStore, IDBIndex, IDBCursor, IDBCursorWithValue,
+	IDBVersionChangeEvent, DOMStringList,
 	Selection, StaticRange, DataTransfer, DataTransferItemList, MutationRecord, MutationObserver, IntersectionObserver,
 	IntersectionObserverEntry, ResizeObserver, ResizeObserverEntry,
 	PerformanceObserver, URL, URLSearchParams, Location, History, Blob,
@@ -9150,7 +10325,7 @@ const plainly = { document, navigator, history, customElements: new
 	Screen(TRUSTED), locationbar: new BarProp(), menubar: new BarProp(),
 	personalbar: new BarProp(), scrollbars: new BarProp(), statusbar: new
 	BarProp(), toolbar: new BarProp(), clientInformation: navigator,
-	external: {}, isSecureContext: /^https:|^file:/.test(kin.own ? $.url(
+	external: {}, indexedDB: new IDBFactory(TRUSTED), isSecureContext: /^https:|^file:/.test(kin.own ? $.url(
 	false) : origin), origin, crossOriginIsolated: false, frameElement:
 	null, opener: kin.opener ? otherWindow(OPENER, 0) : null, status: '',
 	closed: false };
@@ -9545,6 +10720,9 @@ if (working) {
 		TextDecoderStream
 		TextEncoderStream FormData Headers Request Response
 		XMLHttpRequestEventTarget XMLHttpRequestUpload XMLHttpRequest
+		IDBFactory IDBKeyRange IDBRequest IDBOpenDBRequest IDBDatabase
+		IDBTransaction IDBObjectStore IDBIndex IDBCursor
+		IDBCursorWithValue IDBVersionChangeEvent DOMStringList indexedDB
 		WebSocket MessagePort MessageChannel BroadcastChannel Worker
 		Crypto SubtleCrypto navigator performance crypto
 		isSecureContext origin crossOriginIsolated self location name

@@ -14,13 +14,15 @@ bool keeper_start(const char *url, const void *data, size_t n);
 /* Stop being root. */
 void keeper_nobody(void);
 
-/* The browser's files: bookmarks, cookies, history, tabs, settings, sites, and
- * "site-" with 32 digits of 0-9a-f. The caller frees what was read; NULL if
+/* The browser's files: bookmarks, cookies, history, tabs, settings, sites, data,
+ * and "site-" or "data-" with 32 digits of 0-9a-f. The caller frees what was read; NULL if
  * there's no such file. */
 char *keeper_read(const char *name, size_t *n);
 bool keeper_write(const char *name, const void *data, size_t n);
 /* The same without waiting for how it went */
 void keeper_note(const char *name, const void *data, size_t n);
+/* Write more at the end of one that's there */
+void keeper_add(const char *name, const void *data, size_t n);
 void keeper_remove(const char *name);
 
 /* Another start of the browser: can be read when there was one */

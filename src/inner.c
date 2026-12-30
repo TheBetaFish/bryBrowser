@@ -2,6 +2,7 @@
 #include "inner.h"
 #include "jsdom.h"
 #include "sock.h"
+#include "vault.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -272,7 +273,7 @@ inner_stop(struct page *p)
 struct told {
 	const char *what;
 	int who, id, code;
-	bool clean, bytes;
+	bool clean, bytes, list;
 	const char *name;
 	struct reader *r;		/* the rest: ports, and what it is */
 	const char *p;			/* or this */
@@ -310,6 +311,33 @@ message(js *J, struct reader *r, bool ports, jsv *a)
 	}
 }
 
+/* What IndexedDB has kept */
+static jsv
+list(js *J, struct reader *r)
+{
+	int i, n = get_num(r, 0, 1 << 22);
+	struct js_arr *all = js_arr_new(J, 0);
+	jsv v = js_from_obj(all);
+
+	for (i = 0; i < n && !r->bad; i++) {
+		struct js_bytes *b;
+		const char *p;
+		size_t len;
+
+		if (get_int(r) == 0) {
+			js_push(J, all, JS_NULL);
+			continue;
+		}
+		p = get_bytes(r, &len);
+		b = js_buffer(J, len);
+		if (len > 0)
+			memcpy(b->p, p, len);
+		js_push(J, all, js_from_obj(js_typed_new(J, TY_U8, b, 0,
+		    len)));
+	}
+	return v;
+}
+
 static jsv
 told(js *J, void *with)
 {
@@ -323,7 +351,10 @@ told(js *J, void *with)
 	a[1] = js_num(t->who);
 	a[2] = js_num(t->id);
 	a[3] = t->name != NULL ? js_text(J, t->name) : JS_NULL;
-	if (t->r != NULL)
+	if (t->list) {
+		a[4] = list(J, t->r);
+		a[5] = js_num(t->code);
+	} else if (t->r != NULL)
 		message(J, t->r, strcmp(t->what, "cast") != 0, a + 4);
 	else {
 		if (t->bytes) {
@@ -411,6 +442,14 @@ inner_hear(struct page *p, int what, struct reader *r)
 		t.what = "gone";
 		t.who = (int)get_int(r);
 		t.id = (int)get_int(r);
+		break;
+	case TO_KEPT:
+		t.what = "kept";
+		t.id = (int)get_int(r);
+		t.who = (int)get_int(r);
+		t.code = (int)get_int(r);
+		t.list = true;
+		t.r = r;
 		break;
 	case TO_SOCK:
 		t.what = "sock";
@@ -552,6 +591,30 @@ FN(fn_sock)
 		break;
 	}
 	give(FROM_SOCK, &b);
+	return JS_UNDEF;
+}
+
+/* keep(what, id, lock, a, b, list of bytes or null) */
+FN(fn_keep)
+{
+	struct js_arr *x = js_list(J, ARG(5));
+	struct buf b = { 0 };
+	int i, what = (int)js_to_num(J, ARG(0));
+
+	(void)self;
+	for (i = 0; i < 5; i++)
+		put_int(&b, (int)js_to_num(J, ARG(i)));
+	put_int(&b, what == KEEP_PUT ? x->n / 2 : x->n);
+	for (i = 0; i < (int)x->n; i++) {
+		const struct js_typed *q = js_is(x->v[i], OBJ_TYPED) ?
+		    js_ptr(x->v[i]) : NULL;
+
+		if (what == KEEP_PUT && i % 2 == 1)
+			put_int(&b, q != NULL);
+		if (q != NULL)
+			put_bytes(&b, q->buf->p + q->at, q->n);
+	}
+	give(FROM_KEEP, &b);
 	return JS_UNDEF;
 }
 
@@ -776,6 +839,7 @@ inner_install(struct world *w, struct js_obj *to)
 	static const struct js_def all[] = {
 		{ "post", fn_post, 6, 0, 0 }, { "port", fn_port, 4, 0, 0 },
 		{ "cast", fn_cast, 3, 0, 0 }, { "sock", fn_sock, 5, 0, 0 },
+		{ "keep", fn_keep, 6, 0, 0 },
 		{ "kin", fn_kin, 0, 0, 0 }, { "frame", fn_frame, 1, 0, 0 },
 		{ "frames", fn_frames, 0, 0, 0 },
 		{ "frameText", fn_frame_text, 2, 0, 0 },

@@ -1,0 +1,234 @@
+<!DOCTYPE html>
+<!-- SPDX-License-Identifier: 0BSD -->
+<title>IndexedDB</title>
+<pre id=o></pre>
+<script>
+'use strict';
+let n = 0;
+const say = (...v) => { o.textContent += ++n + ' ' + v.map(x => typeof x ===
+	'string' ? x : JSON.stringify(x)).join(' ') + '\n'; };
+const done = q => new Promise((ok, no) => {
+	q.onsuccess = q.oncomplete = () => ok(q.result);
+	q.onerror = q.onabort = () => no(q.error);
+});
+const name = async f => {
+	try {
+		return await f();
+	} catch (e) {
+		return e?.name ?? 'stopped';
+	}
+};
+const open = (db, version, f) => {
+	const q = indexedDB.open(db, version);
+	q.onupgradeneeded = e => f(q.result, e, q.transaction);
+	return done(q);
+};
+const all = async (s, q, way, keys) => {
+	const out = [], r = keys ? s.openKeyCursor(q, way) : s.openCursor(q, way);
+	await new Promise(ok => {
+		r.onsuccess = () => {
+			const c = r.result;
+			if (!c)
+				return ok();
+			out.push([c.key, c.primaryKey, c.value]);
+			c.continue();
+		};
+	});
+	return out;
+};
+(async () => {
+	const R = IDBKeyRange;
+	// Keys
+	const some = [[], [1], ['a'], [[]], '', 'a', 'aa', 'b', '\u00e9', '\uffff',
+		-Infinity, -1.5, -1, 0, 0.5, 1, 1e300, Infinity, new Date(0),
+		new Date(5), new Uint8Array([1]), new Uint8Array([1, 0]).buffer];
+	const kinds = v => Array.isArray(v) ? `[${v.map(kinds)}]` : v instanceof
+		Date ? 'd' + +v : v instanceof ArrayBuffer || ArrayBuffer.isView(
+		v) ? 'b' + new Uint8Array(v.buffer ?? v) : typeof v ===
+		'string' ? `'${escape(v)}'` : String(v);
+	say(some.sort((a, b) => indexedDB.cmp(a, b)).map(kinds).join(' '));
+	say(await name(() => indexedDB.cmp(NaN, 1)), await name(() => R.only({})),
+		await name(() => R.bound(2, 1)), R.bound(1, 3, true).includes(1),
+		R.bound(1, 3, true).includes(3));
+
+	// Making one
+	let db = await open('one', 2, (d, e) => {
+		say(e.oldVersion, e.newVersion, d.version, d.name);
+		const s = d.createObjectStore('people', { keyPath: 'id',
+			autoIncrement: true });
+		s.createIndex('name', 'name');
+		s.createIndex('mail', 'mail', { unique: true });
+		s.createIndex('tags', 'tags', { multiEntry: true });
+		d.createObjectStore('plain');
+	});
+	say(db.version, [...db.objectStoreNames], db.objectStoreNames.contains(
+		'plain'));
+	let t = db.transaction('people', 'readwrite'), s = t.objectStore('people');
+	say(s.keyPath, s.autoIncrement, [...s.indexNames], t.mode);
+	const people = [['Bo', 'b@x', ['x', 'y']], ['Al', 'a@x', ['y']], ['Cy',
+		'c@x', ['z', 'z', 'x']], ['Al', 'a2@x', []]];
+	const keys = [];
+	for (const [who, mail, tags] of people)
+		keys.push(await done(s.put({ name: who, mail, tags })));
+	say(keys);
+	say(await done(s.get(2)));
+	say(await done(s.count()), await done(s.count(R.lowerBound(3))));
+	say((await done(s.index('name').getAll('Al'))).map(p => p.mail));
+	say(await done(s.index('name').getAllKeys()));
+	say(await done(s.index('tags').getAllKeys(R.bound('x', 'y'))));
+	say((await done(s.index('mail').get('c@x'))).name, await done(s.index(
+		'mail').getKey('c@x')), await done(s.get(77)) === undefined);
+	await done(t);
+
+	// Cursors
+	t = db.transaction('people');
+	s = t.objectStore('people');
+	say((await all(s)).map(x => x[0]), (await all(s, R.upperBound(3, true),
+		'prev')).map(x => x[0]));
+	for (const way of ['next', 'nextunique', 'prev', 'prevunique'])
+		say(way, (await all(s.index('name'), null, way, true)).map(x =>
+			x.slice(0, 2)));
+	say((await all(s.index('tags'))).map(x => x[0] + x[2].name));
+
+	// Changing
+	t = db.transaction('people', 'readwrite');
+	s = t.objectStore('people');
+	await new Promise(ok => {
+		s.openCursor().onsuccess = e => {
+			const c = e.target.result;
+			if (!c)
+				return ok();
+			if (c.key === 2)
+				c.delete();
+			else
+				c.update({ ...c.value, name: c.value.name + '!',
+					tags: [] });
+			c.continue();
+		};
+	});
+	say((await done(s.getAll())).map(p => [p.id, p.name]), await done(s.index(
+		'tags').count()), await done(s.index('name').getAllKeys('Al')));
+	await done(s.delete(R.lowerBound(4)));
+	say(await done(s.index('name').getAllKeys()));
+	// All or nothing
+	t = db.transaction('people', 'readwrite');
+	s = t.objectStore('people');
+	s.clear();
+	say(await done(s.count()));
+	t.abort();
+	say(await name(() => done(t)), await done(db.transaction('people')
+		.objectStore('people').count()));
+	t = db.transaction('people', 'readwrite');
+	s = t.objectStore('people');
+	s.put({ name: 'Di', mail: 'd@x' });
+	const bad = s.add({ name: 'Ed', mail: 'b@x' });
+	const heard = [];
+	db.onabort = e => heard.push('abort at db');
+	db.onerror = e => heard.push(e.target === bad ? 'error at db' : '?');
+	say(await name(() => done(bad)), await name(() => done(t)), heard);
+	db.onabort = db.onerror = null;
+	say(await done(db.transaction('people').objectStore('people').count()));
+	t = db.transaction('people', 'readwrite');
+	s = t.objectStore('people');
+	const q = s.add({ id: 1 });
+	q.onerror = e => e.preventDefault();
+	s.put({ id: 9, name: 'Flo' });
+	say(await done(s.add({ name: 'after 9' })));
+	await done(t);
+	say(q.error.name, await done(db.transaction('people').objectStore(
+		'people').count()));
+
+	// What can be kept
+	t = db.transaction('plain', 'readwrite');
+	s = t.objectStore('plain');
+	s.put({ d: new Date(5), m: new Map([[1, new Set('ab')]]), b: new Uint8Array(
+		[1, 2, 3]), u: undefined, big: 5n, r: /x/g }, 'all');
+	s.put(new Blob(['text'], { type: 'a/b' }), ['a', 1]);
+	const v = await done(s.get('all'));
+	say(+v.d, [...v.m.get(1)], [...v.b], 'u' in v, String(v.big), String(v.r));
+	const blob = await done(s.get(['a', 1]));
+	say(blob.type, blob.size, await blob.text());
+	say(await name(() => done(db.transaction('plain').objectStore('plain').put(1,
+		1))), await name(() => db.transaction('no')), await name(() =>
+		db.transaction('plain', 'readwrite').objectStore('plain').put(1)),
+		await name(() => db.transaction('plain', 'readwrite').objectStore(
+		'plain').put(() => 1, 1)));
+	await new Promise(ok => setTimeout(ok, 30));
+	say(await name(() => t.objectStore('plain').get(1)));
+
+	// In order: who writes is alone
+	const order = [];
+	const w = db.transaction('plain', 'readwrite');
+	const r1 = db.transaction('plain');
+	const r2 = db.transaction('people');
+	r1.objectStore('plain').get('n').onsuccess = e => order.push('r1 ' +
+		e.target.result);
+	w.objectStore('plain').put(1, 'n').onsuccess = () => {
+		w.objectStore('plain').put(2, 'n').onsuccess = () => order.push(
+			'w');
+	};
+	await Promise.all([done(w), done(r1), done(r2)]);
+	say(order);
+
+	// Another version
+	say(await name(() => done(indexedDB.open('one', 1))));
+	let told = 0;
+	db.onversionchange = e => {
+		told = [e.oldVersion, e.newVersion];
+		db.close();
+	};
+	db = await open('one', 3, (d, e, tx) => {
+		d.deleteObjectStore('plain');
+		tx.objectStore('people').deleteIndex('tags');
+		tx.objectStore('people').createIndex('both', ['name', 'id']);
+		d.createObjectStore('new', { autoIncrement: true });
+	});
+	say(told, [...db.objectStoreNames], [...db.transaction('people').objectStore(
+		'people').indexNames]);
+	say(await done(db.transaction('people').objectStore('people').index('both')
+		.getAllKeys()), (await all(db.transaction('people').objectStore(
+		'people').index('both'), R.lowerBound(['C']), 'next', true)).map(
+		x => x[0]));
+	// Someone who doesn't make room
+	const slow = indexedDB.open('one', 4);
+	await new Promise(ok => { slow.onblocked = ok; });
+	slow.onupgradeneeded = () => slow.transaction.abort();
+	db.close();
+	say(await name(() => done(slow)));
+	say(await name(() => open('one', 4, (d, e, tx) => {
+		d.deleteObjectStore('people');
+		tx.abort();
+	})));
+	db = await open('one');
+	say(db.version, [...db.objectStoreNames], await done(db.transaction('people')
+		.objectStore('people').count()));
+
+	// Many
+	t = db.transaction('new', 'readwrite');
+	s = t.objectStore('new');
+	for (let i = 0; i < 3000; i++)
+		s.add({ i, text: 'x'.repeat(i % 50) });
+	await done(t);
+	t = db.transaction('new');
+	s = t.objectStore('new');
+	say(await done(s.count()), (await done(s.getAll(R.lowerBound(1000), 3)))
+		.map(x => x.i), (await done(s.getAll())).reduce((a, b) => a + b.i,
+		0), (await all(s)).every((x, i) => x[0] === i + 1 && x[2].i ===
+		i));
+
+	// A worker sees the same.
+	const code = `indexedDB.open('one').onsuccess = e => {
+		const db = e.target.result, q = db.transaction('new')
+			.objectStore('new').get(7);
+		q.onsuccess = () => { postMessage(q.result.i); db.close(); };
+	}`;
+	const work = new Worker(URL.createObjectURL(new Blob([code])));
+	say(await new Promise(ok => { work.onmessage = e => ok(e.data); }));
+	work.terminate();
+
+	say(await indexedDB.databases());
+	db.close();
+	await done(indexedDB.deleteDatabase('one'));
+	say(await indexedDB.databases());
+})().catch(e => say('wrong:', e.name, e.message, e.stack));
+</script>

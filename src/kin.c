@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: 0BSD */
 #include "kin.h"
+#include "vault.h"
 #include "cookies.h"
 #include "fetch.h"
 #include "page.h"
@@ -1134,6 +1135,7 @@ kin_leave(struct tab *t)
 		drop(t->kids);
 	while (t->lives != NULL)
 		live_drop(t, t->lives->id);
+	vault_leave(t);
 	/* What it has opened goes on, but nobody knows by which number. */
 	while ((k = any_next(k, &i)) != NULL)
 		if (k->opener == t->id)
@@ -1234,6 +1236,11 @@ kin_hear(struct tab *t, struct msg *m)
 		break;
 	case FROM_SOCK:
 		hear_sock(t, r);
+		break;
+	case FROM_KEEP:
+		/* One that doesn't listen gets nothing. */
+		if (listens(t))
+			vault_hear(t, r);
 		break;
 	default:
 		return false;

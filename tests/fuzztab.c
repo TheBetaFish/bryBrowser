@@ -6,6 +6,7 @@
 #include "../src/page.h"
 #include "../src/recall.h"
 #include "../src/tab.h"
+#include "../src/vault.h"
 
 #include <poll.h>
 #include <stdio.h>
@@ -102,7 +103,7 @@ evil(int fd)
 		if (to.dead || roll(9000) == 0)
 			_exit(0);
 		for (i = 0; i < 20; i++) {
-			int what = FROM_FRAME + (int)roll(FROM_SOCK + 2 -
+			int what = FROM_FRAME + (int)roll(FROM_KEEP + 2 -
 			    FROM_FRAME);
 			struct buf *b;
 
@@ -161,6 +162,27 @@ evil(int fd)
 				put_int(b, (int)roll(5));
 				put_text(b, "ws://127.0.0.1:1/");
 				put_bytes(b, "a, b", 4);
+			} else if (what == FROM_KEEP && roll(9) != 0) {
+				int how = (int)roll(KEEP_END + 1), most = how
+				    == KEEP_GET || how == KEEP_CLEAR || how ==
+				    KEEP_COUNT ? 2 : (int)roll(6);
+
+				if (how == KEEP_END && roll(3) != 0)
+					how = KEEP_PUT;
+				put_int(b, how);
+				put_int(b, 1 + (int)roll(6));
+				put_int(b, 1 + (int)roll(6));
+				put_int(b, (int)roll(4));
+				put_int(b, (int)roll(9));
+				put_int(b, most);
+				for (k = 0; k < most; k++) {
+					put_bytes(b, "abcdefgh" + roll(7), 1 +
+					    roll(2));
+					if (how != KEEP_PUT)
+						continue;
+					put_int(b, (int)roll(2));
+					put_bytes(b, "value", roll(6));
+				}
 			} else if (what == FROM_STATE && roll(2) == 0) {
 				put_text(b, texts[roll(COUNT(texts))]);
 				for (k = 0; k < 4; k++)

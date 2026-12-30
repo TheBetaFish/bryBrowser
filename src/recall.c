@@ -3,6 +3,7 @@
 #include "cookies.h"
 #include "crypto.h"
 #include "keeper.h"
+#include "vault.h"
 
 #include <pthread.h>
 #include <stdio.h>
@@ -503,6 +504,7 @@ sites_all(char ***hosts)
 	for (i = 0; i < nsites; i++)
 		if (url_split(site[i].origin, &u))
 			host_in(u.host, &h);
+	vault_hosts(host_in, &h);
 	*hosts = h.p;
 	return h.n;
 }
@@ -577,6 +579,7 @@ sites_forget(const char *host)
 		CHANGED(settings_file, 0);
 	}
 	cookies_forget(host);
+	vault_forget(host);
 	for (i = 0; i < nsites; i++)
 		if (host == NULL || (url_split(site[i].origin, &u) && strcmp(
 		    site_of(u.host), site_of(host)) == 0))
@@ -638,6 +641,7 @@ recall_load(void)
 	marks_load();
 	been_load();
 	sites_load();
+	vault_load();
 	if (open_file("cookies", &all, &r)) {
 		cookies_load(&r);
 		free(all);
