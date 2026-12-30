@@ -445,26 +445,6 @@ set_property(struct re *r, struct re_set *s, const char *name)
 		"Changes_When_NFKC_Casefolded", "Lu,Lt" }, { "Pat_Syn",
 		"Pattern_Syntax", "P,S" }, { "Bidi_M", "Bidi_Mirrored",
 		"Ps,Pe,Pi,Pf" } };
-	static const struct { const char *code, *name; } short_names[] = {
-		{ "Latn", "Latin" }, { "Grek", "Greek" }, { "Cyrl", "Cyrillic"
-		}, { "Hani", "Han" }, { "Hira", "Hiragana" }, { "Kana",
-		"Katakana" }, { "Hang", "Hangul" }, { "Arab", "Arabic" }, {
-		"Hebr", "Hebrew" }, { "Deva", "Devanagari" }, { "Armn",
-		"Armenian" }, { "Geor", "Georgian" }, { "Beng", "Bengali" }, {
-		"Syrc", "Syriac" }, { "Thaa", "Thaana" }, { "Guru", "Gurmukhi"
-		}, { "Gujr", "Gujarati" }, { "Orya", "Oriya" }, { "Taml",
-		"Tamil" }, { "Telu", "Telugu" }, { "Knda", "Kannada" }, {
-		"Mlym", "Malayalam" }, { "Sinh", "Sinhala" }, { "Laoo", "Lao"
-		}, { "Tibt", "Tibetan" }, { "Mymr", "Myanmar" }, { "Ethi",
-		"Ethiopic" }, { "Cher", "Cherokee" }, { "Ogam", "Ogham" }, {
-		"Runr", "Runic" }, { "Khmr", "Khmer" }, { "Mong", "Mongolian"
-		}, { "Bopo", "Bopomofo" }, { "Yiii", "Yi" }, { "Goth",
-		"Gothic" }, { "Copt", "Coptic" }, { "Qaac", "Coptic" }, {
-		"Tfng", "Tifinagh" }, { "Glag", "Glagolitic" }, { "Java",
-		"Javanese" }, { "Bali", "Balinese" }, { "Vaii", "Vai" }, {
-		"Nkoo", "Nko" }, { "Samr", "Samaritan" }, { "Mand", "Mandaic"
-		}, { "Brai", "Braille" }, { "Zyyy", "Common" }, { "Zinh",
-		"Inherited" }, { "Qaai", "Inherited" } };
 	/* Marks for letters of all kinds */
 	static const uint32_t shared[] = { 0x300, 0x36f, 0x485, 0x486, 0x64b,
 		0x655, 0x670, 0x670, 0x951, 0x954, 0x1ab0, 0x1ace, 0x1cd0,
@@ -477,14 +457,13 @@ set_property(struct re *r, struct re_set *s, const char *name)
 
 	if (eq != NULL && (starts(name, "Script=") || starts(name, "sc=") ||
 	    starts(name, "Script_Extensions=") || starts(name, "scx="))) {
-		for (i = 0; i < COUNT(short_names); i++)
-			if (strcmp(v, short_names[i].code) == 0)
-				v = short_names[i].name;
-		if (strcmp(v, "Inherited") == 0) {
+		if (strcmp(v, "Inherited") == 0 || strcmp(v, "Zinh") == 0 ||
+		    strcmp(v, "Qaai") == 0) {
 			set_runs(r, s, shared, COUNT(shared) / 2);
 			return true;
 		}
-		if (strcmp(v, "Common") == 0) {	/* what's in no other */
+		/* What's in no other */
+		if (strcmp(v, "Common") == 0 || strcmp(v, "Zyyy") == 0) {
 			set_category(r, s, "Cn,Co");
 			set_runs(r, s, shared, COUNT(shared) / 2);
 			for (i = 0; (runs = js_script_nth(i, &n)) != NULL; i++)
@@ -492,7 +471,7 @@ set_property(struct re *r, struct re_set *s, const char *name)
 			set_not(r, s);
 			return true;
 		}
-		runs = js_script(v, &n);
+		runs = js_script(strcmp(v, "Qaac") == 0 ? "Copt" : v, &n);
 		if (runs == NULL)
 			return false;
 		set_runs(r, s, runs, n);

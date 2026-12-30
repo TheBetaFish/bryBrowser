@@ -121,7 +121,7 @@ void
 fetch_check(const char *page, struct request *r)
 {
 	const char *type = r->type != NULL ? r->type : "";
-	bool agreed = true;
+	bool agreed;
 
 	if (starts(page, "file:") || url_same_origin(page, r->final != NULL ?
 	    r->final : r->url))
@@ -132,10 +132,11 @@ fetch_check(const char *page, struct request *r)
 		agreed = r->heads != NULL && listed(r->heads,
 		    "Access-Control-Allow-Origin", origin, true);
 		free(origin);
-	}
-	if (r->status >= 400 || !agreed || (strstr(type, "svg") == NULL && (strstr(type,
-	    "html") != NULL || strstr(type, "json") != NULL || strstr(type,
-	    "xml") != NULL))) {
+	} else		/* What a font is called says little: some are "html". */
+		agreed = strstr(type, "svg") != NULL || (strstr(type, "html")
+		    == NULL && strstr(type, "json") == NULL && strstr(type,
+		    "xml") == NULL);
+	if (r->status >= 400 || !agreed) {
 		buf_free(&r->data);
 		if (r->status < 400)
 			r->status = 403;

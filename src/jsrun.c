@@ -2555,7 +2555,8 @@ get_slow(js *J, struct js_obj *o, jsv key, jsv self, struct js_cache *c)
 		if (f == JS_UNDEF)
 			return f;
 		if (js_class(js_ptr(f)) == OBJ_FN && ((struct js_fn *)js_ptr(
-		    f))->native != NULL)
+		    f))->native != NULL && !((struct js_fn *)js_ptr(f))->
+		    bound)
 			return call_native(J, js_ptr(f), self, 0, NULL,
 			    JS_UNDEF);
 		return js_call(J, f, self, 0, NULL);

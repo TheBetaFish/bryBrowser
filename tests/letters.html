@@ -64,6 +64,13 @@ await document.fonts.ready;
 const w = (text, how = '') => { e.style = 'font:20px joined;' + how; e.textContent = text; return wide(e); };
 t(() => [w('A'), w('AA'), w('AAB'), w('ABA'), w('BABAA'), w('AB'), w('ABA', 'letter-spacing:2px')]);
 t(() => { const x = v.getContext('2d'); x.font = '20px joined'; return [x.measureText('AA').width, x.measureText('ABAB').width]; });
+const packed = 'd09GMgABAAAAAAHgAAsAAAAABgYAAAGUAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAP2p1bmuCLAZWACzKbAE2AiQDDMsIBCAFGAcgG98CABypUV/M7qZOzTgvaNGqNf6xgGDt/KL4fZf+udLpgNKAQ1OXJNU4L4wrmKKHKVqdtJ3Tjtcgu0mCUq3BG7xhx5///u8m6E2BM/1IrYlj+1rPe2eFgYYYmATA6U776cfPJatXP+INmMYEkTSAjQhIy3pWVhieUDhubzCejo19C7KGpg5nahikGYNEw4dHF9MxvbdMP9JZELLiItlnREiL+RQ1xsZlhHRvaSVy5hoR0x26ozd1D55sCrBC14rYkUbj7TRnAKXMpUnAqpFR5iHojfD/x3QFYN7WgPyIsbDK4dGWMIqyoCNZefCYIAsrViAZjc7TDhVWTBErFtmsNHGPBtizLQXsoOpGd9QALcevSue4HsaJDC/S7/89/Igj9/s/C+XDx+IVhBJiQoVVUaGyZendMsS795evawta1ltrRUQ27aDyEX8uHlA+NIYUQJvhNptZ7g4f7rXiSB/9Kqg7FFkadRoRb9rcDRVembMmBmuDGbtjzwzL2q/hZ9i9uVeLqj8IDZp03Mcz9f30/9QVHgAA';	/* with many bytes over 223 before others */
+document.fonts.add(await new FontFace('packed', `url(data:font/woff2;base64,${packed})`).load().catch(() => face));
+e.style = 'font:20px packed';
+e.textContent = 'AB';
+e.offsetWidth;
+await new Promise(f => setTimeout(f, 20));
+t(() => wide(e));
 e.remove();
 out.textContent = lines.join('\n') + '\n';
 };

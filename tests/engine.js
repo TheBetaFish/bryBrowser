@@ -176,6 +176,12 @@ is((0, eval)("let once = 1; once") + (0, eval)("let once = 2; once"), 3, "eval h
 is("\u00e9a\u0300".normalize("NFD").replace(/\p{Diacritic}/gu, ""), "ea", "accents");
 is([..."a,\u200b\u201c."].map((c) => +/\p{DI}/u.test(c) + 2 * /\p{Term}/u.test(c) + 4 * /\p{QMark}/u.test(c)).join(), "0,2,1,4,2", "small properties");
 is("a1. \u0301\u0e01".replace(/\p{sc=Zyyy}/gu, "x") + /\p{Script=Inherited}/u.test("\u0301"), "axxx\u0301\u0e01true", "common letters");
+is([/^\p{Script=Adlam}\p{sc=Lina}\p{Script=Phags_Pa}$/u.test("\u{1e900}\u{10600}\ua840"), /\p{Script=Garay}/u.test("a")].join(), "true,false", "rare letters");
+
+const inside = { a() { return 1; }, b: 2 }, given = {};
+for (const k in inside)
+	Object.defineProperty(given, k, { get: ((k) => inside[k]).bind(null, k), enumerable: true });
+is([1, 2, 3].map(() => typeof given.a + given.b + given.a()).join(), "function21,function21,function21", "a bound getter, more than once");
 
 const order = [];
 (async () => {

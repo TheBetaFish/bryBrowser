@@ -136,13 +136,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.answer('<svg xmlns="http://www.w3.org/2000/svg" width="200" '
                         'height="100"><rect width="200" height="100"/></svg>',
                         'image/svg+xml')
-        elif p == '/fonts':     # one from here, and two from another site
+        elif p == '/fonts':     # one from here, and three from another site
             far = 'http://localhost:%d/font' % self.server.server_port
             self.answer('<title>F</title><style>' + ''.join(
                 '@font-face{font-family:f%d;src:url(%s)}' % (i, u) for i, u in
-                enumerate(('/font', far, far + '?allow'))) + '</style>' +
+                enumerate(('/font', far, far + '?allow', far + '?allow&page'))
+                ) + '</style>' +
                 ''.join('<span style="font:20px f%d">AB</span><br>' % i
-                        for i in range(3)) + '<p id=o></p><script>'
+                        for i in range(4)) + '<p id=o></p><script>'
                 'document.fonts.ready.then(()=>o.textContent="wide: "+[...'
                 'document.querySelectorAll("span")].map(e=>e.offsetWidth==60))'
                 '</script>')
@@ -152,7 +153,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             font = subprocess.run([sys.executable, make, '/dev/stdout'],
                                   stdout=subprocess.PIPE, check=True).stdout
             more = {'Access_Control_Allow_Origin': '*'} if at.query else {}
-            self.answer(font, 'font/ttf', **more)
+            self.answer(font, 'text/html' if 'page' in at.query else
+                        'font/ttf', **more)
         elif p == '/sneaky':
             self.answer('<title>S</title><img src="file:///etc/passwd">'
                         '<link rel=stylesheet href="file:///etc/passwd">'

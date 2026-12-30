@@ -106,7 +106,8 @@ js_script(const char *name, int *n)
 	int i;
 
 	for (i = 0; i < COUNT(scripts); i++)
-		if (strcmp(scripts[i].name, name) == 0) {
+		if (strcmp(scripts[i].name, name) == 0 || strcmp(
+		    scripts[i].code, name) == 0) {
 			*n = scripts[i].n;
 			return script_runs + scripts[i].from * 2;
 		}

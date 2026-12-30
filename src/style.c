@@ -1211,6 +1211,7 @@ call_font_family(struct ctx *c, const struct prop *p, struct span v)
 	    "cascadia code" };
 	static const char *const pictures[] = { "material icons",
 	    "material symbols", "google symbols", "google material icons",
+	    "luminous symbols",
 	    "fontawesome", "font awesome", "icomoon",
 	    "glyphicons", "dashicons", "eicons" };
 	struct span one;

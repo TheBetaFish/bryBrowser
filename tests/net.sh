@@ -35,7 +35,7 @@ try /slow "slow works"
 try /sneaky "sneaky"
 try /nothing "Nothing here"
 # Fonts of other sites have to be meant for everyone.
-try /fonts "wide: true,false,true"
+try /fonts "wide: true,false,true,true"
 # Frames, workers and WebSocket: the page says what isn't right.
 got=$("$prog" -w 1500 -t "http://127.0.0.1:$port/kin/main.html" 2>/dev/null |
     grep -e "^not ok" -e " tried, ")

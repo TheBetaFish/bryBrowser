@@ -11,3 +11,4 @@
 11 document.fonts.delete(face): true
 12 [w('A'), w('AA'), w('AAB'), w('ABA'), w('BABAA'), w('AB'), w('ABA', 'letter-spacing:2px')]: [20, 10, 50, 20, 80, 60, 86]
 13 { const x = v.getContext('2d'); x.font = '20px joined'; return [x.measureText('AA').width,: [10, 60]
+14 wide(e): 60
