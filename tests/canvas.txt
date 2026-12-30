@@ -1,0 +1,43 @@
+1 [c.width, c.height, k.width, k.height, c.offsetWidth, k.offsetHeight, k.offsetWidth]: [100, 60, 300, 150, 100, 246, 492]
+2 [x.canvas === c, c.getContext('2d') === x, c.getContext('webgl'), x instanceof CanvasRenderingContex: [true, true, null, true, [object CanvasRenderingContext2D]]
+3 [x.fillStyle, x.strokeStyle, x.lineWidth, x.lineCap, x.lineJoin, x.miterLimit, x.globalAlpha, x.glob: [#000000, #000000, 1, butt, miter, 10, 1, source-over, 10px sans-serif, start, alphabetic, rgba(0, 0, 0, 0), 0, true, inherit, none]
+4 ['red', '#abc', 'rgba(1,2,3,.5)', 'hsl(120 100% 50%)', 'nope', 'transparent', 'RGB(9,9,9)', '#123456: [#ff0000, #aabbcc, rgba(1, 2, 3, 0.5), #00ff00, #00ff00, rgba(0, 0, 0, 0), #090909, rgba(18, 52, 86, 0.47)]
+5 { x.lineWidth = -1; x.lineCap = 'x'; x.globalAlpha = 2; x.lineWidth = 0; x.miterLimit = NaN; x.globa: [1, butt, 1, 10, source-over]
+6 { x.fillStyle = 'red'; x.save(); x.fillStyle = 'blue'; x.lineWidth = 5; x.translate(5, 5); x.restore: [#ff0000, 1, 0]
+7 { x.fillStyle = '#123456'; x.fillRect(10, 10, 5, 5); return [px(12, 12), px(15, 15), px(9, 9), px(-5: [[18, 52, 86, 255], [0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0]]
+8 { x.fillStyle = 'rgba(255,0,0,.5)'; x.fillRect(0, 0, 9, 9); x.fillStyle = 'rgba(0,0,255,.5)'; x.fill: [85, 0, 170, 192]
+9 { x.globalAlpha = .5; x.fillRect(0, 0, 9, 9); return px(4, 4); }: [0, 0, 0, 128]
+10 { x.fillRect(0, 0, 50, 50); x.clearRect(10, 10, 10, 10); return [px(5, 5), px(15, 15), px(25, 15)]; : [[0, 0, 0, 255], [0, 0, 0, 0], [0, 0, 0, 255]]
+11 { x.scale(2, 3); x.translate(1, 1); x.fillRect(0, 0, 2, 2); return [px(1, 1), px(2, 3), px(5, 8), px: [[0, 0, 0, 0], [0, 0, 0, 255], [0, 0, 0, 255], [0, 0, 0, 0], matrix(2, 0, 0, 3, 2, 3)]
+12 { x.setTransform(1, 2, 3, 4, 5, 6); x.transform(1, 0, 0, 1, 1, 1); const m = x.getTransform(); retur: [1, 2, 3, 4, 9, 12, true]
+13 { const m = new DOMMatrix([2, 0, 0, 2, 10, 20]), p = m.transformPoint({ x: 1, y: 2 }), i = m.inverse: [12, 24, 0.5, -5, -10, true, 2, 4]
+14 { x.beginPath(); x.rect(10, 10, 20, 20); x.rect(15, 15, 10, 10); return [x.isPointInPath(20, 20), x.: [true, false, true, false, true, false]
+15 { const p = new Path2D('M0 0h10v10h-10z'); p.addPath(new Path2D('M0 0h5v5H0z'), { e: 40, f: 10 }); x: [[0, 0, 0, 255], [0, 0, 0, 255], [0, 0, 0, 0], [0, 0, 0, 255], true, false]
+16 { x.beginPath(); x.arc(30, 30, 20, 0, Math.PI, true); x.fill(); return [px(30, 15)[3], px(30, 45)[3]: [255, 0, 255, 0]
+17 { x.rect(0, 0, 10, 10); x.clip(); x.fillRect(5, 5, 50, 50); return [px(7, 7)[3], px(12, 12)[3]]; }: [255, 0]
+18 { x.save(); x.beginPath(); x.rect(0, 0, 10, 10); x.clip(); x.restore(); x.fillRect(5, 5, 50, 50); re: 255
+19 { x.setLineDash([1, 2, 3]); const a = x.getLineDash(); x.setLineDash([1, -1]); x.lineWidth = 2; x.se: [[1, 2, 3, 1, 2, 3], [10, 10], 255, 0, 255]
+20 { const d = x.createImageData(3, 2); d.data[4] = 300; d.data[7] = 255; x.putImageData(d, 20, 20); co: [24, 3, [255, 0, 0, 255], [0, 0, 0, 0], [1, 2, 3, 255], 1]
+21 { const o = document.createElement('canvas'); o.width = o.height = 4; const y = o.getContext('2d'); : [[0, 255, 0, 255], [0, 0, 0, 0], [0, 255, 0, 255], [0, 255, 0, 255], [0, 255, 0, 255], [0, 0, 0, 0]]
+22 { const o = document.createElement('canvas'); o.width = o.height = 2; const y = o.getContext('2d'); : [[255, 0, 0, 255], [0, 0, 0, 0], [255, 0, 0, 255], [0, 0, 0, 0]]
+23 { const g = x.createLinearGradient(0, 0, 100, 0); g.addColorStop(0, 'red'); g.addColorStop(.5, 'red': [[255, 0, 0, 255], [0, 0, 255, 255], true, [object CanvasGradient]]
+24 { const g = x.createLinearGradient(0, 0, 1, 0); x.fillStyle = g; g.addColorStop(0, 'lime'); x.fillRe: [0, 255, 0, 255]
+25 x.createLinearGradient(0, 0, NaN, 0): throws TypeError
+26 x.createLinearGradient(0, 0, 1, 0).addColorStop(2, 'red'): throws IndexSizeError
+27 x.createLinearGradient(0, 0, 1, 0).addColorStop(1, 'nope'): throws SyntaxError
+28 x.arc(0, 0, -1, 0, 1): throws IndexSizeError
+29 x.getImageData(0, 0, 0, 1): throws IndexSizeError
+30 x.drawImage({}, 0, 0): throws TypeError
+31 new CanvasGradient(): throws TypeError
+32 ['source-in', 'source-out', 'source-atop', 'destination-over', 'destination-in', 'destination-out', : [0,0,0,0 50,100,255,255 0,0,0,0, 0,0,0,0 0,0,0,0 50,100,255,255, 200,100,0,255 50,100,255,255 0,0,0,0, 200,100,0,255 200,100,0,255 50,100,255,255, 0,0,0,0 200,100,0,255 0,0,0,0, 200,100,0,255 0,0,0,0 0,0,0,0, 0,0,0,0 200,100,0,255 50,100,255,255, 200,100,0,255 0,0,0,0 50,100,255,255, 200,100,0,255 250,200,255,255 50,100,255,255, 0,0,0,0 50,100,255,255 50,100,255,255, 200,100,0,255 211,161,255,255 50,100,255,255, 200,100,0,255 50,100,0,255 50,100,255,255, 200,100,0,255 200,100,255,255 50,100,255,255, 200,100,0,255 150,0,255,255 50,100,255,255]
+33 { x.shadowColor = 'red'; x.shadowOffsetX = 20; x.fillRect(0, 0, 9, 9); return [px(4, 4), px(24, 4)];: [[0, 0, 0, 255], [255, 0, 0, 255]]
+34 { x.fillRect(0, 0, 9, 9); c.width = 100; return [px(4, 4), c.getAttribute('width')]; }: [[0, 0, 0, 0], 100]
+35 { c.setAttribute('width', 120); const a = c.offsetWidth; c.width = 100; return [a, c.offsetWidth]; }: [120, 100]
+36 { x.font = 'italic bold 20px/30px serif'; const a = x.font; x.font = 'bad'; x.fillText('Hello', 5, 4: [true, true, 0, true]
+37 [c.toDataURL().slice(0, 22), document.createElement('canvas').toDataURL().length > 100]: [data:image/png;base64,, true]
+38 { const o = new OffscreenCanvas(5, 6); return [o.width, o.height, String(o.getContext('2d')), o.getC: [5, 6, [object OffscreenCanvasRenderingContext2D], true]
+39 { x.fillRect(NaN, 0, 5, 5); x.fillRect(0, 0, Infinity, 5); x.lineTo(NaN, 4); x.fillRect(5, 5, -5, -5: [0, 0, 0, 255]
+png: [100, 60, [10, 200, 30, 102]]
+blob: [image/png, true, 100, 60, [object ImageBitmap]]
+svg: [[255, 0, 0, 255], [0, 0, 0, 0]]
+other site: throws EncodingError

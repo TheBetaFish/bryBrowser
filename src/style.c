@@ -1083,6 +1083,41 @@ call_border(struct ctx *c, const struct prop *p, struct span v)
 	return true;
 }
 
+/* words: which part of it, or NULL */
+static bool
+call_outline(struct ctx *c, const struct prop *p, struct span v)
+{
+	struct style *st = c->st;
+	struct len l;
+	struct span s;
+	char part = p->words != NULL ? *p->words : 'a';
+
+	if (part == 'a') {
+		st->outline_width = 3 * c->around->zoom;
+		st->outline_style = W_none;
+		st->outline_color = COLOR_CURRENT;
+	}
+	while (span_next(&v, &s, ' ')) {
+		int w = word_find(s, border_words);
+
+		if (part == 'o') {
+			if (!css_length_in(st, c->around, s, &l))
+				return false;
+			st->outline_off = l.px;
+		} else if ((part == 'a' || part == 's') && (w >= 0 ||
+		    span_is(s, "auto")))
+			st->outline_style = w >= 0 ? (uint8_t)w : W_solid;
+		else if ((part == 'a' || part == 'w') && (width_word(s, &l,
+		    c->around->zoom) || css_length_in(st, c->around, s, &l)))
+			st->outline_width = fmaxf(l.px, 0);
+		else if ((part != 'a' && part != 'c') || !color_read(s,
+		    COLOR_CURRENT, c->dark, &st->outline_color, 0))
+			return false;
+	}
+	st->outline_said = true;
+	return true;
+}
+
 static bool
 call_border_width(struct ctx *c, const struct prop *p, struct span v)
 {
@@ -2381,6 +2416,13 @@ static const struct prop props[] = {
 	TEXT("background-repeat", bg_repeats),
 	PARTS("background", call_background, NULL),
 	CALL("box-shadow", shadow, false, call_shadow, NULL, false),
+	CALL("outline", outline_width, false, call_outline, NULL, false),
+	CALL("outline-width", outline_width, false, call_outline, "w", false),
+	CALL("outline-style", outline_style, false, call_outline, "s", false),
+	CALL("outline-color", outline_color, false, call_outline, "c", false),
+	CALL("outline-offset", outline_off, false, call_outline, "o", false),
+	WORD("pointer-events", pointer, true, "auto none all "
+	    "visible fill stroke painted visiblepainted"),
 	LEN("flex-basis", basis, false, "auto"),
 	NUMBER("flex-grow", grow),
 	NUMBER("flex-shrink", shrink),
@@ -2508,7 +2550,7 @@ first_make(void)
 	s->align_self = s->justify_self = W_auto;
 	s->collapse = W_separate;
 	s->object_fit = W_fill;
-	s->table_layout = W_auto;
+	s->table_layout = s->pointer = W_auto;
 	s->caption_side = W_top;
 	s->word_break = s->overflow_wrap = W_normal;
 	s->text_overflow = W_clip;
@@ -2520,6 +2562,8 @@ first_make(void)
 	s->color = 0xff000000;
 	s->deco_color = s->fill = COLOR_CURRENT;
 	s->bg_clip = W_border_box;
+	s->outline_color = COLOR_CURRENT;
+	s->outline_width = 3;
 	s->line_height = word_len(W_normal);
 	for (i = 0; i < 4; i++) {
 		s->border_color[i] = COLOR_CURRENT;
@@ -2749,6 +2793,25 @@ set(struct ctx *c, int prop, struct span v)
 		return p->call(c, p, v);
 	}
 	return false;
+}
+
+bool
+css_font(const char *text, struct style *to)
+{
+	struct surround around = { 1000, 800, 1, false };
+	struct arena a = { 0 };
+	struct ctx c = { .around = &around, .a = &a, .st = to, .parent =
+	    &first_style, .root_size = 16 };
+	struct style was = *to;
+	bool r;
+
+	first_make();
+	*to = first_style;
+	r = set(&c, css_property(intern("font", 4)), (struct span){ text, strlen(text) });
+	arena_free(&a);
+	if (!r)
+		*to = was;
+	return r;
 }
 
 bool
@@ -2999,8 +3062,7 @@ old_ways(struct ctx *c, const struct node *n)
 
 	if (n->nattrs == 0 && !cell && t != TAG_li)
 		return;
-	if (t == TAG_img || t == TAG_table || cell || t == TAG_canvas ||
-	    t == TAG_video || t == TAG_iframe || t == TAG_hr || t == TAG_col ||
+	if (t == TAG_img || t == TAG_table || cell || t == TAG_video || t == TAG_iframe || t == TAG_hr || t == TAG_col ||
 	    t == TAG_colgroup || t == TAG_svg || t == TAG_object ||
 	    t == TAG_embed || t == TAG_tr || t == TAG_marquee || (t ==
 	    TAG_input && (v = node_attr(n, "type")) != NULL && same(v,
@@ -3476,7 +3538,6 @@ number_say(struct buf *b, float v)
 	buf_str(b, strcmp(s, "-0") == 0 ? "0" : s);
 }
 
-static void color_say(struct buf *b, const struct style *st, uint32_t c);
 
 void
 css_tidy(const char *name, struct span v, struct buf *b)
@@ -3577,7 +3638,7 @@ len_say(struct buf *b, struct len l, float zoom)
 		buf_char(b, ')');
 }
 
-static void
+void
 color_say(struct buf *b, const struct style *st, uint32_t c)
 {
 	if (c == COLOR_CURRENT)
@@ -3586,7 +3647,11 @@ color_say(struct buf *b, const struct style *st, uint32_t c)
 	    (int)(c >> 16 & 255), (int)(c >> 8 & 255), (int)(c & 255));
 	if (c >> 24 != 255) {
 		buf_str(b, ", ");
-		number_say(b, roundf((float)(c >> 24) / 255 * 100) / 100);
+		float a = (float)(c >> 24) / 255, two = roundf(a * 100) / 100;
+
+		/* As short as it can be and still be the same */
+		number_say(b, roundf(two * 255) == (float)(c >> 24) ? two :
+		    roundf(a * 1000) / 1000);
 	}
 	buf_char(b, ')');
 }
@@ -3670,6 +3735,29 @@ css_value(const struct style *st, const char *name, float zoom,
 		return true;
 	case K_CALL:
 		break;
+	}
+	if (p->call == call_outline) {
+		char part = p->words != NULL ? *p->words : 'a';
+
+		if (part == 'a' || part == 'c')
+			color_say(b, st, st->outline_said ? st->outline_color :
+			    COLOR_CURRENT);
+		if (part == 'a' || part == 's') {
+			buf_str(b, part == 'a' ? " " : "");
+			buf_str(b, st->outline_said ? word_say(
+			    st->outline_style) : "none");
+		}
+		if (part == 'a' || part == 'w') {
+			buf_str(b, part == 'a' ? " " : "");
+			number_say(b, !st->outline_said ? 3 : st->outline_style
+			    == W_none ? 0 : st->outline_width / zoom);
+			buf_str(b, "px");
+		}
+		if (part == 'o') {
+			number_say(b, st->outline_off / zoom);
+			buf_str(b, "px");
+		}
+		return true;
 	}
 	if (p->call == call_font_size) {
 		number_say(b, st->font_size / zoom);

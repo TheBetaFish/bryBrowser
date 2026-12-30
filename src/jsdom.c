@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: 0BSD */
 /* The document as scripts see it: elements, lists of them, their style and
  * where they are. What's easier to say in JavaScript is in web.js. */
-#include "jsdom.h"
+#include "canvas.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -1266,6 +1266,11 @@ dom_attr(struct world *w, struct node *n, const char *name, const char *value)
 	    strcmp(name, "src") != 0 && strcmp(name, "value") != 0)
 		return;
 	page_attr(w->p, n, name, was);
+	if (n->tag == TAG_canvas && (strcmp(name, "width") == 0 ||
+	    strcmp(name, "height") == 0)) {
+		canvas_attr(w, n);
+		w->p->need_layout = w->p->soon = true;
+	}
 	if (n->tag == TAG_script && strcmp(name, "src") == 0 && !n->ran &&
 	    value != NULL && dom_connected(w, n))
 		world_script(w, n, false);
@@ -1589,10 +1594,9 @@ css_name(js *J, jsv key)
 	    "font-variant font-feature-settings font-stretch "
 	    "font-variation-settings hyphens image-rendering isolation "
 	    "justify-items line-clamp mask mask-image mix-blend-mode "
-	    "object-position orphans outline outline-color outline-offset "
-	    "outline-style outline-width overflow-anchor overscroll-behavior "
+	    "object-position orphans overflow-anchor overscroll-behavior "
 	    "page-break-after page-break-before page-break-inside perspective "
-	    "perspective-origin pointer-events quotes resize rotate "
+	    "perspective-origin quotes resize rotate "
 	    "scroll-behavior scroll-margin scroll-padding scroll-snap-align "
 	    "scroll-snap-type scrollbar-width scrollbar-color shape-outside "
 	    "stroke-width stroke-dasharray stroke-dashoffset stroke-linecap "
@@ -2807,4 +2811,5 @@ dom_install(struct world *w, struct js_obj *to)
 	};
 
 	js_defs(w->J, to, all, COUNT(all));
+	canvas_install(w, to);
 }

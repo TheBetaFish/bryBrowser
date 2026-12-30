@@ -55,7 +55,8 @@
 	W(self_start, "self-start") W(self_end, "self-end") \
 	W(dense, "dense") W(min_content, "min-content") \
 	W(max_content, "max-content") W(fit_content, "fit-content") \
-	W(length, "\1")
+	W(all, "all") W(stroke, "stroke") W(painted, "painted") \
+	W(visiblepainted, "visiblepainted") W(length, "\1")
 
 enum word {
 #define W(name, text) W_##name,
@@ -103,7 +104,11 @@ struct style {
 	int order, z;
 	uint32_t color, bg, border_color[4], deco_color;
 	uint32_t fill;		/* of the letters, or COLOR_CURRENT */
-	uint8_t bg_clip;
+	uint8_t bg_clip, pointer;	/* pointer-events */
+	uint8_t outline_style;
+	bool outline_said;	/* there's a rule for it */
+	uint32_t outline_color;
+	float outline_width, outline_off;
 	bool turns;		/* the transform does more than moving */
 	bool stacks;		/* what's in it is one thing for the others */
 	bool one_sided, deep;	/* backface-visibility, transform-style */
@@ -210,6 +215,8 @@ bool span_is(struct span s, const char *word);
 
 /* For what's only looked at when it's drawn or laid out. Lengths in ems are of
  * this style. */
+/* The font property for something without a node. False: it's wrong */
+bool css_font(const char *text, struct style *to);
 bool css_color(const struct style *st, struct span s, uint32_t *color);
 /* The same without a style, for any thread */
 bool css_color_plain(struct span s, uint32_t *color);
@@ -233,6 +240,7 @@ bool css_cares(const struct sheet *s, const struct node *n, char what);
 /* A value as scripts expect it: colors as rgb(), one space at most */
 void css_tidy(const char *name, struct span value, struct buf *b);
 void number_say(struct buf *b, float v);
+void color_say(struct buf *b, const struct style *st, uint32_t color);
 bool css_value(const struct style *st, const char *name, float zoom,
     struct buf *out);
 /* From edit.c: what fields are like now */

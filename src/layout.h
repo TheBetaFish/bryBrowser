@@ -46,6 +46,7 @@ struct box {
 	float base;		/* of its last line, from the top; or -1 */
 	float base_first;
 	float below;		/* the margin that sticks out at the bottom */
+	float stuck_x, stuck_y;	/* position: sticky, for now */
 	float full_w, full_h;	/* of what's in it, if it scrolls */
 	const char *text;
 	int text_len;
@@ -92,6 +93,8 @@ struct layout {
 	struct item *items;
 	int nitems, room;
 	struct bundle *groups;
+	float x, y;		/* how far the page is scrolled */
+	bool sticks;		/* something moves along with that */
 	int ngroups, groups_room;
 	float w, h;		/* of the whole page */
 	int texts;

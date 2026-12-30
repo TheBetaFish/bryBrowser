@@ -724,6 +724,10 @@ box_shift(const struct box *b, float *dx, float *dy)
 
 	*dx = len_px(st->move_x, b->w) + len_px(st->also_x, b->w);
 	*dy = len_px(st->move_y, b->h) + len_px(st->also_y, b->h);
+	if (st->position == W_sticky && !nobody(b)) {
+		*dx += b->stuck_x;
+		*dy += b->stuck_y;
+	}
 	if (st->position != W_relative || nobody(b))
 		return;
 	if (len_is(st->inset[LEFT]))
@@ -874,6 +878,9 @@ struct view {
 	float clip[4], late_clip[4];
 	float opacity;
 	bool fixed, link;
+	float port[4];			/* what can be seen when something
+					 * around it is scrolled */
+	float in[4];			/* the inside of what it's in */
 	int group;
 	float deep[16];			/* how it's turned, with the ones
 					 * around it */
@@ -958,6 +965,7 @@ static bool
 has_look(const struct style *s)
 {
 	return (s->bg >> 24) != 0 || s->bg_image != NULL || s->shadow.on ||
+	    (s->outline_said && s->outline_style != W_none) ||
 	    s->border_width[0] + s->border_width[1] + s->border_width[2] +
 	    s->border_width[3] > 0;
 }
@@ -966,6 +974,35 @@ static void draw_box(struct walk *w, struct box *b, struct view v,
     struct pile *pile);
 static void draw_alone(struct walk *w, struct box *b, struct view v,
     struct pile *pile);
+
+/* It goes along when its place is scrolled away. */
+static void
+stick(struct walk *w, struct box *b, const struct view *v)
+{
+	const struct len *in = b->style->inset;
+	float x = v->x + b->x, y = v->y + b->y, dx = 0, dy = 0, wide =
+	    v->port[2] - v->port[0], high = v->port[3] - v->port[1];
+
+	w->l->sticks = true;
+	if (len_is(in[2]))
+		dy = fminf(v->port[3] - len_px(in[2], high) - b->h - y, 0);
+	if (len_is(in[0]))
+		dy = fmaxf(v->port[1] + len_px(in[0], high) - y, dy);
+	if (len_is(in[1]))
+		dx = fminf(v->port[2] - len_px(in[1], wide) - b->w - x, 0);
+	if (len_is(in[3]))
+		dx = fmaxf(v->port[0] + len_px(in[3], wide) - x, dx);
+	if (dy > 0)
+		dy = fmaxf(fminf(dy, v->in[3] - b->margin[2] - b->h - y), 0);
+	else
+		dy = fminf(fmaxf(dy, v->in[1] + b->margin[0] - y), 0);
+	if (dx > 0)
+		dx = fmaxf(fminf(dx, v->in[2] - b->margin[1] - b->w - x), 0);
+	else
+		dx = fminf(fmaxf(dx, v->in[0] + b->margin[3] - x), 0);
+	b->stuck_x = dx;
+	b->stuck_y = dy;
+}
 
 /* A child: now, or on top of the others later */
 static void
@@ -988,9 +1025,18 @@ draw_child(struct walk *w, struct box *b, const struct box *around,
 			k.y = v->late_y;
 		}
 	}
+	if (b->style->position == W_sticky && !nobody(b))
+		stick(w, b, &k);
 	box_shift(b, &dx, &dy);
 	k.x += b->x + dx;
 	k.y += b->y + dy;
+	if (b->kind != BOX_ROW && b->kind != BOX_GROUP && !nobody(b)) {
+		/* For what sticks in it: only as far as it goes */
+		k.in[0] = k.x + b->border[3] + b->padding[3];
+		k.in[1] = k.y + b->border[0] + b->padding[0];
+		k.in[2] = k.x + b->w - b->border[1] - b->padding[1];
+		k.in[3] = k.y + b->h - b->border[2] - b->padding[2];
+	}
 	if (!stands_out(b)) {
 		draw_box(w, b, k, pile);
 		return;
@@ -1239,6 +1285,12 @@ draw_alone(struct walk *w, struct box *b, struct view v, struct pile *outer)
 		    v.x + b->w - b->border[RIGHT], st->overflow_y ==
 		    W_visible ? 1e9f : v.y + b->h - b->border[BOTTOM]);
 	if (n != NULL && scrolls) {
+		v.port[0] = v.x + b->border[LEFT];
+		v.port[1] = v.y + b->border[TOP];
+		v.port[2] = v.x + b->w - b->border[RIGHT];
+		v.port[3] = v.y + b->h - b->border[BOTTOM];
+		v.in[0] = v.in[1] = -1e9f;
+		v.in[2] = v.in[3] = 1e9f;
 		v.x -= n->scroll_x;
 		v.y -= n->scroll_y;
 		if (st->position != W_static_) {
@@ -1279,6 +1331,7 @@ layout_items(struct layout *l, float window_w, float window_h)
 	const struct box *html = l->root->first, *body;
 
 	l->nitems = l->ngroups = 0;
+	l->sticks = false;
 	l->texts = 0;
 	l->w = 0;
 	l->h = l->root->h;
@@ -1296,6 +1349,12 @@ layout_items(struct layout *l, float window_w, float window_h)
 				    body->style->bg_image != NULL))
 					l->canvas_box = body;
 	}
+	v.port[0] = l->x;
+	v.port[1] = l->y;
+	v.port[2] = l->x + window_w;
+	v.port[3] = l->y + window_h;
+	v.in[2] = l->root->w;
+	v.in[3] = l->root->h;
 	draw_box(&w, l->root, v, &pile);
 	pile_end(&w, &pile, 0);
 }

@@ -1141,6 +1141,7 @@ got_entry(struct entry *e, struct request *r, struct page *const *all, int n)
 	} else {
 		e->pic = r->pic;
 		r->pic = NULL;
+		e->base = xstrdup(r->final != NULL ? r->final : r->url);
 		e->failed = e->pic == NULL;
 		if (e->pic != NULL)
 			e->size = e->pic->svg != NULL ? 10000 : (size_t)
@@ -1317,6 +1318,20 @@ page_sight(struct page *p)
 	    .zoom = p->zoom, .now = now_ms(), .picture = picture_for };
 }
 
+/* What sticks somewhere goes along when the page is scrolled. */
+static void
+keep_up(struct page *p)
+{
+	struct layout *l = p->layout;
+
+	if (l == NULL || (l->x == p->x && l->y == p->y))
+		return;
+	l->x = p->x;
+	l->y = p->y;
+	if (l->sticks)
+		layout_items(l, p->w, p->h);
+}
+
 void
 page_scroll(struct page *p, float x, float y)
 {
@@ -1333,6 +1348,7 @@ page_scroll(struct page *p, float x, float y)
 	p->x = x;
 	p->y = y;
 	p->need_draw = p->laid = p->scrolled = true;
+	keep_up(p);
 }
 
 void
@@ -1382,6 +1398,7 @@ page_flush(struct page *p, bool layout)
 	thing_zoom = p->zoom;
 	layout_all = p->world != NULL;
 	p->layout = layout_make(p->doc, p->w, p->h, p->zoom, thing_size);
+	keep_up(p);
 	p->need_layout = p->stale = false;
 	p->need_draw = p->laid = true;
 	p->selected = false;
@@ -1538,6 +1555,7 @@ page_draw(struct page *p, struct image *im, bool cursor, bool focused)
 	struct range *g = xmalloc(sizeof(*g) * (size_t)(p->nfound + 1));
 	int n = 0, i;
 
+	keep_up(p);
 	for (i = 0; i < p->nfound; i++) {
 		g[n] = p->found[i];
 		g[n++].color = i == p->found_at ? 0xd0ff9a2e : 0x80ffd84a;

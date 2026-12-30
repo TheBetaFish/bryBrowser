@@ -858,6 +858,17 @@ thing_size(struct node *n, const struct style *st, float *w, float *h,
 		*w = (float)n->pic->w * thing_zoom;
 		*h = (float)n->pic->h * thing_zoom;
 		return true;
+	case TAG_canvas:
+		*w = 300;
+		*h = 150;
+		if ((v = node_attr(n, "width")) != NULL && is_digit(*v))
+			*w = (float)atoi(v);
+		if ((v = node_attr(n, "height")) != NULL && is_digit(*v))
+			*h = (float)atoi(v);
+		*ratio = *h > 0 ? *w / *h : 0;
+		*w *= thing_zoom;
+		*h *= thing_zoom;
+		return true;
 	case TAG_textarea:
 		*w = 180 * thing_zoom;
 		*h = line * 2;

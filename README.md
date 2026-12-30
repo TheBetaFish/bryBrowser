@@ -8,8 +8,12 @@ It isn't built on WebKit, Chromium or Firefox. All of this is its own code:
 
 - HTTP, cookies, compressed answers, and addresses
 - reading HTML the way the standard says, broken pages included
+- JavaScript: the language itself, and what scripts can do with a page: change
+  it, listen to the mouse and keys, load more, keep things, draw on a `<canvas>`
 - CSS: selectors, variables, `calc()`, media queries, layers, gradients, shadows
-- layout: blocks, lines, floats, tables, flexbox, grid, and things placed freely
+- things that move: transitions, animations, turning, scaling, blur and clipping
+- layout: blocks, lines, floats, tables, flexbox, grid, things placed freely, and
+  things that stick
 - pictures: PNG, JPEG, GIF, WebP and SVG, moving ones too
 - forms, tabs, bookmarks, history, downloads, search on the page, zoom, dark
   pages, selecting and copying
@@ -32,6 +36,10 @@ It also works without a window:
 
     ./bryBrowser -t bryairbsd.org               print a page's text
     ./bryBrowser -s page.ppm -a bryairbsd.org   draw all of it into a picture
+    ./bryBrowser -c -t page.html                also print what its scripts say
+
+`-w 2000` gives scripts two seconds before that, and `-j` leaves them out. In the
+app's menu, scripts can be turned off too.
 
 `make check` runs the tests, and `make fuzz` builds a program that gives broken
 pages and pictures to it. `make fuzztls` does the same for certificates and
@@ -43,7 +51,8 @@ for the browser.
 Apps on bryairBSD run as root for now, and web pages are written by strangers.
 So the browser gives up root before it loads anything, and goes on as `nobody`. A
 small second process stays behind, which only keeps the bookmarks and opens new
-files in `~/Downloads`. Pages can't load files of the computer.
+files in `~/Downloads`. Pages can't load files of the computer. Their scripts
+can't read what comes from other sites, unless those allow it.
 
 Encryption is TLS 1.3, or 1.2 with only the ciphers that are still safe. Servers
 have to prove who they are with a certificate that the system's own list
@@ -55,9 +64,9 @@ for your bank.
 
 ## What's missing
 
-- **JavaScript.** Pages that need it stay empty or don't react. The browser says
-  so when it notices.
 - Fonts that pages bring along. Everything is in BDE's typeface.
-- Video, sound, AVIF and BMP, `<canvas>`, frames, and HTTP/2
-- CSS: animations, turning and scaling, and right-to-left text
-- Cookies and history are forgotten when it's closed.
+- Video, sound, AVIF and BMP, frames, and HTTP/2
+- For scripts: WebGL, WebAssembly, workers, and lasting connections (WebSocket).
+  Scripts are interpreted and not compiled, so heavy ones take their time.
+- CSS: turning in 3D, blend modes, and right-to-left text
+- Cookies, history and what pages keep are forgotten when it's closed.

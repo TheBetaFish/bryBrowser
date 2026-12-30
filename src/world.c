@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: 0BSD */
 /* Running a page's scripts: when each one's turn is, timers, what the browser
  * does for them, and what stops them. */
-#include "jsdom.h"
+#include "canvas.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -668,6 +668,17 @@ origin_of(const char *url)
 	usual = u.port == (strcmp(u.scheme, "https") == 0 ? 443 : 80);
 	return usual ? xprintf("%s://%s", u.scheme, u.host) :
 	    xprintf("%s://%s:%d", u.scheme, u.host, u.port);
+}
+
+bool
+world_same(const char *url, const char *other)
+{
+	char *a = origin_of(url), *b = origin_of(other);
+	bool r = strcmp(a, b) == 0 && strcmp(a, "null") != 0;
+
+	free(a);
+	free(b);
+	return r;
 }
 
 /* Is this in a header's list? */
@@ -1643,6 +1654,7 @@ world_free(struct world *w)
 	for (i = 0; i < COUNT(w->queries); i++)
 		if (w->queries[i].q != NULL)
 			css_query_free(w->queries[i].q);
+	canvas_free(w);
 	js_free(w->J);
 	free(w);
 }

@@ -317,9 +317,9 @@ own_page(const char *url)
 			buf_printf(&b, "<tr><td><kbd>%s</kbd><td>%s",
 			    keys[i][0], keys[i][1]);
 		buf_str(&b, "</table><h2>What it can't do yet</h2><p>There's "
-		    "no JavaScript, so pages that are made by scripts stay "
-		    "empty. There's no video or sound, and there are no AVIF "
-		    "pictures. Cookies are forgotten when you close "
+		    "no video or sound, and there are no frames, 3D graphics "
+		    "or AVIF pictures. Pages that need a lot of JavaScript are "
+		    "slow. Cookies are forgotten when you close "
 		    "it.<h2>About</h2><p>This is bryBrowser " VERSION ", a "
 		    "browser for the bryairBSD desktop, written from scratch.");
 	} else if (strcmp(url, "about:blank") == 0) {

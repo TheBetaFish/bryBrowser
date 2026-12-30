@@ -658,6 +658,10 @@ thing(struct image *im, struct sight *s, const struct item *t, float ox,
 	in.y1 = fminf(in.y1, roundf(y + h));
 	round_fit(&in);
 	switch (n->tag) {
+	case TAG_canvas:
+		if (n->pic != NULL)
+			picture_fit(im, s, n->pic, st, &in, x, y, w, h, o);
+		return;
 	case TAG_img:
 	case TAG_svg:
 		if (n->pic != NULL) {
@@ -984,6 +988,20 @@ item_draw(struct image *im, struct sight *s, const struct item *t)
 		    t->box->border[BOTTOM], t->opacity);
 		borders(&part, &r, t->box->border, st->border_color,
 		    st->border_style, t->opacity);
+		if (st->outline_said && st->outline_style != W_none &&
+		    st->outline_width > 0) {
+			float by = st->outline_width, off = by +
+			    st->outline_off;
+			uint32_t color = st->outline_color == COLOR_CURRENT ?
+			    st->color : st->outline_color;
+
+			r = round_of(st, t->x + ox - off, t->y + oy - off, w +
+			    off * 2, h + off * 2);
+			borders(&part, &r, (float[]){ by, by, by, by },
+			    (uint32_t[]){ color, color, color, color },
+			    (uint8_t[]){ st->outline_style, st->outline_style,
+			    st->outline_style, st->outline_style }, t->opacity);
+		}
 		break;
 	case ITEM_THING:
 		thing(&part, s, t, ox, oy);
@@ -1664,6 +1682,8 @@ paint(struct image *im, struct sight *s)
 		    s->focus ||
 		    t->box->made_up)
 			continue;
+		if (t->box->style->outline_said)
+			return;		/* It has its own, or wants none. */
 		r = round_of(t->box->style, t->x + ox - 2, t->y + oy - 2, t->w +
 		    4, t->h + 4);
 		borders(im, &r, (float[]){ 2, 2, 2, 2 }, (uint32_t[]){
@@ -1698,7 +1718,7 @@ paint_at(const struct sight *s, float x, float y)
 		float px = t->fixed ? x : x + s->x, py = t->fixed ? y : y +
 		    s->y;
 
-		if (t->kind >= ITEM_OPEN)
+		if (t->kind >= ITEM_OPEN || t->box->style->pointer == W_none)
 			continue;
 		if (t->group != 0) {
 			if (t->group != group) {

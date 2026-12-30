@@ -1504,7 +1504,7 @@ js_new_at(const void *base, size_t most)
 
 	J->c_stack = (const char *)(((uintptr_t)base + 256) & ~(uintptr_t)7);
 	J->c_most = (size_t)8 << 20;
-	if (getrlimit(RLIMIT_STACK, &limit) == 0 && limit.rlim_cur <
+	if (getrlimit(RLIMIT_STACK, &limit) == 0 && (size_t)limit.rlim_cur <
 	    J->c_most)
 		J->c_most = limit.rlim_cur;
 	J->c_most -= J->c_most / 4;

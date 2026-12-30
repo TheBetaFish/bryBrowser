@@ -424,6 +424,8 @@ generated(struct maker *m, struct node *n, const struct style *st,
 	add(in, box);
 }
 
+static bool scripts;
+
 static bool
 is_thing(const struct node *n)
 {
@@ -432,6 +434,8 @@ is_thing(const struct node *n)
 	case TAG_progress: case TAG_meter: case TAG_svg: case TAG_iframe:
 	case TAG_embed:
 		return true;
+	case TAG_canvas:	/* Without scripts, what's in it counts. */
+		return scripts;
 	default:
 		return false;
 	}
@@ -634,6 +638,7 @@ boxes_make(struct doc *d, struct arena *a, size_fn size)
 	struct box *root;
 	struct node *n;
 
+	scripts = d->scripts;
 	for (n = d->root; n != NULL; n = node_next(n, NULL))
 		n->box = NULL;
 	root = box_new(&m, BOX_BLOCK, NULL, css_plain(d->html->style, a,

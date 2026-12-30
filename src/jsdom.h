@@ -80,6 +80,8 @@ struct world {
 	bool watching, customs, looking;
 	bool dead;
 	const char *why;
+	struct canvas **canvas;
+	int ncanvas;
 };
 
 static inline struct world *world_of(js *J) { return J->host; }
@@ -102,6 +104,8 @@ void dom_lib(struct world *w, int n, jsv *a);		/* and prototypes */
 /* world.c */
 jsv world_hook(struct world *w, enum hook h, int n, jsv *a);
 void world_script(struct world *w, struct node *n, bool parsed);
+/* Are they of the same site? */
+bool world_same(const char *url, const char *other);
 void world_install(struct world *w, struct js_obj *to);
 /* Call it and tell what went wrong; only for what's called by the browser */
 bool world_call(struct world *w, jsv (*f)(js *J, void *with), void *with,
