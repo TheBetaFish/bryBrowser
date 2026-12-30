@@ -513,6 +513,144 @@ soften(uint32_t *px, int w, int h, float by)
 	free(row);
 }
 
+/* A whole picture that isn't turned nor anything else: most are like that, and
+ * games draw many. False if it isn't one. */
+static bool
+put_upright(struct canvas *c, const struct shape *in, const struct paint *p,
+    const float *back, float alpha)
+{
+	const struct state *s = now(c);
+	float x0, y0, x1, y1, step;
+	int n = in->n, i, k, x, y, ax, ay, bx, by, many;
+	struct column {
+		int at[8];		/* where to look */
+		unsigned part;		/* of the second one, of 256 */
+		float cover;
+	} *col, row;
+	uint32_t *got;
+
+	if (n == 5 && in->p[4].x == in->p[0].x && in->p[4].y == in->p[0].y)
+		n = 4;
+	if (!p->clamp || n != 4 || back[1] != 0 || back[2] != 0 || in->p[0].y !=
+	    in->p[1].y || in->p[1].x != in->p[2].x || in->p[2].y != in->p[3].y
+	    || in->p[3].x != in->p[0].x)
+		return false;
+	x0 = fminf(in->p[0].x, in->p[2].x);
+	x1 = fmaxf(in->p[0].x, in->p[2].x);
+	y0 = fminf(in->p[0].y, in->p[2].y);
+	y1 = fmaxf(in->p[0].y, in->p[2].y);
+	ax = (int)floorf(fmaxf(x0, 0));
+	ay = (int)floorf(fmaxf(y0, 0));
+	bx = (int)ceilf(fminf(x1, (float)c->pic->w));
+	by = (int)ceilf(fminf(y1, (float)c->pic->h));
+	step = fmaxf(fabsf(back[0]), fabsf(back[3]));
+	if (!(x1 > x0) || !(y1 > y0) || bx <= ax || by <= ay)
+		return true;
+	many = p->smooth ? (int)fminf(ceilf(step - 0.5f), 8) : 0;
+#define LOOK(to, v, by, size) do { \
+		float at_ = (v); \
+		\
+		if (many > 1) \
+			for (k = 0; k < many; k++) \
+				(to).at[k] = (int)floorf(at_ + (by) * (((float) \
+				    k + 0.5f) / (float)many - 0.5f)); \
+		else { \
+			if (p->smooth) \
+				at_ -= 0.5f; \
+			(to).at[0] = (int)floorf(at_); \
+			(to).at[1] = (to).at[0] + 1; \
+			(to).part = p->smooth ? (unsigned)((at_ - floorf(at_)) \
+			    * 256 + 0.5f) : 0; \
+		} \
+		for (k = 0; k < (many > 1 ? many : 2); k++) \
+			(to).at[k] = (to).at[k] < 0 ? 0 : (to).at[k] >= (size) ? \
+			    (size) - 1 : (to).at[k]; \
+	} while (0)
+	col = xmalloc(sizeof(*col) * (size_t)(bx - ax));
+	got = xmalloc(sizeof(*got) * (size_t)(bx - ax));
+	for (x = ax; x < bx; x++) {
+		LOOK(col[x - ax], ((float)x + 0.5f) * back[0] + back[4],
+		    back[0], p->w);
+		col[x - ax].cover = fminf(x1, (float)x + 1) - fmaxf(x0,
+		    (float)x);
+	}
+	for (y = ay; y < by; y++) {
+		uint32_t *to = c->pic->px + (size_t)y * (size_t)c->pic->w;
+		const uint32_t *line[8];
+		float high = (fminf(y1, (float)y + 1) - fmaxf(y0, (float)y)) *
+		    alpha;
+
+		LOOK(row, ((float)y + 0.5f) * back[3] + back[5], back[3],
+		    p->h);
+		for (k = 0; k < (many > 1 ? many : 2); k++)
+			line[k] = p->px + (size_t)row.at[k] * (size_t)p->w;
+		for (x = ax; x < bx; x++) {
+			const struct column *l = &col[x - ax];
+			uint32_t q;
+
+			if (many > 1) {
+				uint32_t rb = 0, ag = 0, all = (uint32_t)(many *
+				    many);
+
+				for (i = 0; i < many; i++)
+					for (k = 0; k < many; k++) {
+						q = line[i][l->at[k]];
+						rb += q & 0xff00ff;
+						ag += q >> 8 & 0xff00ff;
+					}
+				q = 0;
+				if (ag != 0)
+					q = ((rb & 0xffff) + all / 2) / all |
+					    ((ag & 0xffff) + all / 2) / all << 8
+					    | ((rb >> 16) + all / 2) / all << 16
+					    | ((ag >> 16) + all / 2) / all <<
+					    24;
+			} else if (l->part == 0 && row.part == 0)
+				q = line[0][l->at[0]];
+			else {
+				uint32_t a = line[0][l->at[0]], b = line[0][
+				    l->at[1]], d = line[1][l->at[0]], e =
+				    line[1][l->at[1]];
+
+				if (a == b && a == d && a == e)
+					q = a;
+				else {
+					unsigned u = l->part, v = row.part;
+
+					for (q = 0, k = 0; k < 32; k += 8)
+						q |= (((a >> k & 255) * (256 -
+						    u) + (b >> k & 255) * u) *
+						    (256 - v) + ((d >> k & 255)
+						    * (256 - u) + (e >> k & 255)
+						    * u) * v + 32768) >> 16 <<
+						    k;
+				}
+			}
+			got[x - ax] = q;
+		}
+		/* All between the first and the last are covered the same. */
+		for (x = ax; x < bx; x++) {
+			unsigned cover = (unsigned)(col[x - ax].cover * high *
+			    255 + 0.5f);
+
+			if (s->clip != NULL)
+				cover = (cover * s->clip[(size_t)y * (size_t)
+				    c->pic->w + (size_t)x] + 127) / 255;
+			else if (x > ax && x < bx - 1) {
+				over_pixels(to + x, got + x - ax, cover, bx -
+				    1 - x);
+				x = bx - 2;
+				continue;
+			}
+			to[x] = over(to[x], got[x - ax], cover);
+		}
+	}
+#undef LOOK
+	free(col);
+	free(got);
+	return true;
+}
+
 /* Everything that's drawn ends here: the shape is where, the paint is what.
  * mask: how much of it, if it's text */
 static void
@@ -557,6 +695,9 @@ put(struct canvas *c, const struct shape *in, bool evenodd,
 		shape_fill(&im, in, evenodd, &f, alpha);
 		return;
 	}
+	if (p->kind == PAINT_PICTURE && mask == NULL && !shadow && s->v[N_MIX]
+	    == MIX_OVER && put_upright(c, in, p, back, alpha))
+		return;
 	if (p->kind == PAINT_LINEAR && p->v[0] == p->v[2] && p->v[1] ==
 	    p->v[3])
 		return;
@@ -924,10 +1065,20 @@ clip(struct canvas *c, const struct shape *in, bool evenodd)
 	uint32_t *px = xcalloc(n + 1, 4);
 	struct image im = { px, c->pic->w, c->pic->h, c->pic->w };
 	struct fill f = { .color = 0xffffffff };
-	uint8_t *all = xmalloc(n + 1);
+	uint8_t *all = xcalloc(n + 1, 1);
+	float top = (float)c->pic->h, bottom = 0;
+	int k;
 
 	shape_fill(&im, in, evenodd, &f, 1);
-	for (i = 0; i < n; i++)
+	/* Only the rows it's in */
+	for (k = 0; k < in->n; k++) {
+		top = fminf(top, in->p[k].y);
+		bottom = fmaxf(bottom, in->p[k].y);
+	}
+	i = (size_t)fmaxf(floorf(top), 0) * (size_t)c->pic->w;
+	n = (size_t)fminf(ceilf(bottom), (float)c->pic->h) *
+	    (size_t)c->pic->w;
+	for (; i < n; i++)
 		all[i] = (uint8_t)((px[i] >> 24) * (s->clip != NULL ? s->clip[
 		    i] : 255) / 255);
 	free(px);

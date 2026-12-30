@@ -34,6 +34,8 @@ try /cut "only a part"
 try /slow "slow works"
 try /sneaky "sneaky"
 try /nothing "Nothing here"
+# Fonts of other sites have to be meant for everyone.
+try /fonts "wide: true,false,true"
 # A picture's text has to go when the picture comes, even if nothing moves.
 got=$("$prog" -t "http://127.0.0.1:$port/late" 2>&1)
 n=$((n + 1))

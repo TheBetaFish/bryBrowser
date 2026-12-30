@@ -19,7 +19,7 @@
 #include <unistd.h>
 
 enum {
-	TABS_H = 34, BAR_H = 40, FIND_H = 38, NOTE_H = 28, SCROLL_W = 12,
+	TABS_H = 34, BAR_H = 40, FIND_H = 38, NOTE_H = 28, SCROLL_W = PAGE_BAR,
 	BLINK = 530,
 };
 
@@ -109,8 +109,8 @@ static struct area
 view(void)
 {
 	int top = TABS_H + BAR_H + (tabs.n > 0 && note() != NULL ? NOTE_H : 0);
-	int bottom = ui.find_open ? FIND_H : 0, w = ui.w - SCROLL_W, h =
-	    ui.h - top - bottom;
+	int bottom = ui.find_open ? FIND_H : 0, w = ui.w, h = ui.h -
+	    top - bottom;
 
 	return (struct area){ 0, top, w > 50 ? w : 50, h > 50 ? h : 50 };
 }
@@ -454,14 +454,15 @@ draw_page(struct image *im)
 	v.h = v.y + v.h < im->h ? v.h : im->h - v.y;
 	if (v.h > 0)
 		draw_picture(im, v);
-	/* The bar at the side */
-	bde_fill(bde(im), v.w, v.y, SCROLL_W, v.h, l->panel_bottom);
+	/* The bar at the side, if the page left room for it */
 	if (t->high > (float)v.h + 1) {
 		uint32_t c = ui.hot == HOT_SCROLL || ui.scrolling ? l->soft :
 		    (l->soft & 0xffffff) | 0x90000000;
 
+		bde_fill(bde(im), v.w - SCROLL_W, v.y, SCROLL_W, v.h,
+		    l->panel_bottom);
 		scroll_place(&at, &high);
-		bde_round(bde(im), v.w + 3, at + 2, SCROLL_W - 6, high - 4, 3,
+		bde_round(bde(im), v.w - SCROLL_W + 3, at + 2, SCROLL_W - 6, high - 4, 3,
 		    c, c);
 	}
 	if (text != NULL) {
@@ -532,7 +533,8 @@ hot_at(int x, int y)
 		    328 && x < 360 ? HOT_FIND_DOWN : HOT_NONE;
 	if (note() != NULL && y < TABS_H + BAR_H + NOTE_H)
 		return HOT_NOTE;
-	return x >= ui.w - SCROLL_W ? HOT_SCROLL : HOT_PAGE;
+	return x >= ui.w - SCROLL_W && tab()->high > (float)view().h + 1 ?
+	    HOT_SCROLL : HOT_PAGE;
 }
 
 /* ---- Doing things ---- */
@@ -1417,6 +1419,7 @@ look(void)
 	ui.look = *bde_look(ui.b);
 	tabs.dark = ui.look.dark != 0;
 	tabs.accent = ui.look.accent;
+	tabs.bar = SCROLL_W;
 	tabs_look();
 	ui.draw = true;
 }

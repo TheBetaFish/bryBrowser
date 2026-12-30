@@ -3,6 +3,7 @@
 #ifndef PICTURE_H
 #define PICTURE_H
 
+#include <string.h>
 #include "base.h"
 
 struct svg;
@@ -76,6 +77,67 @@ over(uint32_t below, uint32_t c, unsigned cover)
 	rb = (rb + (rb >> 8 & 0xff00ff)) >> 8 & 0xff00ff;
 	ag = (ag + (ag >> 8 & 0xff00ff)) & 0xff00ff00;
 	return c + (rb | ag);
+}
+
+/* The same for many at once, four at a time */
+typedef uint32_t four_pixels __attribute__((vector_size(16)));
+typedef uint16_t their_halves __attribute__((vector_size(16)));
+
+static inline four_pixels
+four_fade(four_pixels v, their_halves by)
+{
+	their_halves rb = (their_halves)(v & 0xff00ff) * by + 128, ag =
+	    (their_halves)(v >> 8 & 0xff00ff) * by + 128;
+
+	rb = (rb + (rb >> 8)) >> 8;
+	ag = (ag + (ag >> 8)) >> 8;
+	return (four_pixels)rb | (four_pixels)ag << 8;
+}
+
+/* n pixels of one color */
+static inline void
+over_row(uint32_t *to, uint32_t c, unsigned cover, int n)
+{
+	four_pixels all, v;
+	their_halves left = { 0 };
+	int i = 0;
+
+	c = over(0, c, cover);
+	if (c == 0)
+		return;
+	all = c - (four_pixels){ 0 };
+	left += (uint16_t)(255 - (c >> 24));
+	for (; i + 4 <= n; i += 4) {
+		memcpy(&v, to + i, sizeof(v));
+		v = all + four_fade(v, left);
+		memcpy(to + i, &v, sizeof(v));
+	}
+	for (; i < n; i++)
+		to[i] = over(to[i], c, 255);
+}
+
+/* n pixels from others */
+static inline void
+over_pixels(uint32_t *to, const uint32_t *from, unsigned cover, int n)
+{
+	four_pixels v, c, a;
+	their_halves by = { 0 };
+	int i = 0;
+
+	by += (uint16_t)cover;
+	for (; i + 4 <= n; i += 4) {
+		if ((from[i] | from[i + 1] | from[i + 2] | from[i + 3]) == 0)
+			continue;
+		memcpy(&c, from + i, sizeof(c));
+		memcpy(&v, to + i, sizeof(v));
+		if (cover != 255)
+			c = four_fade(c, by);
+		a = 255 - (c >> 24);
+		v = c + four_fade(v, (their_halves)(a | a << 16));
+		memcpy(to + i, &v, sizeof(v));
+	}
+	for (; i < n; i++)
+		to[i] = over(to[i], from[i], cover);
 }
 
 #endif

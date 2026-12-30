@@ -53,6 +53,7 @@ static void
 entry_free(struct entry *e)
 {
 	picture_free(e->pic);
+	typeface_free(e->font);
 	free(e->text);
 	free(e->base);
 	free(e->url);
@@ -82,21 +83,21 @@ entries_trim(void)
 }
 
 static struct entry *
-entry_get(const char *url, bool css)
+entry_get(const char *url, int what)
 {
 	struct entry *e;
 
 	for (e = entries[hash(url) % COUNT(entries)]; e != NULL; e = e->next)
-		if (e->css == css && strcmp(e->url, url) == 0)
+		if (e->what == what && strcmp(e->url, url) == 0)
 			return e;
 	return NULL;
 }
 
 /* The one with this address, asked for if it isn't there */
 static struct entry *
-entry_use(struct page *p, const char *url, bool css)
+entry_use(struct page *p, const char *url, int what)
 {
-	struct entry *e = entry_get(url, css);
+	struct entry *e = entry_get(url, what);
 	struct request *r;
 	int i;
 
@@ -105,17 +106,18 @@ entry_use(struct page *p, const char *url, bool css)
 
 		e = xcalloc(1, sizeof(*e));
 		e->url = xstrdup(url);
-		e->css = css;
+		e->what = what;
 		e->next = entries[h];
 		entries[h] = e;
 	}
-	if (!e->loading && e->pic == NULL && e->text == NULL && !e->failed) {
+	if (!e->loading && e->pic == NULL && e->text == NULL &&
+	    e->font == NULL && !e->failed) {
 		e->loading = true;
 		r = xcalloc(1, sizeof(*r));
 		r->url = xstrdup(url);
 		r->referrer = xstrdup(p->url);
-		r->picture = !css;
-		r->what = css ? WHAT_CSS : WHAT_PICTURE;
+		r->picture = what == WHAT_PICTURE;
+		r->what = what;
 		r->who = e;
 		if (about.want != NULL)
 			about.want(r);
@@ -138,7 +140,7 @@ entry_use(struct page *p, const char *url, bool css)
 static struct picture *
 picture_for(const char *url)
 {
-	struct entry *e = entry_get(url, false);
+	struct entry *e = entry_get(url, WHAT_PICTURE);
 
 	return e != NULL ? e->pic : NULL;
 }
@@ -210,6 +212,10 @@ doc_drop(struct page *p)
 	p->layout = NULL;
 	motions_free(p->moves);
 	p->moves = NULL;
+	typecase_free(p->letters);
+	p->letters = NULL;
+	css_free(p->own_faces);
+	p->own_faces = NULL;
 	arena_free(&p->styles);
 	doc_free(p->doc);
 	p->doc = NULL;
@@ -286,7 +292,7 @@ slot_fill(struct page *p, int i, const char *text, size_t len,
 		int s;
 
 		if (url != NULL && page_allowed(p->url, url)) {
-			e = entry_use(p, url, true);
+			e = entry_use(p, url, WHAT_CSS);
 			s = slot_add(p, e, media, i);
 			if (e->text != NULL)
 				slot_fill(p, s, e->text, e->len, e->base);
@@ -364,7 +370,7 @@ svg_other(struct page *p, struct node *n)
 		if (url != NULL && page_allowed(p->url, url)) {
 			n->pic_other = arena_text(&p->doc->arena, url,
 			    strlen(url));
-			entry_use(p, url, true);
+			entry_use(p, url, WHAT_CSS);
 		}
 		free(url);
 		return;
@@ -377,7 +383,7 @@ svg_colors(struct node *n)
 	const struct style *st = n->style;
 	const char *said = NULL;
 	struct picture *pic;
-	struct entry *e = n->pic_other != NULL ? entry_get(n->pic_other, true) :
+	struct entry *e = n->pic_other != NULL ? entry_get(n->pic_other, WHAT_CSS) :
 	    NULL;
 	struct buf b = { 0 };
 
@@ -440,7 +446,7 @@ picture_want(struct page *p, struct node *n)
 		n->pic_failed = true;
 		return;
 	}
-	e = entry_use(p, url, false);
+	e = entry_use(p, url, WHAT_PICTURE);
 	n->pic_url = arena_text(&p->doc->arena, url, strlen(url));
 	n->pic = e->pic;
 	n->pic_failed = e->failed;
@@ -519,7 +525,7 @@ link_in(struct page *p, struct node *n)
 		if (v == NULL || same(v, "script") || same(v, "style")) {
 			url = url_join(p->doc->base, t);
 			if (url != NULL && page_may(p, url))
-				page_wait(p, n, entry_use(p, url, true));
+				page_wait(p, n, entry_use(p, url, WHAT_CSS));
 			free(url);
 		}
 		return;
@@ -533,7 +539,7 @@ link_in(struct page *p, struct node *n)
 	    !p->world_on)
 		v = NULL;
 	if (url != NULL && page_allowed(p->url, url)) {
-		e = entry_use(p, url, true);
+		e = entry_use(p, url, WHAT_CSS);
 		s = slot_add(p, e, v, -1);
 		p->slot[s].node = n;
 		if (e->text != NULL)
@@ -668,7 +674,7 @@ page_new(void)
 	struct page *p = xcalloc(1, sizeof(*p));
 
 	p->zoom = 1;
-	p->w = 800;
+	p->w = p->wide = 800;
 	p->h = 600;
 	p->url = xstrdup("about:blank");
 	return p;
@@ -873,7 +879,7 @@ got_entry(struct entry *e, struct request *r, struct page *p)
 	bool ok = r->error == NULL && r->status < 400;
 
 	e->loading = false;
-	if (e->css) {
+	if (e->what == WHAT_CSS) {
 		/* Strictly it has to be text/css; errors come as HTML. */
 		if (r->type != NULL && strstr(r->type, "html") != NULL)
 			ok = false;
@@ -889,6 +895,12 @@ got_entry(struct entry *e, struct request *r, struct page *p)
 			e->base = xstrdup(e->url);
 			e->failed = true;
 		}
+	} else if (e->what == WHAT_FONT) {
+		e->font = ok && r->data.n > 0 ? typeface_read((const uint8_t *)
+		    r->data.p, r->data.n) : NULL;
+		e->failed = e->font == NULL;
+		if (e->font != NULL)
+			e->size = typeface_size(e->font);
 	} else {
 		e->pic = ok && r->data.n > 0 && r->status >= 200 && r->status <
 		    300 ? picture_decode((const uint8_t *)r->data.p,
@@ -909,7 +921,12 @@ got_entry(struct entry *e, struct request *r, struct page *p)
 			uses = uses || p->used[k] == e;
 		if (!uses || p->doc == NULL)
 			return;
-		if (e->css) {
+		if (e->what == WHAT_FONT) {
+			typecase_came(p->letters, e, e->font);
+			p->need_layout = true;
+			return;
+		}
+		if (e->what == WHAT_CSS) {
 			int was = p->nslots;
 
 			for (k = 0; k < was; k++)
@@ -1019,7 +1036,7 @@ background_want(struct page *p, const struct style *st)
 		    strlen(image) }) : NULL;
 
 		if (url != NULL && page_allowed(p->url, url))
-			entry_use(p, url, false);
+			entry_use(p, url, WHAT_PICTURE);
 		free(url);
 	}
 }
@@ -1027,7 +1044,7 @@ background_want(struct page *p, const struct style *st)
 static void
 style(struct page *p)
 {
-	struct sheet **s = xmalloc(sizeof(*s) * (size_t)(p->nslots + 1));
+	struct sheet **s = xmalloc(sizeof(*s) * (size_t)(p->nslots + 2));
 	struct node *n;
 	int k = 0;
 	struct arena old = p->styles;	/* to see what's different */
@@ -1040,7 +1057,14 @@ style(struct page *p)
 	memset(&p->styles, 0, sizeof(p->styles));
 	sheets_sort(p);
 	sheets_in_order(p, -1, s, &k);
-	p->around = (struct surround){ p->w, p->h, p->zoom, about.dark };
+	p->around = (struct surround){ p->wide, p->h, p->zoom, about.dark };
+	if (p->letters == NULL)
+		p->letters = typecase_new();
+	typecase_use(p->letters);
+	css_scripts = !about.no_scripts;
+	if (p->own_faces != NULL)
+		s[k++] = p->own_faces;
+	typecase_rules(p->letters, s, k, &p->around);
 	css_style(p->doc, s, k, &p->around, &p->styles, p->moves, page_was);
 	arena_free(&old);
 	p->dark = css_dark(p->doc);
@@ -1057,6 +1081,35 @@ style(struct page *p)
 		background_want(p, n->before);
 		background_want(p, n->after);
 	}
+}
+
+/* Get the fonts that some text turned out to need. True if one was here. */
+static bool
+letters_want(struct page *p)
+{
+	struct face *f;
+	const char *url;
+	bool here = false;
+
+	while ((f = typecase_next(p->letters, &url)) != NULL) {
+		struct entry *e = page_allowed(p->url, url) ? entry_use(p, url,
+		    WHAT_FONT) : NULL;
+
+		face_wait(f, e);
+		if (e != NULL && !e->loading) {
+			typecase_came(p->letters, e, e->font);
+			here = here || e->font != NULL;
+		}
+	}
+	return here;
+}
+
+void
+page_faces(struct page *p, const char *text)
+{
+	css_free(p->own_faces);
+	p->own_faces = css_parse(text, strlen(text), p->doc->base, NULL);
+	p->need_style = true;
 }
 
 struct sight
@@ -1131,10 +1184,26 @@ page_to(struct page *p, const char *frag)
 	free(name);
 }
 
+/* Only a page that's taller than the window has a bar, and less room. True if
+ * that's different now. */
+static bool
+bar_change(struct page *p)
+{
+	bool tall = p->layout->h > p->h + 1;
+
+	if (p->bar <= 0 || tall == p->barred)
+		return false;
+	p->barred = tall;
+	p->w = p->wide - (tall ? p->bar : 0);
+	return true;
+}
+
 /* Without waiting for anything */
 void
 page_flush(struct page *p, bool layout)
 {
+	int tries = 0;
+
 	if (p->doc == NULL || (!p->need_style && !p->need_layout && p->layout !=
 	    NULL))
 		return;
@@ -1145,10 +1214,13 @@ page_flush(struct page *p, bool layout)
 	}
 	if (!layout || !p->need_layout)
 		return;
-	layout_free(p->layout);
 	thing_zoom = p->zoom;
 	layout_all = p->world != NULL;
-	p->layout = layout_make(p->doc, p->w, p->h, p->zoom, thing_size);
+	do {
+		layout_free(p->layout);
+		p->layout = layout_make(p->doc, p->w, p->h, p->zoom,
+		    thing_size);
+	} while (letters_want(p) || (tries++ < 2 && bar_change(p)));
 	keep_up(p);
 	p->need_layout = p->stale = false;
 	p->need_draw = p->laid = true;
@@ -1276,10 +1348,11 @@ page_size(struct page *p, float w, float h, float zoom)
 	float at = p->layout != NULL && p->layout->h > 0 ? p->y /
 	    p->layout->h : 0;
 
-	if (p->w == w && p->h == h && p->zoom == zoom)
+	if (p->wide == w && p->h == h && p->zoom == zoom)
 		return;
 	p->need_style = p->resized = true;	/* media queries, and vw */
-	p->w = w;
+	p->wide = w;
+	p->w = w - (p->barred ? p->bar : 0);
 	p->h = h;
 	if (zoom != p->zoom || at > 0) {
 		p->zoom = zoom;
@@ -1517,7 +1590,7 @@ page_may(const struct page *p, const char *url)
 struct entry *
 page_text(struct page *p, const char *url)
 {
-	return entry_use(p, url, true);
+	return entry_use(p, url, WHAT_CSS);
 }
 
 const struct style *
@@ -1821,7 +1894,7 @@ struct entry *
 page_picture(const struct page *p, const struct node *n)
 {
 	(void)p;
-	return n->pic_url != NULL ? entry_get(n->pic_url, false) : NULL;
+	return n->pic_url != NULL ? entry_get(n->pic_url, WHAT_PICTURE) : NULL;
 }
 
 void
@@ -1856,7 +1929,7 @@ page_came(struct page *p, bool *failed)
 		    (size_t)(p->nwaits - i - 1));
 		p->nwaits--;
 		*failed = w.entry->failed;
-		if (!w.entry->css) {
+		if (w.entry->what == WHAT_PICTURE) {
 			if (w.node->pic == NULL && w.entry->pic != NULL)
 				p->need_layout = true;
 			w.node->pic = w.entry->pic;

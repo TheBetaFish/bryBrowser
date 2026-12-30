@@ -4029,11 +4029,101 @@ class DOMParser {
 class XMLSerializer {
 	serializeToString(n) { return $.write(n); }
 }
-const fonts = { ready: null, status: 'loaded', size: 0, check: () => true,
-	load: () => Promise.resolve([]), add: nothing, delete: () => false,
-	clear: nothing, forEach: nothing, has: () => false,
-	addEventListener: nothing, removeEventListener: nothing };
-fonts.ready = Promise.resolve(fonts);
+
+// Fonts. They come when some text needs them.
+const FACE = { style: 'normal', weight: 'normal', stretch: 'normal',
+	unicodeRange: 'U+0-10FFFF', featureSettings: 'normal', display: 'auto',
+	variationSettings: 'normal', ascentOverride: 'normal', descentOverride:
+	'normal', lineGapOverride: 'normal', sizeAdjust: '100%' };
+const lettersCame = () => new Promise(done => {
+	let tries = 0;
+	const look = () => $.letters() && tries++ < 200 ? window.setTimeout(
+		look, 25) : done();
+	look();
+});
+class FontFace {
+	#src; #status = 'unloaded'; #loaded; #done;
+	constructor(family, source, more = {}) {
+		this.family = text(family);
+		for (const k in FACE)
+			this[k] = more[k] === undefined ? FACE[k] : text(more[k]);
+		this.#loaded = new Promise(f => { this.#done = f; });
+		if (typeof source === 'string')
+			this.#src = source;
+		else {
+			this.#src = `url("data:font/ttf;base64,${window.btoa(
+				binary(source instanceof ArrayBuffer ? new
+				Uint8Array(source) : new Uint8Array(source.buffer,
+				source.byteOffset, source.byteLength)))}")`;
+			this.load();
+		}
+	}
+	get status() { return this.#status; }
+	get loaded() { return this.#loaded; }
+	load() {
+		if (this.#status === 'unloaded') {
+			this.#status = 'loaded';
+			this.#done(this);
+		}
+		return this.#loaded;
+	}
+	static css(f) {
+		return `@font-face { font-family: "${f.family.replace(/^["']|["']$/g,
+			'').replace(/["\\\n]/g, '\\$&')}"; src: ${f.#src
+			}; font-style: ${f.style}; font-weight: ${f.weight
+			}; unicode-range: ${f.unicodeRange}; }\n`;
+	}
+}
+const faceCss = FontFace.css;
+delete FontFace.css;
+class FontFaceSet extends EventTarget {
+	#all = new Set(); #ready = null;
+	constructor(key) {
+		closed(key);
+		super();
+	}
+	#tell() { $.faces([...this.#all].map(faceCss).join('')); }
+	get status() { return $.letters() ? 'loading' : 'loaded'; }
+	get ready() {
+		if (this.#ready === null) {
+			this.#ready = lettersCame().then(() => {
+				later(() => { this.#ready = null; });
+				return this;
+			});
+		}
+		return this.#ready;
+	}
+	get size() { return this.#all.size; }
+	add(f) {
+		if (!(f instanceof FontFace))
+			throw new TypeError("That isn't a FontFace");
+		if (!this.#all.has(f)) {
+			this.#all.add(f);
+			this.#tell();
+		}
+		return this;
+	}
+	delete(f) {
+		const had = this.#all.delete(f);
+		if (had)
+			this.#tell();
+		return had;
+	}
+	clear() {
+		this.#all.clear();
+		this.#tell();
+	}
+	has(f) { return this.#all.has(f); }
+	check() { return !$.letters(); }
+	load() { return lettersCame().then(() => [...this.#all]); }
+	forEach(f, self) { this.#all.forEach(v => f.call(self, v, v, this)); }
+	keys() { return this.#all.keys(); }
+	values() { return this.#all.values(); }
+	entries() { return this.#all.entries(); }
+	[Symbol.iterator]() { return this.#all.values(); }
+}
+handlers(FontFaceSet.prototype, ['loading', 'loadingdone', 'loadingerror']);
+const fonts = new FontFaceSet(TRUSTED);
 
 // ---- Walking ----
 
@@ -6924,6 +7014,7 @@ give(Node, CharacterData, Text, CDATASection, Comment, Attr, NamedNodeMap,
 	CSSStyleDeclaration, CSSRule, CSSStyleRule, CSSGroupingRule,
 	CSSConditionRule, CSSMediaRule, CSSSupportsRule, CSSKeyframesRule,
 	CSSFontFaceRule, CSSImportRule, CSSStyleSheet, StyleSheetList,
+	FontFace, FontFaceSet,
 	Document, HTMLDocument, DocumentType, DOMImplementation, DOMParser,
 	XMLSerializer, TreeWalker, NodeIterator, AbstractRange, Range,
 	Selection, MutationRecord, MutationObserver, IntersectionObserver,

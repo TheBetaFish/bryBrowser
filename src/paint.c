@@ -2,6 +2,7 @@
 #include "paint.h"
 #include "edit.h"
 #include "font.h"
+#include "letters.h"
 #include "picture.h"
 
 #include <math.h>
@@ -136,15 +137,14 @@ fill_round(struct image *im, const struct round *r, uint32_t color)
 		bool ends = r->any && ((float)y < r->y0 + edge || (float)y >
 		    r->y1 - edge - 1);
 
-		for (x = l.x0; x < l.x1; x++)
-			if (ends) {
-				float c = inside(r, x, y);
+		if (!ends && l.x1 > l.x0)
+			over_row(row + l.x0, p, 255, l.x1 - l.x0);
+		for (x = l.x0; x < l.x1 && ends; x++) {
+			float c = inside(r, x, y);
 
-				if (c > 0)
-					row[x] = over(row[x], p, (unsigned)(c *
-					    255));
-			} else
-				row[x] = over(row[x], p, 255);
+			if (c > 0)
+				row[x] = over(row[x], p, (unsigned)(c * 255));
+		}
 	}
 }
 
@@ -204,7 +204,11 @@ borders(struct image *im, const struct round *out, const float *w,
 			uint32_t k;
 
 			if (middle && px > in.x0 && px < in.x1) {
-				x = (int)in.x1 - 1;
+				/* On to the other side, and never back */
+				if (in.x1 >= (float)l.x1)
+					break;
+				if ((int)in.x1 - 1 > x)
+					x = (int)in.x1 - 1;
 				continue;
 			}
 			c = inside(out, x, y);
@@ -254,58 +258,127 @@ borders(struct image *im, const struct round *out, const float *w,
 	}
 }
 
-/* A shadow is the box, blurred. Its two directions are independent. */
-static void
-shadow(struct image *im, const struct round *r, float dx, float dy, float s,
-    float blur, uint32_t color, bool hole)
+/* How far x, y is from the edge; less than 0 is inside. */
+static float
+away(const struct round *r, float x, float y)
 {
-	float sigma = fmaxf(blur / 2, 0.01f);
+	int i = y < (r->y0 + r->y1) / 2 ? (x < (r->x0 + r->x1) / 2 ? 0 : 1) :
+	    x < (r->x0 + r->x1) / 2 ? 3 : 2;
+	float v = r->r[i];
+	float dx = fmaxf(r->x0 - x, x - r->x1) + v;
+	float dy = fmaxf(r->y0 - y, y - r->y1) + v;
+	float ox = fmaxf(dx, 0), oy = fmaxf(dy, 0);
+
+	return sqrtf(ox * ox + oy * oy) + fminf(fmaxf(dx, dy), 0) - v;
+}
+
+/* A shadow is the box, blurred. Its two directions are independent, but for
+ * round corners. An inner one is all around a smaller box, inside r. */
+static void
+shadow(struct image *im, const struct round *r, const struct shadow *k,
+    uint32_t color)
+{
+	float sigma = fmaxf(k->blur / 2, 0.01f), root = sigma * 1.41421f;
+	float s = k->inside ? -k->spread : k->spread, blur = k->blur;
 	struct round o = *r;
 	struct limits l;
 	uint32_t p = premultiply(color);
 	float *across;
+	bool round;
 	int x, y, i;
 
-	o.x0 += dx - s;
-	o.y0 += dy - s;
-	o.x1 += dx + s;
-	o.y1 += dy + s;
+	o.x0 += k->x - s;
+	o.y0 += k->y - s;
+	o.x1 += k->x + s;
+	o.y1 += k->y + s;
 	for (i = 0; i < 4; i++)
 		o.r[i] = o.r[i] > 0 ? fmaxf(o.r[i] + s, 0) : 0;
-	round_fit(&o);
-	if (o.x1 <= o.x0 || o.y1 <= o.y0 || p >> 24 == 0)
+	if (p >> 24 == 0)
 		return;
-	l = limit(im, o.x0 - blur, o.y0 - blur, o.x1 + blur, o.y1 + blur);
+	if (o.x1 <= o.x0 || o.y1 <= o.y0) {
+		if (k->inside)
+			fill_round(im, r, color);
+		return;
+	}
+	round_fit(&o);
+	/* Where it's round the distance to the edge says it well enough,
+	 * unless there's more blur than box. */
+	round = o.any && blur >= 1 && fminf(o.x1 - o.x0, o.y1 - o.y0) > blur *
+	    1.5f;
+	l = k->inside ? limit(im, r->x0, r->y0, r->x1, r->y1) : limit(im, o.x0
+	    - blur * 1.3f, o.y0 - blur * 1.3f, o.x1 + blur * 1.3f, o.y1 + blur
+	    * 1.3f);
 	if (l.x1 <= l.x0 || l.y1 <= l.y0)
 		return;
 	across = xmalloc(sizeof(*across) * (size_t)(l.x1 - l.x0));
 	for (x = l.x0; x < l.x1; x++)
-		across[x - l.x0] = (erff(((float)x + 0.5f - o.x0) / (sigma *
-		    1.41421f)) - erff(((float)x + 0.5f - o.x1) / (sigma *
-		    1.41421f))) / 2;
+		across[x - l.x0] = (erff(((float)x + 0.5f - o.x0) / root) -
+		    erff(((float)x + 0.5f - o.x1) / root)) / 2;
 	for (y = l.y0; y < l.y1; y++) {
 		uint32_t *row = im->px + (size_t)y * (size_t)im->stride;
-		float down = (erff(((float)y + 0.5f - o.y0) / (sigma *
-		    1.41421f)) - erff(((float)y + 0.5f - o.y1) / (sigma *
-		    1.41421f))) / 2;
+		float cy = (float)y + 0.5f, down = (erff((cy - o.y0) / root) -
+		    erff((cy - o.y1) / root)) / 2;
 
 		for (x = l.x0; x < l.x1; x++) {
-			float c = blur < 1 ? inside(&o, x, y) : across[x -
-			    l.x0] * down;
+			float c;
 
-			if (hole && (float)x >= r->x0 + 1 && (float)x < r->x1 - 1 &&
-			    (float)y >= r->y0 + 1 && (float)y < r->y1 - 1) {
-				c *= 1 - inside(r, x, y);
-				if (!r->any) {
+			if (!k->inside && (float)x >= r->x0 + 1 && (float)x <
+			    r->x1 - 1 && (float)y >= r->y0 + 1 && (float)y <
+			    r->y1 - 1 && !r->any) {
+				if (r->x1 - 1 >= (float)l.x1)
+					break;
+				if ((int)r->x1 - 2 > x)
 					x = (int)r->x1 - 2;
-					continue;
-				}
+				continue;
 			}
+			if (blur < 1)
+				c = inside(&o, x, y);
+			else if (round)
+				c = (1 - erff(away(&o, (float)x + 0.5f, cy) /
+				    root)) / 2;
+			else
+				c = across[x - l.x0] * down;
+			c = k->inside ? (1 - c) * inside(r, x, y) : c * (1 -
+			    inside(r, x, y));
 			if (c > 0.003f)
 				row[x] = over(row[x], p, (unsigned)(c * 255));
 		}
 	}
 	free(across);
+}
+
+static uint32_t
+shadow_color(const struct shadow *s, const struct style *st, float opacity)
+{
+	return fainter(s->color == COLOR_CURRENT ? st->color : s->color,
+	    opacity);
+}
+
+static void
+shadows(struct image *im, const struct round *r, const struct style *st,
+    bool inside, float opacity)
+{
+	int i;
+
+	for (i = st->shadow != NULL ? st->shadow->n - 1 : -1; i >= 0; i--)
+		if (st->shadow->s[i].inside == inside)
+			shadow(im, r, &st->shadow->s[i], shadow_color(
+			    &st->shadow->s[i], st, opacity));
+}
+
+/* How far they reach out of what they're for */
+static float
+reach(const struct shadows *s)
+{
+	float most = 0;
+	int i;
+
+	for (i = 0; s != NULL && i < s->n; i++)
+		if (!s->s[i].inside)
+			most = fmaxf(most, s->s[i].blur * 1.3f + fmaxf(
+			    s->s[i].spread, 0) + fmaxf(fabsf(s->s[i].x), fabsf(
+			    s->s[i].y)));
+	return most;
 }
 
 /* ---- Pictures ---- */
@@ -356,6 +429,15 @@ pixels_draw(struct image *im, const uint32_t *px, int w, int h, float x,
 		    (size_t)w;
 		int at = l.x0 < l.x1 ? ((l.x0 - ox) % w + w) % w : 0;
 
+		for (i = l.x0; i < l.x1 && !r->any; at = 0) {
+			int many = l.x1 - i < w - at ? l.x1 - i : w - at;
+
+			over_pixels(row + i, from + at, most, many);
+			i += many;
+		}
+		if (!r->any)
+			continue;
+
 		for (i = l.x0; i < l.x1; i++) {
 			unsigned c = most;
 
@@ -369,13 +451,66 @@ pixels_draw(struct image *im, const uint32_t *px, int w, int h, float x,
 	}
 }
 
+/* Large gradients that aren't simply up or down: they mostly stay the same, and
+ * it takes long to work one out. */
+struct wash {
+	uint32_t *steps, *px;
+	int w, h;
+	float v[9];
+	unsigned used;
+};
+
+static const uint32_t *
+wash_of(const uint32_t *steps, const float *v, bool radial, int w, int h)
+{
+	static struct wash all[6];
+	static unsigned now;
+	struct wash *k = &all[0];
+	size_t size = 1024 * sizeof(*steps);
+	int i, x, y;
+
+	for (i = 0; i < COUNT(all); i++) {
+		if (all[i].px != NULL && all[i].w == w && all[i].h == h &&
+		    memcmp(all[i].v, v, sizeof(all[i].v)) == 0 && memcmp(
+		    all[i].steps, steps, size) == 0) {
+			all[i].used = ++now;
+			return all[i].px;
+		}
+		if (all[i].used < k->used)
+			k = &all[i];
+	}
+	free(k->px);
+	free(k->steps);
+	k->steps = xmalloc(size);
+	memcpy(k->steps, steps, size);
+	memcpy(k->v, v, sizeof(k->v));
+	k->w = w;
+	k->h = h;
+	k->used = ++now;
+	k->px = xmalloc((size_t)w * (size_t)h * 4);
+	for (y = 0; y < h; y++)
+		for (x = 0; x < w; x++) {
+			float a = (float)x + v[0], b = (float)y + v[1], t;
+
+			t = radial ? sqrtf(a * a * v[3] + b * b * v[4]) : a *
+			    v[2] + b * v[3] + 0.5f;
+			if (v[6] != 0) {
+				t = (t - v[5]) / v[6];
+				t -= floorf(t);
+			}
+			k->px[(size_t)y * (size_t)w + (size_t)x] = steps[t <= 0
+			    ? 0 : t >= 1 ? 1023 : (int)(t * 1023)];
+		}
+	return k->px;
+}
+
 static void
 gradient_draw(struct image *im, const struct round *r, const struct gradient *g,
     float x, float y, float w, float h, float opacity)
 {
 	struct limits l = limit(im, r->x0, r->y0, r->x1, r->y1);
 	uint32_t *steps;
-	float at[16], a, dx, dy, len;
+	float at[16], a, dx, dy, len, from = 0, all = 1;
 	int i, k, n = g->n, j;
 
 	/* Where the colors are, from 0 to 1 */
@@ -409,6 +544,13 @@ gradient_draw(struct image *im, const struct round *r, const struct gradient *g,
 		}
 		at[i] = fmaxf(at[i], at[i - 1]);
 	}
+	if (g->again && at[n - 1] > at[0]) {
+		/* What's between the first and the last, over and over */
+		from = at[0];
+		all = at[n - 1] - at[0];
+		for (i = 0; i < n; i++)
+			at[i] = (at[i] - from) / all;
+	}
 	steps = xmalloc(sizeof(*steps) * 1024);
 	for (i = 0, k = 0; i < 1024; i++) {
 		float t = (float)i / 1023, v;
@@ -426,10 +568,45 @@ gradient_draw(struct image *im, const struct round *r, const struct gradient *g,
 			    0), 1));
 		}
 	}
+	if ((g->radial || fabsf(dx) >= 1e-6f) && w * h > 64 * 64 && w * h <
+	    1 << 21 && w < 4096 && h < 4096 && (float)(l.x1 - l.x0) * (float)(
+	    l.y1 - l.y0) > w * h / 3) {
+		float left = floorf(x), high = floorf(y), v[9] = { left + 0.5f -
+		    x - w / 2, high + 0.5f - y - h / 2, dx / len, dy / len, 0,
+		    from, g->again ? all : 0, w, h };
+		int many_w = (int)ceilf(x + w - left), many_h = (int)ceilf(y +
+		    h - high);
+
+		if (g->radial) {
+			v[2] = 1;
+			v[3] = 2 / (w * w);
+			v[4] = 2 / (h * h);
+		}
+		pixels_draw(im, wash_of(steps, v, g->radial, many_w, many_h),
+		    many_w, many_h, left, high, false, false, r, opacity);
+		free(steps);
+		return;
+	}
 	for (k = l.y0; k < l.y1; k++) {
 		uint32_t *row = im->px + (size_t)k * (size_t)im->stride;
 		float v = (float)k + 0.5f - y - h / 2;
 
+		/* Up or down, a row is all the same. */
+		if (!g->radial && fabsf(dx) < 1e-6f && !r->any) {
+			float t = v * dy / len + 0.5f;
+			uint32_t c;
+
+			if (g->again) {
+				t = (t - from) / all;
+				t -= floorf(t);
+			}
+			c = steps[t <= 0 ? 0 : t >= 1 ? 1023 : (int)(t *
+			    1023)];
+			if (l.x1 > l.x0)
+				over_row(row + l.x0, c, (unsigned)(opacity *
+				    255 + 0.5f), l.x1 - l.x0);
+			continue;
+		}
 		for (i = l.x0; i < l.x1; i++) {
 			float u = (float)i + 0.5f - x - w / 2, t, c = opacity;
 
@@ -438,6 +615,10 @@ gradient_draw(struct image *im, const struct round *r, const struct gradient *g,
 				    sqrtf(w * h) * 1.41421f;
 			else
 				t = (u * dx + v * dy) / len + 0.5f;
+			if (g->again) {
+				t = (t - from) / all;
+				t -= floorf(t);
+			}
 			if (r->any)
 				c *= inside(r, i, k);
 			if (c > 0)
@@ -778,7 +959,7 @@ thing(struct image *im, struct sight *s, const struct item *t, float ox,
 		    soft);
 		break;
 	}
-	if (focus) {
+	if (focus && !st->outline_said) {
 		r.x0 -= 1;
 		r.y0 -= 1;
 		r.x1 += 1;
@@ -889,6 +1070,231 @@ clipped(struct image *im, struct sight *s, const struct item *t, float x,
 	free(z.px);
 }
 
+struct sheet_of_paper {
+	struct sheet_of_paper *next;
+	int item, w, h;
+	float x, y;		/* on the page */
+	uint32_t *px;		/* already multiplied by how much is there */
+};
+
+/* One direction of a blur, three times: that's nearly a round one. */
+static void
+blur_lines(uint32_t *px, int n, int step, int lines, int line_step, int by)
+{
+	uint32_t *copy = xmalloc(sizeof(*copy) * (size_t)n);
+	int i, k, line, all = by * 2 + 1;
+
+	for (line = 0; line < lines; line++, px += line_step) {
+		unsigned sum[4] = { 0 };
+
+		for (i = 0; i < n; i++)
+			copy[i] = px[i * step];
+		for (i = 0; i < by && i < n; i++)
+			for (k = 0; k < 4; k++)
+				sum[k] += copy[i] >> k * 8 & 255;
+		for (i = 0; i < n; i++) {
+			uint32_t c = 0;
+
+			for (k = 0; k < 4; k++) {
+				if (i + by < n)
+					sum[k] += copy[i + by] >> k * 8 & 255;
+				if (i - by - 1 >= 0)
+					sum[k] -= copy[i - by - 1] >> k * 8 &
+					    255;
+				c |= sum[k] / (unsigned)all << k * 8;
+			}
+			px[i * step] = c;
+		}
+	}
+	free(copy);
+}
+
+static void
+blur(struct sheet_of_paper *p, float by)
+{
+	int r = (int)(by * 0.94f + 0.5f), i;
+
+	for (i = 0; i < 3 && r > 0; i++) {
+		blur_lines(p->px, p->w, 1, p->h, p->w, r);
+		blur_lines(p->px, p->h, p->w, p->w, 1, r);
+	}
+}
+
+/* Lines under, through and over text */
+static void
+text_lines(struct image *im, const struct item *t, float x, float base,
+    uint32_t color)
+{
+	const struct style *st = t->piece->box->style;
+	float thick = fmaxf(roundf(st->font_size / 15), 1);
+
+	if (st->deco_all & DECO_UNDER)
+		fill(im, x, base + fmaxf(roundf(st->font_size * 0.12f), 1) + 1,
+		    t->w, thick, color);
+	if (st->deco_all & DECO_THROUGH)
+		fill(im, x, base - st->font_size * 0.28f, t->w, thick, color);
+	if (st->deco_all & DECO_OVER)
+		fill(im, x, base - st->font_size * 0.9f, t->w, thick, color);
+}
+
+/* A blurred copy of some letters: how much of each pixel it covers. Pages move
+ * all the time, and mostly these stay the same, so they're kept. */
+struct haze {
+	char *text;
+	int n;
+	const struct faces *faces;
+	float size, letter, wide, blur, thick;
+	int turn, shift, lines;
+	bool bold, italic, mono;
+	int x, y, w, h;			/* from where the text begins */
+	uint8_t *px;
+	unsigned used;
+};
+
+/* One direction of a blur, over whole rows of bytes */
+static void
+haze_blur(uint8_t *px, int w, int h, int by)
+{
+	unsigned *sum = xcalloc((size_t)w, sizeof(*sum));
+	uint8_t *copy = xmalloc((size_t)w * (size_t)h);
+	unsigned all = (unsigned)by * 2 + 1, part = (1u << 24) / all + 1;
+	int x, y;
+
+	memcpy(copy, px, (size_t)w * (size_t)h);
+	for (y = 0; y < h; y++) {
+		const uint8_t *from = copy + (size_t)y * (size_t)w;
+		uint8_t *to = px + (size_t)y * (size_t)w;
+		unsigned s = 0;
+
+		for (x = 0; x < by && x < w; x++)
+			s += from[x];
+		for (x = 0; x < w; x++) {
+			s += x + by < w ? from[x + by] : 0;
+			s -= x - by - 1 >= 0 ? from[x - by - 1] : 0;
+			to[x] = (uint8_t)((uint64_t)s * part >> 24);
+		}
+	}
+	memcpy(copy, px, (size_t)w * (size_t)h);
+	for (y = 0; y < by && y < h; y++)
+		for (x = 0; x < w; x++)
+			sum[x] += copy[(size_t)y * (size_t)w + (size_t)x];
+	for (y = 0; y < h; y++) {
+		const uint8_t *in = y + by < h ? copy + (size_t)(y + by) *
+		    (size_t)w : NULL, *out = y - by - 1 >= 0 ? copy +
+		    (size_t)(y - by - 1) * (size_t)w : NULL;
+		uint8_t *to = px + (size_t)y * (size_t)w;
+
+		for (x = 0; x < w; x++) {
+			sum[x] += in != NULL ? in[x] : 0;
+			sum[x] -= out != NULL ? out[x] : 0;
+			to[x] = (uint8_t)((uint64_t)sum[x] * part >> 24);
+		}
+	}
+	free(copy);
+	free(sum);
+}
+
+/* The one for a piece of text that begins that many quarters of a pixel after
+ * a whole one, or NULL if it would be huge */
+static const struct haze *
+haze_of(const struct item *t, const char *p, float blur, int shift)
+{
+	static struct haze all[128];
+	static unsigned now;
+	const struct piece *q = t->piece;
+	const struct style *st = q->box->style;
+	struct haze want = { .n = q->len, .faces = st->faces, .size =
+	    st->font_size, .letter = st->letter.word == W_length ?
+	    st->letter.px : 0, .wide = t->w, .blur = blur, .turn =
+	    letters_turn(), .shift = shift, .lines = st->deco_all, .bold =
+	    st->bold, .italic = st->italic, .mono = st->mono }, *h = &all[0];
+	float more = ceilf(blur * 1.5f) + ceilf(st->font_size);
+	struct image a;
+	int i, by = (int)(blur / 2 * 0.94f + 0.5f);
+
+	for (i = 0; i < COUNT(all); i++) {
+		struct haze *k = &all[i];
+
+		if (k->text != NULL && k->n == want.n && k->faces == want.faces
+		    && k->size == want.size && k->letter == want.letter &&
+		    k->wide == want.wide && k->blur == want.blur && k->turn ==
+		    want.turn && k->shift == want.shift && k->lines ==
+		    want.lines && k->bold == want.bold && k->italic ==
+		    want.italic && k->mono == want.mono && memcmp(k->text, p,
+		    (size_t)want.n) == 0) {
+			k->used = ++now;
+			return k;
+		}
+		if (k->used < h->used)
+			h = k;
+	}
+	want.x = -(int)more;
+	want.y = -(int)(more + ceilf(st->font_size / 2));
+	a.w = a.stride = (int)ceilf(t->w) - want.x * 2;
+	a.h = (int)more - want.y;
+	if (a.w > 4000 || a.h > 2000 || a.w * a.h > 1 << 21)
+		return NULL;
+	a.px = xcalloc((size_t)a.w * (size_t)a.h, 4);
+	font_draw(&a, (float)shift / 4 - (float)want.x, (float)-want.y, p,
+	    q->len, st, 0xffffffff);
+	text_lines(&a, t, (float)shift / 4 - (float)want.x, (float)-want.y,
+	    0xffffffff);
+	want.w = a.w;
+	want.h = a.h;
+	want.px = xmalloc((size_t)a.w * (size_t)a.h);
+	for (i = 0; i < a.w * a.h; i++)
+		want.px[i] = (uint8_t)(a.px[i] >> 24);
+	free(a.px);
+	for (i = 0; i < 3 && by > 0; i++)
+		haze_blur(want.px, want.w, want.h, by);
+	free(h->text);
+	free(h->px);
+	want.text = xstrndup(p, (size_t)want.n);
+	want.used = ++now;
+	*h = want;
+	return h;
+}
+
+/* The shadows of letters: the same letters, blurred */
+static void
+glow(struct image *im, const struct item *t, float x, float base, const char *p)
+{
+	const struct style *st = t->piece->box->style;
+	int i, u, v;
+
+	for (i = st->glow->n - 1; i >= 0; i--) {
+		const struct shadow *k = &st->glow->s[i];
+		uint32_t c, color = shadow_color(k, st, t->opacity);
+		float gx = x + k->x, gy = base + k->y, left;
+		const struct haze *h;
+		int x0, y0;
+
+		if (color >> 24 == 0)
+			continue;
+		left = floorf(gx + 0.125f);
+		h = k->blur < 1 || fabsf(gx) > 1e6f || fabsf(gy) > 1e6f ? NULL :
+		    haze_of(t, p, k->blur, (int)((gx + 0.125f - left) * 4));
+		if (h == NULL) {
+			font_draw(im, gx, gy, p, t->piece->len, st, color);
+			text_lines(im, t, gx, gy, color);
+			continue;
+		}
+		x0 = (int)left + h->x;
+		y0 = (int)roundf(gy) + h->y;
+		c = premultiply(color);
+		for (v = y0 < 0 ? -y0 : 0; v < h->h && y0 + v < im->h; v++) {
+			uint32_t *row = im->px + (size_t)(y0 + v) *
+			    (size_t)im->stride + x0;
+			const uint8_t *from = h->px + (size_t)v * (size_t)h->w;
+
+			for (u = x0 < 0 ? -x0 : 0; u < h->w && x0 + u < im->w;
+			    u++)
+				if (from[u] != 0)
+					row[u] = over(row[u], c, from[u]);
+		}
+	}
+}
+
 static void
 text(struct image *im, struct sight *s, const struct item *t, float ox,
     float oy)
@@ -907,6 +1313,8 @@ text(struct image *im, struct sight *s, const struct item *t, float ox,
 			fill(im, x + font_width(p, from, st), base - up,
 			    font_width(p + from, to - from, st), high,
 			    s->range[i].color);
+	if (st->glow != NULL)
+		glow(im, t, x, base, p);
 	if (c >> 24 < 8 && st->clip_from != NULL)
 		clipped(im, s, t, x, base, p);
 	else
@@ -914,20 +1322,9 @@ text(struct image *im, struct sight *s, const struct item *t, float ox,
 	if (q->dots)
 		font_draw(im, x + font_width(p, q->len, st), base,
 		    "\xe2\x80\xa6", 3, st, c);
-	if (st->deco_all != 0) {
-		float thick = fmaxf(roundf(st->font_size / 15), 1);
-		uint32_t d = fainter(st->deco_color, t->opacity);
-
-		if (st->deco_all & DECO_UNDER)
-			fill(im, x, base + fmaxf(roundf(st->font_size * 0.12f),
-			    1) + 1, t->w, thick, d);
-		if (st->deco_all & DECO_THROUGH)
-			fill(im, x, base - st->font_size * 0.28f, t->w, thick,
-			    d);
-		if (st->deco_all & DECO_OVER)
-			fill(im, x, base - st->font_size * 0.9f, t->w, thick,
-			    d);
-	}
+	if (st->deco_all != 0)
+		text_lines(im, t, x, base, fainter(st->deco_color,
+		    t->opacity));
 }
 
 /* ---- The page ---- */
@@ -943,13 +1340,15 @@ item_draw(struct image *im, struct sight *s, const struct item *t)
 	    floorf(t->clip[3] + oy + 0.5f));
 	struct image part;
 	struct round r;
-	float w = t->w, h = t->h;
+	float w = t->w, h = t->h, far;
+	int i;
 
 	if (l.x1 <= l.x0 || l.y1 <= l.y0)
 		return;
-	if (t->kind != ITEM_MARK && !st->shadow.on && (t->y + oy > (float)l.y1 +
-	    40 || t->y + h + oy < (float)l.y0 - 40 || t->x + ox > (float)l.x1 +
-	    40 || t->x + w + ox < (float)l.x0 - 40))
+	far = 40 + reach(t->kind == ITEM_TEXT ? st->glow : st->shadow);
+	if (t->kind != ITEM_MARK && (t->y + oy > (float)l.y1 + far || t->y + h
+	    + oy < (float)l.y0 - far || t->x + ox > (float)l.x1 + far || t->x +
+	    w + ox < (float)l.x0 - far))
 		return;
 	part = (struct image){ im->px + (size_t)l.y0 * (size_t)im->stride +
 	    l.x0, l.x1 - l.x0, l.y1 - l.y0, im->stride };
@@ -978,14 +1377,26 @@ item_draw(struct image *im, struct sight *s, const struct item *t)
 			    st->border_style, t->opacity);
 			break;
 		}
-		if (st->shadow.on)
-			shadow(&part, &r, st->shadow.x, st->shadow.y,
-			    st->shadow.spread, st->shadow.blur, fainter(
-			    st->shadow.color, t->opacity), true);
+		shadows(&part, &r, st, false, t->opacity);
 		background(&part, s, st, &r, t->x + ox + t->box->border[LEFT],
 		    t->y + oy + t->box->border[TOP], w - t->box->border[LEFT] -
 		    t->box->border[RIGHT], h - t->box->border[TOP] -
 		    t->box->border[BOTTOM], t->opacity);
+		if (st->shadow != NULL) {
+			struct round in = r;
+
+			in.x0 += t->box->border[LEFT];
+			in.y0 += t->box->border[TOP];
+			in.x1 -= t->box->border[RIGHT];
+			in.y1 -= t->box->border[BOTTOM];
+			for (i = 0; i < 4; i++)
+				in.r[i] = fmaxf(in.r[i] - fmaxf(t->box->border[
+				    i < 2 ? TOP : BOTTOM], t->box->border[i ==
+				    0 || i == 3 ? LEFT : RIGHT]), 0);
+			round_fit(&in);
+			if (in.x1 > in.x0 && in.y1 > in.y0)
+				shadows(&part, &in, st, true, t->opacity);
+		}
 		borders(&part, &r, t->box->border, st->border_color,
 		    st->border_style, t->opacity);
 		if (st->outline_said && st->outline_style != W_none &&
@@ -1020,13 +1431,6 @@ item_draw(struct image *im, struct sight *s, const struct item *t)
 /* ---- Parts that are drawn on their own ----
  * Everything here draws on something that's there already, so how much of that
  * can still be seen is found by drawing twice: on black, and on white. */
-
-struct sheet_of_paper {
-	struct sheet_of_paper *next;
-	int item, w, h;
-	float x, y;		/* on the page */
-	uint32_t *px;		/* already multiplied by how much is there */
-};
 
 static void items_draw(struct image *im, struct sight *s, int from, int to);
 
@@ -1076,60 +1480,14 @@ space_of(const struct layout *l, int from, int to, float *r)
 		}
 		if (t->kind == ITEM_SHUT)
 			continue;
-		if (t->kind == ITEM_BOX && t->box->style->shadow.on) {
-			const struct style *st = t->box->style;
-
-			more += st->shadow.blur + fmaxf(st->shadow.spread, 0) +
-			    fmaxf(fabsf(st->shadow.x), fabsf(st->shadow.y));
-		} else if (t->kind == ITEM_TEXT || t->kind == ITEM_MARK)
+		if (t->kind == ITEM_BOX)
+			more += reach(t->box->style->shadow);
+		else if (t->kind == ITEM_TEXT || t->kind == ITEM_MARK)
 			more = t->box->style->font_size * (t->kind == ITEM_MARK
-			    ? 3 : 1);
+			    ? 3 : 1) + reach(t->box->style->glow);
 		wider(r, fmaxf(t->x - more, t->clip[0]), fmaxf(t->y - more,
 		    t->clip[1]), fminf(t->x + t->w + more, t->clip[2]),
 		    fminf(t->y + t->h + more, t->clip[3]));
-	}
-}
-
-/* One direction of a blur, three times: that's nearly a round one. */
-static void
-blur_lines(uint32_t *px, int n, int step, int lines, int line_step, int by)
-{
-	uint32_t *copy = xmalloc(sizeof(*copy) * (size_t)n);
-	int i, k, line, all = by * 2 + 1;
-
-	for (line = 0; line < lines; line++, px += line_step) {
-		unsigned sum[4] = { 0 };
-
-		for (i = 0; i < n; i++)
-			copy[i] = px[i * step];
-		for (i = 0; i < by && i < n; i++)
-			for (k = 0; k < 4; k++)
-				sum[k] += copy[i] >> k * 8 & 255;
-		for (i = 0; i < n; i++) {
-			uint32_t c = 0;
-
-			for (k = 0; k < 4; k++) {
-				if (i + by < n)
-					sum[k] += copy[i + by] >> k * 8 & 255;
-				if (i - by - 1 >= 0)
-					sum[k] -= copy[i - by - 1] >> k * 8 &
-					    255;
-				c |= sum[k] / (unsigned)all << k * 8;
-			}
-			px[i * step] = c;
-		}
-	}
-	free(copy);
-}
-
-static void
-blur(struct sheet_of_paper *p, float by)
-{
-	int r = (int)(by * 0.94f + 0.5f), i;
-
-	for (i = 0; i < 3 && r > 0; i++) {
-		blur_lines(p->px, p->w, 1, p->h, p->w, r);
-		blur_lines(p->px, p->h, p->w, p->w, 1, r);
 	}
 }
 
@@ -1598,6 +1956,25 @@ group_draw(struct image *im, struct sight *s, int item)
 	if (many < 1)
 		many = 1;
 	down = 1 / (float)many;
+	x = g->back[4] - ox - p->x;
+	y = g->back[5] - oy - p->y;
+	/* Only moved, by whole pixels */
+	if (g->back[0] == 1 && g->back[1] == 0 && g->back[2] == 0 && g->back[3]
+	    == 1 && x == floorf(x) && y == floorf(y) && fabsf(x) < 1e6f &&
+	    fabsf(y) < 1e6f) {
+		k = (int)x;
+		many = (int)y;
+		lim.x0 = lim.x0 > -k ? lim.x0 : -k;
+		lim.x1 = lim.x1 < p->w - k ? lim.x1 : p->w - k;
+		lim.y0 = lim.y0 > -many ? lim.y0 : -many;
+		lim.y1 = lim.y1 < p->h - many ? lim.y1 : p->h - many;
+		for (py = lim.y0; py < lim.y1 && lim.x1 > lim.x0; py++)
+			over_pixels(im->px + (size_t)py * (size_t)im->stride +
+			    lim.x0, p->px + (size_t)(py + many) * (size_t)p->w +
+			    lim.x0 + k, (unsigned)(g->opacity * 255 + 0.5f),
+			    lim.x1 - lim.x0);
+		return;
+	}
 	for (py = lim.y0; py < lim.y1; py++) {
 		uint32_t *to = im->px + (size_t)py * (size_t)im->stride;
 

@@ -4,19 +4,22 @@
 #define PAGE_H
 
 #include "edit.h"
+#include "letters.h"
 #include "net.h"
 #include "paint.h"
 #include "picture.h"
 #include "motion.h"
 
-/* A picture or a style sheet. It's kept for a while after it was used. */
+/* A picture, a style sheet or a font. It's kept for a while after it was used. */
 struct entry {
 	char *url;
 	struct picture *pic;
 	char *text;		/* of a style sheet */
 	size_t len;
 	char *base;		/* where the sheet came from in the end */
-	bool css, loading, failed;
+	struct typeface *font;
+	int what;		/* WHAT_CSS and so on */
+	bool loading, failed;
 	bool given_up;		/* it can still come, but who knows */
 	int uses;
 	int64_t when;
@@ -24,7 +27,8 @@ struct entry {
 	struct entry *next;
 };
 
-enum { WHAT_PAGE, WHAT_CSS, WHAT_PICTURE, WHAT_ASK = 50 };
+enum { PAGE_BAR = 12 };		/* the scroll bar of a tall page */
+enum { WHAT_PAGE, WHAT_CSS, WHAT_PICTURE, WHAT_FONT, WHAT_ASK = 50 };
 
 struct slot {			/* a place where a style sheet goes */
 	struct entry *entry;	/* or NULL for a <style> */
@@ -74,6 +78,8 @@ struct page {
 	struct entry **used;
 	int nused, used_room;
 	struct arena styles;
+	struct typecase *letters;
+	struct sheet *own_faces;	/* fonts that scripts brought */
 	struct layout *layout;
 	struct surround around;
 	bool need_style, need_layout, need_draw;
@@ -102,6 +108,8 @@ struct page {
 	int refreshed;
 
 	float zoom, w, h, x, y;	/* the window's part, and where it's at */
+	float wide, bar;	/* that and the scroll bar; how wide that is */
+	bool barred;		/* there is one now */
 	char *want;		/* the #part to go to */
 	struct node *focus, *hover, *pressed;
 	struct spot sel_a, sel_b;	/* where it began and where it is */
@@ -188,6 +196,7 @@ void page_nodes(struct page *p, struct node *in);	/* new from HTML */
 void page_sheet(struct page *p, struct node *n);	/* <style>, <link> */
 void page_sheet_text(struct page *p, struct node *n, const char *text);
 const char *page_sheet_said(const struct page *p, const struct node *n);
+void page_faces(struct page *p, const char *css);
 void page_svg(struct page *p, struct node *n);
 void page_gone(struct page *p, struct node *n);
 void page_retitle(struct page *p);

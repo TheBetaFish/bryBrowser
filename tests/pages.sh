@@ -79,6 +79,17 @@ at "selectors" 'div:nth-child(2n){width:10px}div:not(.a):has(b){width:30px}
 <div><b></b>' "0 0 0 400 20" "1 0 20 20 20" "2 0 40 30 20"
 at "which rule counts more" '#x{width:10px}div.a{width:20px}
 div{width:30px!important}</style><div id=x class=a></div>' "0 0 0 30 20"
+at "a button is as wide as its text, or as it's told" 'button{display:block;
+border:0;padding:0;font:10px/20px monospace}div{height:auto}
+b{display:block;width:30px}</style><button><b>x</b></button>
+<button style="width:100%">x</button><button style="width:70px">x' \
+    "0 0 0 30 20" "1 0 20 400 20" "2 0 40 70 20"
+at "a page that moves, and one whose text comes along" \
+    '@media (prefers-reduced-motion:reduce){div{width:9px}}
+@media (scripting:enabled){div{width:30px}}</style><div>' "0 0 0 30 20"
+at "a font given all at once keeps its line height" 'div{height:auto;
+font:14px/28px monospace}i{font:inherit}</style><div><i>a</i></div>' \
+    "0 0 0 400 28"
 at "a table" 'td{width:50px;padding:0}table{border-spacing:0}</style>
 <table><tr><td><div></div><td rowspan=2><tr><td><div></div></table>' \
     "0 0 0 100 40"

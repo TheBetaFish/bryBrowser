@@ -5,6 +5,7 @@
 #include "cssint.h"
 #include "motion.h"
 #include "colors.h"
+#include "letters.h"
 #include "usual.h"
 
 #include <math.h>
@@ -848,6 +849,7 @@ css_gradient(const struct style *st, struct span s, struct gradient *g)
 		old = true;
 	}
 	if (starts(s.s, "repeating-") && s.n > 10) {
+		g->again = true;
 		s.s += 10;
 		s.n -= 10;
 	}
@@ -1166,15 +1168,25 @@ call_font_size(struct ctx *c, const struct prop *p, struct span v)
 static bool
 call_font_weight(struct ctx *c, const struct prop *p, struct span v)
 {
+	int was = c->parent->weight, w;
+
 	(void)p;
-	if (span_is(v, "bold") || span_is(v, "bolder"))
-		c->st->bold = true;
-	else if (span_is(v, "normal") || span_is(v, "lighter"))
-		c->st->bold = false;
-	else if (v.n > 0 && is_digit(*v.s))
-		c->st->bold = atoi(v.s) >= 600;
+	if (span_is(v, "bold"))
+		w = 700;
+	else if (span_is(v, "normal"))
+		w = 400;
+	else if (span_is(v, "bolder"))
+		w = was < 350 ? 400 : was < 550 ? 700 : 900;
+	else if (span_is(v, "lighter"))
+		w = was < 550 ? 100 : was < 750 ? 400 : 700;
+	else if (v.n > 0 && v.n < 9 && is_digit(*v.s))
+		w = atoi(v.s);
 	else
 		return false;
+	if (w < 1 || w > 1000)
+		return false;
+	c->st->weight = w;
+	c->st->bold = w >= 600;
 	return true;
 }
 
@@ -1207,6 +1219,7 @@ call_font_family(struct ctx *c, const struct prop *p, struct span v)
 	(void)p;
 	c->st->mono = false;
 	c->st->icons = false;
+	c->st->family = arena_text(c->a, v.s, v.n);
 	while (span_next(&v, &one, ',')) {
 		char *name = css_string(one);
 		bool known = same(name, "sans-serif") || same(name, "serif") ||
@@ -1260,6 +1273,7 @@ call_font(struct ctx *c, const struct prop *p, struct span v)
 
 	(void)p;
 	c->st->bold = c->st->italic = false;
+	c->st->weight = 400;
 	c->st->line_height = word_len(W_normal);
 	while (span_next(&v, &one, ' ')) {
 		const char *slash;
@@ -1684,43 +1698,66 @@ call_background(struct ctx *c, const struct prop *p, struct span v)
 	return true;
 }
 
+static const struct shadows *
+shadows_of(const struct prop *p, const struct style *st)
+{
+	return *(const struct shadows *const *)((const char *)st + p->at);
+}
+
+static struct shadows *
+shadows_new(struct arena *a, int n)
+{
+	struct shadows *s = arena_get(a, sizeof(*s) + sizeof(s->s[0]) *
+	    (size_t)n);
+
+	s->n = n;
+	return s;
+}
+
+/* box-shadow and text-shadow */
 static bool
 call_shadow(struct ctx *c, const struct prop *p, struct span v)
 {
-	struct span one, piece;
+	struct span all = v, one, piece;
+	struct shadows *s;
+	const struct shadows **to = (const struct shadows **)((char *)c->st +
+	    p->at);
+	int n = 0;
 
-	(void)p;
-	c->st->shadow.on = false;
-	if (span_is(v, "none"))
+	if (span_is(v, "none")) {
+		*to = NULL;
 		return true;
-	while (span_next(&v, &one, ',')) {
-		float n[4] = { 0 };
-		uint32_t color = COLOR_CURRENT;
-		bool inner = false;
-		struct len l;
-		int k = 0;
-
-		while (span_next(&one, &piece, ' ')) {
-			if (span_is(piece, "inset"))
-				inner = true;
-			else if (k < 4 && css_length_in(c->st, c->around,
-			    piece, &l))
-				n[k++] = l.px;
-			else
-				color_read(piece, COLOR_CURRENT, c->dark,
-				    &color, 0);
-		}
-		if (inner || k < 2 || (color >> 24) == 0 ||
-		    (color == COLOR_CURRENT && false))
-			continue;
-		c->st->shadow.on = true;
-		c->st->shadow.x = n[0];
-		c->st->shadow.y = n[1];
-		c->st->shadow.blur = fminf(fmaxf(n[2], 0), 200);
-		c->st->shadow.spread = n[3];
-		c->st->shadow.color = color;
-		break;
 	}
+	while (span_next(&all, &one, ','))
+		n++;
+	if (n == 0 || n > 200)
+		return false;
+	s = shadows_new(c->a, n);
+	for (n = 0; span_next(&v, &one, ','); n++) {
+		float x[4] = { 0 };
+		struct shadow *k = &s->s[n];
+		struct len l;
+		int i = 0;
+
+		k->color = COLOR_CURRENT;
+		while (span_next(&one, &piece, ' ')) {
+			if (span_is(piece, "inset") && !p->handed_down)
+				k->inside = true;
+			else if (i < 4 && css_length_in(c->st, c->around,
+			    piece, &l))
+				x[i++] = l.px;
+			else if (!color_read(piece, COLOR_CURRENT, c->dark,
+			    &k->color, 0))
+				return false;
+		}
+		if (i < 2 || (p->handed_down && i > 3) || x[2] < 0)
+			return false;
+		k->x = x[0];
+		k->y = x[1];
+		k->blur = fminf(x[2], 300);
+		k->spread = x[3];
+	}
+	*to = s;
 	return true;
 }
 
@@ -2240,7 +2277,7 @@ static const struct prop props[] = {
 	TEXT("-webkit-clip-path", clip_path),
 	CALL("font-size", font_size, true, call_font_size, NULL, true),
 	CALL("font", font_size, true, call_font, NULL, true),
-	CALL("font-weight", bold, true, call_font_weight, NULL, false),
+	CALL("font-weight", weight, true, call_font_weight, NULL, false),
 	CALL("font-style", italic, true, call_font_style, NULL, false),
 	CALL("font-family", mono, true, call_font_family, NULL, false),
 	CALL("line-height", line_height, true, call_line_height, NULL, false),
@@ -2416,6 +2453,7 @@ static const struct prop props[] = {
 	TEXT("background-repeat", bg_repeats),
 	PARTS("background", call_background, NULL),
 	CALL("box-shadow", shadow, false, call_shadow, NULL, false),
+	CALL("text-shadow", glow, true, call_shadow, NULL, false),
 	CALL("outline", outline_width, false, call_outline, NULL, false),
 	CALL("outline-width", outline_width, false, call_outline, "w", false),
 	CALL("outline-style", outline_style, false, call_outline, "s", false),
@@ -2558,6 +2596,7 @@ first_make(void)
 	s->valign = W_baseline;
 	s->z_auto = true;
 	s->font_size = 16;
+	s->weight = 400;
 	s->opacity = s->shrink = 1;
 	s->color = 0xff000000;
 	s->deco_color = s->fill = COLOR_CURRENT;
@@ -2595,6 +2634,9 @@ inherit(struct style *st, const struct style *parent)
 			memcpy((char *)st + props[i].at, (const char *)parent +
 			    props[i].at, props[i].size);
 	st->icons = parent->icons;
+	st->bold = parent->bold;
+	st->family = parent->family;
+	st->faces = parent->faces;
 	st->spacing_y = parent->spacing_y;
 	st->vars = parent->vars;
 	st->deco_all = parent->deco_all;
@@ -2614,12 +2656,17 @@ set_from(struct ctx *c, const struct prop *p, const struct style *from)
 			c->st->z_auto = from->z_auto;
 		else if (p->call == call_font) {
 			c->st->bold = from->bold;
+			c->st->weight = from->weight;
+			c->st->family = from->family;
 			c->st->italic = from->italic;
 			c->st->mono = from->mono;
 			c->st->icons = from->icons;
 			c->st->line_height = from->line_height;
-		} else if (p->call == call_font_family)
+		} else if (p->call == call_font_family) {
 			c->st->icons = from->icons;
+			c->st->family = from->family;
+		} else if (p->call == call_font_weight)
+			c->st->bold = from->bold;
 		else if (p->call == call_origin)
 			c->st->origin_y = from->origin_y;
 		else if (p->call == call_transform) {
@@ -2808,9 +2855,12 @@ css_font(const char *text, struct style *to)
 	first_make();
 	*to = first_style;
 	r = set(&c, css_property(intern("font", 4)), (struct span){ text, strlen(text) });
-	arena_free(&a);
 	if (!r)
 		*to = was;
+	else
+		to->faces = faces_for(to->family, to->weight, to->italic);
+	to->family = NULL;		/* it goes away */
+	arena_free(&a);
 	return r;
 }
 
@@ -2988,7 +3038,11 @@ struct job {
 static void
 apply(struct ctx *c, const struct decl *d, bool early)
 {
-	if (d->custom || props[d->prop].early != early)
+	float size = c->st->font_size;
+
+	/* font is more than the size, and all that has its turn later. */
+	if (d->custom || (props[d->prop].early != early && props[d->prop].call
+	    != call_font))
 		return;
 	if (d->has_var) {
 		struct buf b = { 0 };
@@ -3005,9 +3059,10 @@ apply(struct ctx *c, const struct decl *d, bool early)
 			set(c, d->prop, (struct span){ p, (size_t)(end - p) });
 		}
 		buf_free(&b);
-		return;
-	}
-	set(c, d->prop, span_of(d->value));
+	} else
+		set(c, d->prop, span_of(d->value));
+	if (!early)
+		c->st->font_size = size;
 }
 
 static void
@@ -3295,8 +3350,6 @@ finish(struct ctx *c, const struct node *n, bool pseudo)
 	}
 	if (s->bg == COLOR_CURRENT)
 		s->bg = s->color;
-	if (s->shadow.color == COLOR_CURRENT)
-		s->shadow.color = s->color;
 	s->inline_level = s->display == W_inline || s->display ==
 	    W_inline_block || s->display == W_inline_flex ||
 	    s->display == W_inline_grid || s->display == W_inline_table;
@@ -3763,14 +3816,19 @@ css_value(const struct style *st, const char *name, float zoom,
 		number_say(b, st->font_size / zoom);
 		buf_str(b, "px");
 	} else if (p->call == call_font_weight)
-		buf_str(b, st->bold ? "700" : "400");
+		buf_printf(b, "%d", st->weight);
 	else if (p->call == call_font_style)
 		buf_str(b, st->italic ? "italic" : "normal");
 	else if (p->call == call_font_family)
-		buf_str(b, st->mono ? "monospace" : "sans-serif");
-	else if (p->call == call_line_height)
-		len_say(b, st->line_height, zoom);
-	else if (p->call == call_border_width) {
+		buf_str(b, st->family != NULL ? st->family : "sans-serif");
+	else if (p->call == call_line_height) {
+		if (st->line_height.word == W_auto) {
+			number_say(b, st->line_height.px * st->font_size /
+			    zoom);
+			buf_str(b, "px");
+		} else
+			len_say(b, st->line_height, zoom);
+	} else if (p->call == call_border_width) {
 		i = p->words[0] - '0';
 		number_say(b, st->border_style[i] == W_none ||
 		    st->border_style[i] == W_hidden ? 0 : st->border_width[i] /
@@ -3800,15 +3858,21 @@ css_value(const struct style *st, const char *name, float zoom,
 		else
 			buf_str(b, "auto");
 	} else if (p->call == call_shadow) {
-		if (!st->shadow.on)
-			buf_str(b, "none");
-		else {
-			color_say(b, st, st->shadow.color);
-			buf_printf(b, " %gpx %gpx %gpx %gpx", (double)(
-			    st->shadow.x / zoom), (double)(st->shadow.y /
-			    zoom), (double)(st->shadow.blur / zoom), (double)(
-			    st->shadow.spread / zoom));
+		const struct shadows *s = shadows_of(p, st);
+
+		for (i = 0; s != NULL && i < s->n; i++) {
+			const struct shadow *k = &s->s[i];
+
+			buf_str(b, i > 0 ? ", " : "");
+			color_say(b, st, k->color);
+			buf_printf(b, " %gpx %gpx %gpx", (double)(k->x / zoom),
+			    (double)(k->y / zoom), (double)(k->blur / zoom));
+			if (!p->handed_down)
+				buf_printf(b, " %gpx%s", (double)(k->spread /
+				    zoom), k->inside ? " inset" : "");
 		}
+		if (s == NULL)
+			buf_str(b, "none");
 	} else if ((p->call == call_sides || p->call == call_pair ||
 	    p->call == call_same || p->call == call_radius) && p->words !=
 	    NULL) {
@@ -3937,6 +4001,12 @@ color_at(const struct prop *p, const struct style *st)
 	return c == COLOR_CURRENT ? st->color : c;
 }
 
+static uint32_t
+shadow_color(const struct shadow *s, const struct style *st)
+{
+	return s->color == COLOR_CURRENT ? st->color : s->color;
+}
+
 bool
 css_differs(int i, const struct style *a, const struct style *b)
 {
@@ -3965,11 +4035,23 @@ css_differs(int i, const struct style *a, const struct style *b)
 				return true;
 		return false;
 	}
-	if (p->call == call_shadow)
-		return a->shadow.on != b->shadow.on || (a->shadow.on &&
-		    (a->shadow.x != b->shadow.x || a->shadow.y != b->shadow.y ||
-		    a->shadow.blur != b->shadow.blur || a->shadow.spread !=
-		    b->shadow.spread || a->shadow.color != b->shadow.color));
+	if (p->call == call_shadow) {
+		const struct shadows *s = shadows_of(p, a), *u = shadows_of(p,
+		    b);
+		int k;
+
+		if (s == NULL || u == NULL || s->n != u->n)
+			return s != u;
+		for (k = 0; k < s->n; k++) {
+			const struct shadow *x = &s->s[k], *y = &u->s[k];
+
+			if (x->x != y->x || x->y != y->y || x->blur != y->blur
+			    || x->spread != y->spread || x->inside != y->inside
+			    || shadow_color(x, a) != shadow_color(y, b))
+				return true;
+		}
+		return false;
+	}
 	return p->size > 0 && memcmp((const char *)a + p->at, (const char *)b +
 	    p->at, p->size) != 0;
 }
@@ -3986,6 +4068,19 @@ css_take(struct arena *a, int i, struct style *to, const struct style *from)
 		*(uint32_t *)((char *)to + p->at) = color_at(p, from);
 	if (s != NULL)
 		s = arena_text(a, s, strlen(s));
+	if ((p->call == call_font_family || p->call == call_font) &&
+	    from->family != NULL)
+		to->family = arena_text(a, from->family, strlen(from->family));
+	if (p->call == call_shadow && shadows_of(p, from) != NULL) {
+		const struct shadows *had = shadows_of(p, from);
+		struct shadows *copy = shadows_new(a, had->n);
+		int k;
+
+		memcpy(copy->s, had->s, sizeof(had->s[0]) * (size_t)had->n);
+		for (k = 0; k < had->n; k++)
+			copy->s[k].color = shadow_color(&had->s[k], from);
+		*(const struct shadows **)((char *)to + p->at) = copy;
+	}
 	if (p->call == call_transform)
 		to->transform = s;
 	else if (p->kind == K_TEXT)
@@ -4192,27 +4287,44 @@ mix(struct ctx *c, int i, const struct style *a, const struct style *b,
 		return true;
 	}
 	if (p->call == call_shadow) {
-		struct style none = *(a->shadow.on ? a : b);
+		const struct shadows *k[2] = { shadows_of(p, a), shadows_of(p,
+		    b) };
+		struct shadows *new;
+		int m, n = k[0] != NULL ? k[0]->n : 0;
 
-		none.shadow.color &= 0xffffff;
-		none.shadow.x = none.shadow.y = none.shadow.blur =
-		    none.shadow.spread = 0;
-		if (!a->shadow.on && !b->shadow.on)
+		if (k[1] != NULL && k[1]->n > n)
+			n = k[1]->n;
+		if (n == 0)
 			return false;
-		if (!a->shadow.on)
-			a = &none;
-		if (!b->shadow.on)
-			b = &none;
-		st->shadow.on = true;
-#define MIX(f) st->shadow.f = a->shadow.f + (b->shadow.f - a->shadow.f) * t
-		MIX(x);
-		MIX(y);
-		MIX(blur);
-		MIX(spread);
+		new = shadows_new(c->a, n);
+		for (m = 0; m < n; m++) {
+			struct shadow q[2] = { { 0 } };
+			int j;
+
+			for (j = 0; j < 2; j++)
+				if (k[j] != NULL && m < k[j]->n) {
+					q[j] = k[j]->s[m];
+					q[j].color = shadow_color(&q[j], j == 0
+					    ? a : b);
+				}
+			for (j = 0; j < 2; j++)
+				if (k[j] == NULL || m >= k[j]->n) {
+					q[j].inside = q[!j].inside;
+					q[j].color = q[!j].color & 0xffffff;
+				}
+			if (q[0].inside != q[1].inside)
+				return false;
+#define MIX(f) new->s[m].f = q[0].f + (q[1].f - q[0].f) * t
+			MIX(x);
+			MIX(y);
+			MIX(blur);
+			MIX(spread);
 #undef MIX
-		st->shadow.blur = fmaxf(st->shadow.blur, 0);
-		st->shadow.color = color_mix(a->shadow.color, b->shadow.color,
-		    t);
+			new->s[m].blur = fmaxf(new->s[m].blur, 0);
+			new->s[m].inside = q[0].inside;
+			new->s[m].color = color_mix(q[0].color, q[1].color, t);
+		}
+		*(const struct shadows **)to = new;
 		return true;
 	}
 	s = text_of(p, a);
@@ -4297,6 +4409,7 @@ css_apply(struct ctx *c, const struct decl *d, int n)
 void
 css_settle(struct style *s)
 {
+	s->faces = faces_for(s->family, s->weight, s->italic);
 	s->turns = s->turns || s->rotate != NULL || s->scale != NULL;
 	if (s->turns)
 		s->move_x = s->move_y = px(0);

@@ -90,11 +90,11 @@ fetch_file(const char *page, struct reader *m, int *id, char **why)
 	int what;
 
 	*id = (int)get_int(m);
-	what = get_num(m, WHAT_CSS, WHAT_PICTURE);
+	what = get_num(m, WHAT_CSS, WHAT_FONT);
 	url = get_line(m);
 	/* Pictures may come over an open connection. */
-	if (m->bad || !page_allowed(page, url) || (what == WHAT_CSS && !may(
-	    page, url))) {
+	if (m->bad || !page_allowed(page, url) || (what != WHAT_PICTURE &&
+	    !may(page, url))) {
 		*why = xstrdup("This address isn't allowed here.");
 		return NULL;
 	}
@@ -103,20 +103,37 @@ fetch_file(const char *page, struct reader *m, int *id, char **why)
 	r->referrer = xstrdup(page);
 	r->what = what;
 	r->picture = what == WHAT_PICTURE;
+	if (what == WHAT_FONT && !url_same_origin(page, url)) {
+		char *origin = url_origin(page);
+
+		/* The other site has to agree. */
+		r->method = xstrdup("GET");
+		r->headers = xprintf("Origin: %s\r\n", origin);
+		r->blind = true;
+		free(origin);
+	}
 	return r;
 }
 
 /* Other sites' pages and data aren't pictures nor scripts. Those could be from
- * the user's own network. */
+ * the user's own network. Fonts are only for whom that site says. */
 void
 fetch_check(const char *page, struct request *r)
 {
 	const char *type = r->type != NULL ? r->type : "";
+	bool agreed = true;
 
 	if (starts(page, "file:") || url_same_origin(page, r->final != NULL ?
 	    r->final : r->url))
 		return;
-	if (r->status >= 400 || (strstr(type, "svg") == NULL && (strstr(type,
+	if (r->what == WHAT_FONT) {
+		char *origin = url_origin(page);
+
+		agreed = r->heads != NULL && listed(r->heads,
+		    "Access-Control-Allow-Origin", origin, true);
+		free(origin);
+	}
+	if (r->status >= 400 || !agreed || (strstr(type, "svg") == NULL && (strstr(type,
 	    "html") != NULL || strstr(type, "json") != NULL || strstr(type,
 	    "xml") != NULL))) {
 		buf_free(&r->data);

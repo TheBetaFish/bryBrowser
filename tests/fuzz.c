@@ -7,6 +7,7 @@
 #include "../src/page.h"
 #include "../src/paint.h"
 #include "../src/picture.h"
+#include "../src/typeface.h"
 #include "../src/world.h"
 
 #include <stdio.h>
@@ -155,6 +156,28 @@ as_page(const char *data, size_t n)
 	page_free(p);
 }
 
+static void
+as_font(const char *data, size_t n)
+{
+	struct typeface *f = typeface_read((const uint8_t *)data, n);
+	float up, down, gap;
+	int i;
+
+	if (f == NULL)
+		return;
+	typeface_high(f, &up, &down, &gap);
+	for (i = 0; i < 300; i++) {
+		struct shape s = { 0 };
+		int glyph = i < 256 ? typeface_find(f, (uint32_t)i) : (int)roll(
+		    70000);
+
+		typeface_wide(f, glyph);
+		typeface_shape(f, glyph, 20, 0, 20, &s);
+		shape_free(&s);
+	}
+	typeface_free(f);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -189,6 +212,9 @@ main(int argc, char **argv)
 			fclose(f);
 			if (html)
 				as_page(bad, n);
+			else if (strstr(dot, ".ttf") != NULL || strstr(dot,
+			    ".woff") != NULL)
+				as_font(bad, n);
 			else {
 				struct picture *p = picture_decode(bad, n);
 

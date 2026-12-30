@@ -1242,7 +1242,7 @@ FN(fn_media)
 	W;
 
 	(void)self;
-	w->p->around = (struct surround){ w->p->w, w->p->h, w->p->zoom,
+	w->p->around = (struct surround){ w->p->wide, w->p->h, w->p->zoom,
 	    about.dark };
 	return js_bool(css_media(js_utf8(J, js_to_str(J, ARG(0)), NULL),
 	    &w->p->around));

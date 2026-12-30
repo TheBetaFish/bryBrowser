@@ -10,7 +10,7 @@
 /* From the window to a page */
 enum {
 	TO_LOOK = 1,		/* dark, accent, scripts, talks */
-	TO_SIZE,		/* w, h, zoom */
+	TO_SIZE,		/* w, h, zoom, width of a scroll bar */
 	TO_ROOM,		/* bytes for each of two pictures; and a file */
 	TO_FREE,		/* this picture can be drawn on again */
 	TO_SHOW,		/* it's seen or not */

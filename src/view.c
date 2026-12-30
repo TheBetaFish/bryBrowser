@@ -1494,6 +1494,7 @@ hear(struct msg *m)
 		me.w = get_num(r, 1, 20000);
 		me.h = get_num(r, 1, 20000);
 		z = (float)get_real(r);
+		p->bar = (float)get_num(r, 0, 100);
 		if (!r->bad)
 			page_size(p, (float)me.w, (float)me.h, z);
 		me.dirty = true;

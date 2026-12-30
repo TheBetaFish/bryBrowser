@@ -14,10 +14,14 @@
 const char *
 css_scan(const char *p, const char *end, const char *stop)
 {
+	/* The first two are looked at here: there are seldom more. */
+	char a = stop[0], b = a != '\0' ? stop[1] : '\0';
+	const char *more = b != '\0' ? stop + 2 : "";
 	int deep = 0;
 
 	for (; p < end; p++) {
-		if (deep == 0 && strchr(stop, *p) != NULL && *p != '\0')
+		if (deep == 0 && *p != '\0' && (*p == a || *p == b || (*more !=
+		    '\0' && strchr(more, *p) != NULL)))
 			return p;
 		switch (*p) {
 		case '\\':
@@ -166,6 +170,11 @@ struct import {
 	const char *url, *media;
 };
 
+struct face_at {
+	struct face_rule r;
+	const struct media *media;
+};
+
 struct sheet {
 	struct arena arena;
 	char *base;
@@ -182,6 +191,8 @@ struct sheet {
 	int nvars;
 	struct frames *frames;
 	int nframes;
+	struct face_at *faces;
+	int nfaces;
 	bool odd;		/* there was a selector that makes no sense */
 	bool tests_seen[T_MIXED + 1];	/* some selector has it */
 };
@@ -866,6 +877,8 @@ length_of(const char *p, const char *end, const struct surround *a, float *v)
 }
 
 /* What's in one pair of brackets */
+bool css_scripts;
+
 static bool
 feature(const char *p, const char *end, const struct surround *a)
 {
@@ -962,9 +975,10 @@ feature(const char *p, const char *end, const struct surround *a)
 	if (IS("pointer") || IS("any-pointer"))
 		return v == end || VALUE("fine");
 	if (IS("prefers-reduced-motion"))
-		return v == end || VALUE("reduce");
+		return VALUE("no-preference");
 	if (IS("scripting"))
-		return VALUE("none");
+		return css_scripts ? v == end || VALUE("enabled") :
+		    VALUE("none");
 	if (IS("color"))
 		return true;
 	if (IS("update"))
@@ -1302,6 +1316,76 @@ css_frames(const struct sheet *s, const char *name)
 	return NULL;
 }
 
+int
+css_faces(const struct sheet *s)
+{
+	return s->nfaces;
+}
+
+const struct face_rule *
+css_face(const struct sheet *s, int i, const struct surround *around)
+{
+	const struct media *m;
+
+	for (m = s->faces[i].media; m != NULL; m = m->outer)
+		if (!css_media(m->query, around))
+			return NULL;
+	return &s->faces[i].r;
+}
+
+static void
+face_read(struct sheet *s, const char *p, const char *end,
+    const struct media *media)
+{
+	struct face_at f = { .r = { .light = 400, .heavy = 400 }, .media =
+	    media };
+	const char *to, *colon;
+
+	for (; p < end; p = to + 1) {
+		struct span what, is, one;
+
+		p = blanks(p, end);
+		to = css_scan(p, end, ";");
+		colon = css_scan(p, to, ":");
+		if (colon >= to)
+			continue;
+		what = (struct span){ p, (size_t)(trim_end(p, colon) - p) };
+		is.s = blanks(colon + 1, to);
+		is.n = (size_t)(trim_end(is.s, to) - is.s);
+		if (span_is(what, "font-family")) {
+			char *name = css_string(is);
+
+			f.r.family = arena_text(&s->arena, name, strlen(name));
+			free(name);
+		} else if (span_is(what, "src"))
+			f.r.src = arena_text(&s->arena, is.s, is.n);
+		else if (span_is(what, "unicode-range"))
+			f.r.range = arena_text(&s->arena, is.s, is.n);
+		else if (span_is(what, "font-style"))
+			f.r.italic = starts(is.s, "italic") || starts(is.s,
+			    "oblique");
+		else if (span_is(what, "font-weight")) {
+			int i = 0, v[2] = { 400, 400 };
+
+			while (i < 2 && span_next(&is, &one, ' ')) {
+				v[i] = span_is(one, "bold") ? 700 : is_digit(
+				    *one.s) ? atoi(one.s) : 400;
+				i++;
+			}
+			if (i == 1)
+				v[1] = v[0];
+			f.r.light = v[0] < v[1] ? v[0] : v[1];
+			f.r.heavy = v[0] < v[1] ? v[1] : v[0];
+		}
+	}
+	if (f.r.family == NULL || f.r.src == NULL)
+		return;
+	if (s->nfaces % 16 == 0)
+		s->faces = xrealloc(s->faces, sizeof(f) * (size_t)(s->nfaces +
+		    16));
+	s->faces[s->nfaces++] = f;
+}
+
 static void
 at_rule(struct sheet *s, const char *name, const char *p, const char *q,
     const char *block, const char *close, const struct media *media, int layer,
@@ -1402,11 +1486,14 @@ at_rule(struct sheet *s, const char *name, const char *p, const char *q,
 			    s->nframes + 16));
 		s->frames[s->nframes++] = f;
 		return;
+	} else if (strcmp(name, "font-face") == 0) {
+		face_read(s, block, close, media);
+		return;
 	} else if (strcmp(name, "layer") == 0)
 		layer = layer_of(s, p, q);
 	else if (strcmp(name, "starting-style") == 0 || !(strcmp(name,
 	    "document") == 0 || strcmp(name, "-moz-document") == 0))
-		return;		/* fonts, animations, printing */
+		return;		/* animations, printing */
 	else
 		return;
 	if (s->depth < 32) {
@@ -1535,6 +1622,7 @@ css_free(struct sheet *s)
 	free(s->rules);
 	free(s->vars);
 	free(s->frames);
+	free(s->faces);
 	free(s->base);
 	free(s);
 }

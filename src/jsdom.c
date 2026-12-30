@@ -8,6 +8,7 @@
 
 #include "cssint.h"
 #include "layout.h"
+#include "letters.h"
 
 #define FN(name) static jsv name(js *J, jsv self, int n, jsv *a)
 #define UNUSED (void)self, (void)n, (void)a
@@ -1600,7 +1601,7 @@ css_name(js *J, jsv key)
 	    "scroll-behavior scroll-margin scroll-padding scroll-snap-align "
 	    "scroll-snap-type scrollbar-width scrollbar-color shape-outside "
 	    "stroke-width stroke-dasharray stroke-dashoffset stroke-linecap "
-	    "tab-size text-align-last text-shadow text-size-adjust "
+	    "tab-size text-align-last text-size-adjust "
 	    "text-rendering text-underline-offset touch-action "
 	    "transform-origin transform-style transition transition-delay "
 	    "transition-duration transition-property "
@@ -2224,7 +2225,7 @@ FN(fn_window)
 	(void)self;
 	if (js_truth(J, ARG(0)))
 		page_flush(p, true);
-	js_push(J, r, js_num(round((double)p->w / z)));
+	js_push(J, r, js_num(round((double)p->wide / z)));
 	js_push(J, r, js_num(round((double)p->h / z)));
 	js_push(J, r, js_num(round((double)p->x / z)));
 	js_push(J, r, js_num(round((double)p->y / z)));
@@ -2523,6 +2524,26 @@ FN(fn_shadow)
 	return dom_wrap(w, e->shadow);
 }
 
+/* The CSS of the fonts that scripts brought */
+FN(fn_faces)
+{
+	(void)self;
+	page_faces(world_of(J)->p, js_utf8(J, js_to_str(J, ARG(0)), NULL));
+	return JS_UNDEF;
+}
+
+/* Are some that the page needs still to come? */
+FN(fn_letters)
+{
+	W;
+
+	(void)self;
+	(void)n;
+	(void)a;
+	page_flush(w->p, true);
+	return js_bool(typecase_busy(w->p->letters));
+}
+
 FN(fn_host)
 {
 	(void)self;
@@ -2796,7 +2817,8 @@ dom_install(struct world *w, struct js_obj *to)
 		{ "names", fn_names, 1, 0, 0 },
 		{ "part", fn_part, 3, 0, 0 }, { "page", fn_page, 1, 0, 0 },
 		{ "inside", fn_inside, 1, 0, 0 },
-		{ "shadow", fn_shadow, 2, 0, 0 },
+		{ "shadow", fn_shadow, 2, 0, 0 }, { "faces", fn_faces, 1, 0, 0 },
+		{ "letters", fn_letters, 0, 0, 0 },
 		{ "host", fn_host, 1, 0, 0 }, { "write", fn_write, 1, 0, 0 },
 		{ "proto", fn_proto, 2, 0, 0 },
 		{ "picture", fn_picture, 1, 0, 0 },

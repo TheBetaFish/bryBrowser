@@ -87,6 +87,15 @@ struct back {			/* a picture in the background */
 	uint8_t size, repeat;	/* W_cover and so on */
 };
 
+struct shadows {		/* the first one is on top */
+	int n;
+	struct shadow {
+		float x, y, blur, spread;
+		uint32_t color;		/* or COLOR_CURRENT */
+		bool inside;
+	} s[];
+};
+
 struct style {
 	uint8_t display, position, floating, clear, visibility;
 	uint8_t overflow_x, overflow_y, white_space, text_align;
@@ -101,7 +110,7 @@ struct style {
 	bool inline_level;	/* before float and position had their say */
 	bool set_margin_auto;
 	float font_size, opacity, grow, shrink, ratio, border_width[4];
-	int order, z;
+	int order, z, weight;
 	uint32_t color, bg, border_color[4], deco_color;
 	uint32_t fill;		/* of the letters, or COLOR_CURRENT */
 	uint8_t bg_clip, pointer;	/* pointer-events */
@@ -120,17 +129,15 @@ struct style {
 	struct len also_x, also_y;	/* translate */
 	struct len origin_x, origin_y;	/* what it turns around */
 	struct len spacing_x, spacing_y;
-	struct {
-		bool on;
-		float x, y, blur, spread;
-		uint32_t color;
-	} shadow;
 	/* From here on there are addresses. */
 	const char *transform, *rotate, *scale, *filter, *clip_path;
 	const struct style *clip_from;	/* its background is in the letters */
 	const char *bg_image, *bg_place, *bg_sizes, *bg_repeats;	/* lists */
 	const struct back *back;	/* the same, ready to use; top first */
 	int nback;
+	const struct shadows *shadow, *glow;	/* the box's, the letters' */
+	const char *family;		/* or NULL */
+	const struct faces *faces;	/* from letters.h, or NULL */
 	const char *content;
 	const char *count_reset, *count_set, *count_add;
 	const char *svg_fill, *svg_stroke;	/* for pictures inside */
@@ -168,6 +175,18 @@ int css_imports(const struct sheet *s);
 const char *css_import(const struct sheet *s, int i, const char **media);
 const char *css_base(const struct sheet *s);
 
+/* @font-face */
+struct face_rule {
+	const char *family, *src;
+	const char *range;		/* or NULL */
+	int light, heavy;		/* the weights it's for */
+	bool italic;
+};
+int css_faces(const struct sheet *s);
+/* NULL if it isn't for this window */
+const struct face_rule *css_face(const struct sheet *s, int i,
+    const struct surround *around);
+
 /* Give every element its style. The memory is the arena's. */
 struct motions;
 void css_style(struct doc *d, struct sheet *const *sheets, int n,
@@ -176,6 +195,7 @@ void css_style(struct doc *d, struct sheet *const *sheets, int n,
 /* The style of a box that no element stands for */
 struct style *css_plain(const struct style *parent, struct arena *a,
     enum word display);
+extern bool css_scripts;		/* they run: for style sheets that ask */
 bool css_media(const char *query, const struct surround *around);
 /* The page wants light text on dark, and the user, too */
 bool css_dark(const struct doc *d);
@@ -249,7 +269,7 @@ bool css_empty(const struct node *n);
 bool css_picked(const struct node *select, const struct node *option);
 
 struct gradient {
-	bool radial;
+	bool radial, again;		/* repeating- */
 	float angle;			/* in degrees, 0 is up */
 	int to_x, to_y;			/* a corner, instead of the angle */
 	int n;

@@ -217,13 +217,28 @@ sort_table(struct maker *m, struct box *b, enum box_kind want,
 
 static void make(struct maker *m, struct node *n, struct box *in);
 
+/* Fonts with icons have them at numbers that nothing else uses. Others have
+ * them for words, and it's better to see nothing than those. */
+static bool
+private_use(const char *s, size_t len)
+{
+	const char *end = s + len;
+	uint32_t ch;
+
+	while (s < end)
+		if ((ch = utf8_get(&s, end)) > ' ' && (ch < 0xe000 || (ch >=
+		    0xf900 && ch < 0xf0000)))
+			return false;
+	return true;
+}
+
 static void
 text_box(struct maker *m, struct node *n, const struct style *st,
     const char *text, size_t len, struct box *in)
 {
 	struct box *b;
 
-	if (len == 0 || st->icons)
+	if (len == 0 || (st->icons && !private_use(text, len)))
 		return;
 	b = box_new(m, BOX_TEXT, n, st);
 	b->text = text;

@@ -1,0 +1,41 @@
+<!doctype html><html><head><meta charset=utf-8><title>Letters</title>
+<!-- Fonts that come with a page: tests/letters.txt has what's right. tests/letters.py made the font. -->
+<style>
+body { margin: 0; font: 20px/30px sans-serif; }
+@font-face { font-family: one; src: url(data:font/ttf;base64,AAEAAAAKAIAAAwAgT1MvMmWtTaQAAACsAAAAVmNtYXAADAB1AAABBAAAACxnbHlmDr4eZAAAATAAAABsaGVhZGbmRM0AAAGcAAAANmhoZWELugXgAAAB1AAAACRobXR4DawAAAAAAfgAAAAMbG9jYQAkAEgAAAIEAAAACG1heHAABQAFAAACDAAAACBuYW1lAIMEzQAAAiwAAAAYcG9zdP+fAGQAAAJEAAAAIAABBI4BkAAFAAAB9AH0AAAAAAH0AfQAAAAAAGQB9AAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAABCT1ggAEAAQQBCA+j+DAAAA+gB9AAAAAEAAAAAAAAAAAABAAMAAQAAAAwABAAgAAAABAAEAAEAAABC//8AAABB////wAABAAAAAAABAAAAAAH0A+gAAwAAAQEBAQAAAAAB9AAAAAAD6AAA/BgAAAABAAAAAAPoA+gAAwAAAQEBAQAAAAAD6AAAAAAD6AAA/BgAAAABAAAAAAfQA+gAAwAAAQEBAQAAAAAH0AAAAAAD6AAA/BgAAAABAAAAAQAAAAAAAF8PPPUAAwPoAAAAAAAAAAAAAAAAAAAAAAAAAAAH0APoAAAACAACAAAAAAAAAAEAAAPo/gwAAAfQAAAAAAfQAAEAAAAAAAAAAAAAAAAAAAADAfQAAAPoAAAH0AAAAAAAEgAkADYAAQAAAAMABAABAAAAAAABAAAAAAAAAAAAAAAAAAAAAAAAAAEAEgADAAEECQABAAYAAABCAG8AeAADAAAAAAAA/5wAZAAAAAAAAAAAAAAAAAAAAAAAAAAA) }
+@font-face { font-family: "Two"; src: local("nothing"), url(data:font/otf;base64,AAAA) format("nothing"), url(data:font/woff;base64,d09GRgABAAAAAAI0AAoAAAAAAmQAAQAAAAAAAAAAAAAAAAAAAAAAAAAAAABPUy8yAAABYAAAADgAAABWZa1NpGNtYXAAAAGkAAAAKQAAACwADAB1Z2x5ZgAAAdgAAAAwAAAAbA6+HmRoZWFkAAAA9AAAADYAAAA2ymY7v2hoZWEAAAEsAAAAHAAAACQLugXgaG10eAAAAZgAAAAMAAAADA2sAABsb2NhAAAB0AAAAAgAAAAIACQASG1heHAAAAFIAAAAFwAAACAABQAFbmFtZQAAAggAAAAYAAAAGACDBM1wb3N0AAACIAAAABMAAAAg/58AZAABAAAAAQAA9Hs1j18PPPUAAwPoAAAAAHwlsIAAAAAA51pGcgAAAAAH0APoAAAACAACAAAAAAAAeJxjYGRgYH7xj4eBgf0CAwOYZGRABcwAYPUDqXicY2BkYGBgZmBhANEMUBIJAAABHAALAHicY2Bk6WOcwMDKwMD4hfELAwOCZkiB0gjAiMxx8o9QYHBgcGRwYn7xj4eBgfkFWD1YDQAX2Av6AfQAAAPoAAAH0AAAeJxjYGBgZGAGYgYGHgYWBgUgzQKEIL7T//9A0vH///8HwHwGAE2kBn4AAAAAAAASACQANnicY2BkAALGL8wvGJiBNBBA+CASKMbwRwLEhfBQ1YBk0dWwX0BVw34BWQ0A6UIORQAAAAEAEgADAAEECQABAAYAAABCAG8AeHicY2BmAIP/cxhSGLAAAC6dAgMA) format("woff") }
+@font-face { font-family: three; src: url(data:font/woff2;base64,d09GMgABAAAAAAEQAAoAAAAAAmQAAADKAAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAABlYALApsTgE2AiQDDAsIAAQgBRgHIBuNAYCOw7iZGxmp4sdR4uH/7/vt07l/GoEagdJp0LQVf2+gGTTiAANMYLrLX9rrL0BITm5wQGGYcIAQcCAcCAymw8bYOCLuTluUt0iHaKKBtBIQPwEnl1frjhw7yfo/Jms0CEBIgbFiHUUROGlbHLdt+yEAJOgiMcYCUEAIUUqJ3qQbvUU3es9dtanUWqmvVCAQfD3vPjPb++tnVnjZeRd+ry/uofeZFX1rIHiR3id4AJ3RkHWxA6kIEAQHhaUUZSB0ceLGgwTarQQ=) format("woff2"); unicode-range: U+41 }
+@font-face { font-family: thick; font-weight: 400; src: local(nothing) }
+@font-face { font-family: thick; font-weight: 700 900; src: url(data:font/woff2;base64,d09GMgABAAAAAAEQAAoAAAAAAmQAAADKAAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAABlYALApsTgE2AiQDDAsIAAQgBRgHIBuNAYCOw7iZGxmp4sdR4uH/7/vt07l/GoEagdJp0LQVf2+gGTTiAANMYLrLX9rrL0BITm5wQGGYcIAQcCAcCAymw8bYOCLuTluUt0iHaKKBtBIQPwEnl1frjhw7yfo/Jms0CEBIgbFiHUUROGlbHLdt+yEAJOgiMcYCUEAIUUqJ3qQbvUU3es9dtanUWqmvVCAQfD3vPjPb++tnVnjZeRd+ry/uofeZFX1rIHiR3id4AJ3RkHWxA6kIEAQHhaUUZSB0ceLGgwTarQQ=) }
+span { white-space: pre }
+#shade { text-shadow: 1px 2px 3px red, 0 0 4px; box-shadow: inset 0 0 5px #00f, 1px 2px 3px 4px rgba(0,0,0,.5); color: #0f0 }
+#hold { font: 14px/28px one } #hold button { font: inherit; padding: 0; border: 0; display: block }
+</style></head><body>
+<span id=a style="font-family:one">AAB</span><br><span id=b style="font-family:nope, two">AB</span><br>
+<span id=c style="font-family:three, one">AB</span><br><span id=d style="font-family:thick;font-weight:800">AB</span><br>
+<span id=e style="font-family:one;letter-spacing:2px">AB</span><br><span id=f style="font:40px one">B</span><br>
+<span id=g style="font-family:late">AB</span><br><span id=shade>x</span>
+<div id=hold><button id=h>A</button></div><div id=k style="font:20px one;width:60px;white-space:normal;line-height:normal">AB A</div>
+<canvas id=v width=60 height=40></canvas><pre id=out></pre>
+<script>
+const lines = [], str = v => typeof v === 'number' ? String(Math.round(v * 100) / 100) : Array.isArray(v) ? '[' + v.map(str).join(', ') + ']' : String(v).replace(/-?\d+\.\d+/g, n => String(Math.round(n * 100) / 100));
+let count = 0;
+const t = f => { let v; try { v = str(f()); } catch (e) { v = 'throws ' + e.name; } lines.push(`${++count} ${String(f).replace(/^\(\) => /, '').replace(/\s+/g, ' ').slice(0, 90)}: ${v}`); };
+const s = (e, ...k) => { const c = getComputedStyle(e); return k.map(x => c[x]); };
+const wide = e => e.getBoundingClientRect().width;
+const all = () => {
+t(() => [a, b, c, d, e, f].map(wide));
+t(() => [wide(h), h.getBoundingClientRect().height, s(h, 'lineHeight', 'fontFamily')]);
+t(() => k.getBoundingClientRect().height);
+t(() => s(shade, 'textShadow', 'boxShadow'));
+t(() => s(d, 'fontWeight', 'fontFamily'));
+t(() => { const x = v.getContext('2d'); x.font = '20px one'; x.fillText('B', 10, 30); const p = (i, j) => x.getImageData(i, j, 1, 1).data[3]; return [x.measureText('AB').width, p(12, 12), p(48, 28), p(8, 20), p(52, 20), p(20, 32)]; });
+t(() => ['(prefers-reduced-motion)', '(prefers-reduced-motion: no-preference)', '(scripting: enabled)'].map(q => matchMedia(q).matches));
+t(() => [document.fonts.status, document.fonts instanceof FontFaceSet]);
+const face = new FontFace('late', Uint8Array.from(atob(FONT), x => x.charCodeAt(0)).buffer);
+t(() => { document.fonts.add(face); return [face.family, face.weight, document.fonts.has(face)]; });
+document.fonts.ready.then(x => { t(() => [x === document.fonts, wide(g)]); t(() => document.fonts.delete(face)); out.textContent = lines.join('\n') + '\n'; });
+};
+const FONT = 'AAEAAAAKAIAAAwAgT1MvMmWtTaQAAACsAAAAVmNtYXAADAB1AAABBAAAACxnbHlmDr4eZAAAATAAAABsaGVhZGbmRM0AAAGcAAAANmhoZWELugXgAAAB1AAAACRobXR4DawAAAAAAfgAAAAMbG9jYQAkAEgAAAIEAAAACG1heHAABQAFAAACDAAAACBuYW1lAIMEzQAAAiwAAAAYcG9zdP+fAGQAAAJEAAAAIAABBI4BkAAFAAAB9AH0AAAAAAH0AfQAAAAAAGQB9AAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAABCT1ggAEAAQQBCA+j+DAAAA+gB9AAAAAEAAAAAAAAAAAABAAMAAQAAAAwABAAgAAAABAAEAAEAAABC//8AAABB////wAABAAAAAAABAAAAAAH0A+gAAwAAAQEBAQAAAAAB9AAAAAAD6AAA/BgAAAABAAAAAAPoA+gAAwAAAQEBAQAAAAAD6AAAAAAD6AAA/BgAAAABAAAAAAfQA+gAAwAAAQEBAQAAAAAH0AAAAAAD6AAA/BgAAAABAAAAAQAAAAAAAF8PPPUAAwPoAAAAAAAAAAAAAAAAAAAAAAAAAAAH0APoAAAACAACAAAAAAAAAAEAAAPo/gwAAAfQAAAAAAfQAAEAAAAAAAAAAAAAAAAAAAADAfQAAAPoAAAH0AAAAAAAEgAkADYAAQAAAAMABAABAAAAAAABAAAAAAAAAAAAAAAAAAAAAAAAAAEAEgADAAEECQABAAYAAABCAG8AeAADAAAAAAAA/5wAZAAAAAAAAAAAAAAAAAAAAAAAAAAA';
+document.fonts.ready.then(all);
+</script></body></html>

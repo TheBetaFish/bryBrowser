@@ -476,14 +476,13 @@ shape_fill(struct image *im, const struct shape *s, bool evenodd,
 	qsort(e, (size_t)n, sizeof(*e), by_top);
 	c = xmalloc(sizeof(*c) * (size_t)n);
 	active = xmalloc(sizeof(*active) * (size_t)n);
-	cover = xmalloc(sizeof(*cover) * (size_t)(im->w + 2));
+	cover = xcalloc((size_t)(im->w + 2), sizeof(*cover));
 	y0 = top > 0 ? (int)top : 0;
 	y1 = bottom < (float)im->h ? (int)ceilf(bottom) : im->h;
 	for (y = y0; y < y1; y++) {
 		uint32_t *row = im->px + (size_t)y * (size_t)im->stride;
 		int r, x, lo = im->w, hi = 0;
 
-		memset(cover, 0, sizeof(*cover) * (size_t)(im->w + 2));
 		for (r = 0; r < ROWS; r++) {
 			float sy = (float)y + ((float)r + 0.5f) / ROWS;
 			int k = 0, m, wind = 0;
@@ -501,7 +500,14 @@ shape_fill(struct image *im, const struct shape *s, bool evenodd,
 				c[k++].way = q->way;
 			}
 			nactive = m;
-			if (k > 1)
+			for (i = 1; i < k && k <= 16; i++) {
+				struct crossing q = c[i];
+
+				for (m = i; m > 0 && c[m - 1].x > q.x; m--)
+					c[m] = c[m - 1];
+				c[m] = q;
+			}
+			if (k > 16)
 				qsort(c, (size_t)k, sizeof(*c), by_x);
 			for (i = 0; i + 1 < k; i++) {
 				float a, b;
@@ -531,18 +537,33 @@ shape_fill(struct image *im, const struct shape *s, bool evenodd,
 			float sum = 0;
 
 			for (x = lo; x < hi; x++) {
-				int v;
+				int v, more = 1;
 
 				sum += cover[x];
 				v = (int)(sum * 255 * opacity / ROWS + 0.5f);
-				if (v <= 0)
+				while (x + more < hi && cover[x + more] == 0)
+					more++;
+				if (v > 0 && more > 1 && (f->steps == NULL ||
+				    f->ax == 0)) {
+					over_row(row + x, f->steps != NULL ?
+					    fill_at(f, (float)x + 0.5f, (float)
+					    y + 0.5f) : color, v > 255 ? 255 :
+					    (unsigned)v, more);
+					v = 0;
+				}
+				if (v <= 0) {
+					x += more - 1;
 					continue;
+				}
 				row[x] = over(row[x], f->steps != NULL ?
 				    fill_at(f, (float)x + 0.5f, (float)y +
 				    0.5f) : color, v > 255 ? 255 :
 				    (unsigned)v);
 			}
 		}
+		if (lo < im->w)
+			memset(cover + lo, 0, sizeof(*cover) * (size_t)(im->w +
+			    2 - lo));
 	}
 	free(cover);
 	free(active);

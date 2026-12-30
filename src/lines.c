@@ -283,8 +283,12 @@ bits_make(struct place *p, struct bits *t, struct box *b, float w, float h,
 static float
 line_height(const struct style *st)
 {
-	if (st->line_height.word == W_normal)
-		return roundf(st->font_size * 1.24f);
+	if (st->line_height.word == W_normal) {
+		float up, down, gap;
+
+		font_high(st, &up, &down, &gap);
+		return roundf(up + down + gap);
+	}
 	if (st->line_height.word == W_auto)
 		return st->line_height.px * st->font_size;
 	return st->line_height.px;
@@ -293,9 +297,9 @@ line_height(const struct style *st)
 static void
 text_height(const struct style *st, float *up, float *down)
 {
-	float h = line_height(st), a = st->font_size * 0.94f, d =
-	    st->font_size * 0.3f;
+	float h = line_height(st), a, d, gap;
 
+	font_high(st, &a, &d, &gap);
 	*up = a + (h - a - d) / 2;
 	*down = h - *up;
 }

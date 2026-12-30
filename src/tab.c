@@ -285,6 +285,7 @@ tab_place(struct tab *t, int w, int h, bool shown, bool in_use, bool focused)
 		put_int(b, w);
 		put_int(b, h);
 		put_real(b, (double)tabs.zoom);
+		put_int(b, tabs.bar);
 		wire_end(&t->to);
 		t->w = w;
 		t->h = h;

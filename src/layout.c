@@ -127,7 +127,8 @@ box_limit_h(const struct box *b, float h, float space_h)
 static bool
 shrinks(const struct box *b)
 {
-	return b->out || b->in_line || b->kind == BOX_TABLE;
+	return b->out || b->in_line || b->kind == BOX_TABLE || (b->node != NULL
+	    && !b->made_up && b->node->tag == TAG_button);
 }
 
 /* The width of the box, when nothing around it decides that */
@@ -964,7 +965,7 @@ makes_pile(const struct box *b)
 static bool
 has_look(const struct style *s)
 {
-	return (s->bg >> 24) != 0 || s->bg_image != NULL || s->shadow.on ||
+	return (s->bg >> 24) != 0 || s->bg_image != NULL || s->shadow != NULL ||
 	    (s->outline_said && s->outline_style != W_none) ||
 	    s->border_width[0] + s->border_width[1] + s->border_width[2] +
 	    s->border_width[3] > 0;

@@ -1,0 +1,11 @@
+1 [a, b, c, d, e, f].map(wide): [80, 60, 60, 60, 64, 80]
+2 [wide(h), h.getBoundingClientRect().height, s(h, 'lineHeight', 'fontFamily')]: [14, 28, [28px, one]]
+3 k.getBoundingClientRect().height: 60
+4 s(shade, 'textShadow', 'boxShadow'): [rgb(255, 0, 0) 1px 2px 3px, rgb(0, 255, 0) 0px 0px 4px, rgb(0, 0, 255) 0px 0px 5px 0px inset, rgba(0, 0, 0, 0.5) 1px 2px 3px 4px]
+5 s(d, 'fontWeight', 'fontFamily'): [800, thick]
+6 { const x = v.getContext('2d'); x.font = '20px one'; x.fillText('B', 10, 30); const p = (i: [60, 255, 255, 0, 0, 0]
+7 ['(prefers-reduced-motion)', '(prefers-reduced-motion: no-preference)', '(scripting: enabl: [false, true, true]
+8 [document.fonts.status, document.fonts instanceof FontFaceSet]: [loaded, true]
+9 { document.fonts.add(face); return [face.family, face.weight, document.fonts.has(face)]; }: [late, normal, true]
+10 [x === document.fonts, wide(g)]: [true, 60]
+11 document.fonts.delete(face): true

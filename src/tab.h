@@ -84,6 +84,7 @@ extern struct tabs {
 	char *closed[20];
 	int nclosed;
 	int w, h;		/* the part of the window for pages */
+	int bar;		/* what a scroll bar takes of it */
 	float zoom;
 	bool dark, talks;
 	uint32_t accent;

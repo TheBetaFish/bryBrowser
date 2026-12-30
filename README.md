@@ -11,6 +11,7 @@ It isn't built on WebKit, Chromium or Firefox. All of this is its own code:
 - JavaScript: the language itself, and what scripts can do with a page: change
   it, listen to the mouse and keys, load more, keep things, draw on a `<canvas>`
 - CSS: selectors, variables, `calc()`, media queries, layers, gradients, shadows
+- fonts that pages bring along: TrueType, WOFF and WOFF2
 - things that move: transitions, animations, turning, scaling, blur and clipping
 - layout: blocks, lines, floats, tables, flexbox, grid, things placed freely, and
   things that stick
@@ -19,7 +20,7 @@ It isn't built on WebKit, Chromium or Firefox. All of this is its own code:
   pages, selecting and copying
 - encryption: TLS 1.3 and 1.2, certificates, and all the calculating for them
 
-What isn't: the letters and windows come from BDE's library, which is 0BSD too.
+What isn't: the usual letters and the windows come from BDE's library, which is 0BSD too.
 There's nothing else to install, and no code from other projects.
 
 ## Building it
@@ -43,8 +44,9 @@ app's menu, scripts can be turned off too.
 
 `make check` runs the tests, and `make fuzz` builds a program that gives broken
 pages and pictures to it. `make fuzztls` does the same for certificates and
-encryption, and `make fuzztab` pits hostile pages' processes against the window. Python 3 and the `openssl` program are needed for the tests, but not
-for the browser.
+encryption, and `make fuzztab` pits hostile pages' processes against the
+window. Python 3 and the `openssl` program are needed for the tests, but not for
+the browser.
 
 ## Safety
 
@@ -86,7 +88,10 @@ only meant to last until the browser is closed then do just that.
 
 ## What's missing
 
-- Fonts that pages bring along. Everything is in BDE's typeface.
+- Some fonts: those with PostScript outlines (most `.otf` files), and the few
+  WOFF2 files that use more of Brotli's word list than `src/brotli.c` has (about
+  one in twenty). Variable fonts only have their usual weight. Text in those, and
+  where pages ask for a font of the computer, is in BDE's typeface.
 - Video, sound, AVIF and BMP, frames, and HTTP/2
 - For scripts: WebGL, WebAssembly, workers, and lasting connections (WebSocket).
   Scripts are interpreted and not compiled, so heavy ones take their time.
