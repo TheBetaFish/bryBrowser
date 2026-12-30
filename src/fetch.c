@@ -235,6 +235,7 @@ fetch_begin(const char *page, struct reader *m, int *id, struct fetch **f,
 	r->method = xstrdup(method);
 	r->headers = lines.p;
 	r->blind = cred == CRED_NONE || (cross && !k->with_cookies);
+	r->flow = !k->blind;
 	if (has) {
 		r->body = xmalloc(len + 1);
 		memcpy(r->body, body, len);

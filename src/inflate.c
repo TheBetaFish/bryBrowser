@@ -3,6 +3,7 @@
  * and 1952. */
 #include "base.h"
 
+#include <stdlib.h>
 #include <string.h>
 
 struct bits {
@@ -152,114 +153,187 @@ codes_read(struct bits *b, struct code *lit, struct code *dist)
 	    code_make(lit, length, nlit);
 }
 
-static bool
-blocks(struct bits *b, struct buf *out, size_t most)
-{
-	static const uint16_t len_base[] = { 3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15,
-	    17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195,
-	    227, 258 };
-	static const uint8_t len_extra[] = { 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1,
-	    2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0 };
-	static const uint16_t dist_base[] = { 1, 2, 3, 4, 5, 7, 9, 13, 17, 25,
-	    33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049,
-	    3073, 4097, 6145, 8193, 12289, 16385, 24577 };
-	size_t start = out->n;
+/* What's left to do: it can go on when more has come. */
+struct inflate {
+	struct bits b;
 	struct code lit, dist;
+	bool inside;			/* of a block */
+	bool last;			/* and that's the last one */
+};
+
+enum how { BROKEN, MORE, DONE };
+
+static const uint16_t len_base[] = { 3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17,
+    19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258 };
+static const uint8_t len_extra[] = { 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2,
+    2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0 };
+static const uint16_t dist_base[] = { 1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49,
+    65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145,
+    8193, 12289, 16385, 24577 };
+
+/* The start of a block; or all of it, if it isn't compressed */
+static enum how
+block_begin(struct inflate *z, struct buf *out, size_t most)
+{
+	struct bits *b = &z->b;
 	uint8_t length[288];
-	unsigned last;
+	size_t n;
 	int i;
 
-	do {
-		last = get(b, 1);
-		switch (get(b, 2)) {
-		case 0: {
-			size_t n;
+	z->last = get(b, 1);
+	switch (get(b, 2)) {
+	case 0:
+		/* Back to whole bytes, and give back those not used. */
+		get(b, b->count & 7);
+		while (b->count >= 8) {
+			if (b->beyond >= 8)
+				b->beyond -= 8;
+			else
+				b->in--;
+			b->count -= 8;
+		}
+		b->hold = 0;
+		b->count = 0;
+		if (b->beyond > 0 || b->end - b->in < 4)
+			return MORE;
+		n = b->in[0] | (size_t)b->in[1] << 8;
+		if (most - out->n < n)
+			return BROKEN;
+		if ((size_t)(b->end - b->in) - 4 < n)
+			return MORE;
+		buf_add(out, b->in + 4, n);
+		b->in += 4 + n;
+		return DONE;
+	case 1:
+		for (i = 0; i < 288; i++)
+			length[i] = i < 144 ? 8 : i < 256 ? 9 : i < 280 ? 7 : 8;
+		code_make(&z->lit, length, 288);
+		memset(length, 5, 30);
+		code_make(&z->dist, length, 30);
+		break;
+	case 2:
+		if (!codes_read(b, &z->lit, &z->dist))
+			return over(b) ? MORE : BROKEN;
+		break;
+	default:
+		return over(b) ? MORE : BROKEN;
+	}
+	if (over(b))
+		return MORE;
+	z->inside = true;
+	return DONE;
+}
 
-			/* Back to whole bytes, and give back those not used. */
-			get(b, b->count & 7);
-			while (b->count >= 8) {
-				if (b->beyond >= 8)
-					b->beyond -= 8;
-				else
-					b->in--;
-				b->count -= 8;
-			}
-			b->hold = 0;
-			b->count = 0;
-			if (b->beyond > 0 || b->end - b->in < 4)
-				return false;
-			n = b->in[0] | (size_t)b->in[1] << 8;
-			b->in += 4;
-			if ((size_t)(b->end - b->in) < n ||
-			    most - (out->n - start) < n)
-				return false;
-			buf_add(out, b->in, n);
-			b->in += n;
+/* What's inside of it, as far as it goes */
+static enum how
+block_rest(struct inflate *z, struct bits *safe, struct buf *out, size_t start,
+    size_t most)
+{
+	struct bits *b = &z->b;
+
+	for (;;) {
+		int sym;
+		size_t back, n, k;
+
+		*safe = *b;
+		sym = code_get(&z->lit, b);
+		if (over(b))
+			return MORE;
+		if (sym < 0)
+			return BROKEN;
+		if (sym == 256)
+			break;
+		if (sym < 256) {
+			if (out->n == most)
+				return BROKEN;
+			if (out->room - out->n > 1)
+				out->p[out->n++] = (char)sym;
+			else
+				buf_char(out, (char)sym);
 			continue;
 		}
-		case 1:
-			for (i = 0; i < 288; i++)
-				length[i] = i < 144 ? 8 : i < 256 ? 9 :
-				    i < 280 ? 7 : 8;
-			code_make(&lit, length, 288);
-			memset(length, 5, 30);
-			code_make(&dist, length, 30);
-			break;
-		case 2:
-			if (!codes_read(b, &lit, &dist))
-				return false;
-			break;
-		default:
-			return false;
-		}
-		for (;;) {
-			int sym = code_get(&lit, b);
-			size_t back, n, k;
+		sym -= 257;
+		if (sym > 28)
+			return BROKEN;
+		n = len_base[sym] + get(b, len_extra[sym]);
+		sym = code_get(&z->dist, b);
+		if (sym < 0 || sym > 29)
+			return over(b) ? MORE : BROKEN;
+		back = dist_base[sym] + get(b, sym < 2 ? 0 : sym / 2 - 1);
+		if (over(b))
+			return MORE;
+		if (back > out->n - start || most - out->n < n)
+			return BROKEN;
+		if (out->room - out->n <= n) {
+			static const char zeros[258];
+			size_t was = out->n;
 
-			if (sym < 0 || over(b))
-				return false;
-			if (sym == 256)
-				break;
-			if (sym < 256) {
-				if (out->n - start == most)
-					return false;
-				if (out->room - out->n > 1)
-					out->p[out->n++] = (char)sym;
-				else
-					buf_char(out, (char)sym);
-				continue;
-			}
-			sym -= 257;
-			if (sym > 28)
-				return false;
-			n = len_base[sym] + get(b, len_extra[sym]);
-			sym = code_get(&dist, b);
-			if (sym < 0 || sym > 29)
-				return false;
-			back = dist_base[sym] + get(b, sym < 2 ? 0 :
-			    sym / 2 - 1);
-			if (over(b) || back > out->n - start ||
-			    most - (out->n - start) < n)
-				return false;
-			if (out->room - out->n <= n) {
-				static const char zeros[258];
-				size_t was = out->n;
-
-				buf_add(out, zeros, n);
-				out->n = was;
-			}
-			for (k = 0; k < n; k++)
-				out->p[out->n + k] = out->p[out->n + k - back];
-			out->n += n;
+			buf_add(out, zeros, n);
+			out->n = was;
 		}
-	} while (!last);
-	return true;
+		for (k = 0; k < n; k++)
+			out->p[out->n + k] = out->p[out->n + k - back];
+		out->n += n;
+	}
+	z->inside = false;
+	return DONE;
+}
+
+/* After MORE, all is as it was before what couldn't be read whole. */
+static enum how
+blocks(struct inflate *z, struct buf *out, size_t start, size_t most)
+{
+	most = most > SIZE_MAX - start ? SIZE_MAX : start + most;
+	for (;;) {
+		struct bits safe = z->b;
+		enum how how = z->inside ? DONE : block_begin(z, out, most);
+
+		if (how == DONE && z->inside)
+			how = block_rest(z, &safe, out, start, most);
+		if (how == MORE) {
+			/* Those that weren't there are the last of them. */
+			safe.count -= safe.beyond;
+			safe.beyond = 0;
+			z->b = safe;
+		}
+		if (how != DONE || z->last)
+			return how;
+	}
+}
+
+/* Where the data begins after gzip's header; 0 if it isn't one, or SIZE_MAX if
+ * there has to be more to say. */
+static size_t
+gzip_head(const uint8_t *in, size_t n)
+{
+	size_t at = 10;
+
+	if ((n > 0 && in[0] != 31) || (n > 1 && in[1] != 139) || (n > 2 &&
+	    in[2] != 8))
+		return 0;
+	if (n < 12)
+		return SIZE_MAX;
+	if (in[3] & 4)
+		at += 2 + (size_t)(in[10] | in[11] << 8);
+	if (in[3] & 8) {
+		while (at < n && in[at] != 0)
+			at++;
+		at++;
+	}
+	if (in[3] & 16) {
+		while (at < n && in[at] != 0)
+			at++;
+		at++;
+	}
+	if (in[3] & 2)
+		at += 2;
+	return at < n ? at : SIZE_MAX;
 }
 
 bool
 inflate(const uint8_t *in, size_t n, int kind, struct buf *out, size_t most)
 {
-	struct bits b = { .in = in, .end = in + n };
+	struct inflate z = { .b = { .in = in, .end = in + n } };
 	bool ok;
 
 	buf_add(out, "", 0);
@@ -267,31 +341,78 @@ inflate(const uint8_t *in, size_t n, int kind, struct buf *out, size_t most)
 		if (n < 2 || (in[0] & 15) != 8 ||
 		    (in[0] << 8 | in[1]) % 31 != 0 || (in[1] & 32) != 0)
 			return false;
-		b.in += 2;
+		z.b.in += 2;
 	} else if (kind == INFLATE_GZIP) {
-		size_t at = 10;
+		size_t at = gzip_head(in, n);
 
-		if (n < 18 || in[0] != 31 || in[1] != 139 || in[2] != 8)
+		if (at == 0 || at == SIZE_MAX)
 			return false;
-		if (in[3] & 4)
-			at += 2 + (size_t)(in[10] | in[11] << 8);
-		if (in[3] & 8) {
-			while (at < n && in[at] != 0)
-				at++;
-			at++;
-		}
-		if (in[3] & 16) {
-			while (at < n && in[at] != 0)
-				at++;
-			at++;
-		}
-		if (in[3] & 2)
-			at += 2;
-		if (at >= n)
-			return false;
-		b.in += at;
+		z.b.in += at;
 	}
-	ok = blocks(&b, out, most);
+	ok = blocks(&z, out, out->n, most) == DONE;
 	out->p[out->n] = '\0';
 	return ok;
+}
+
+/* ---- The same, bit by bit ---- */
+
+struct gunzip {
+	struct inflate z;
+	struct buf in;
+	size_t at;			/* what's before was used */
+	bool begun, done;
+};
+
+struct gunzip *
+gunzip_new(void)
+{
+	return xcalloc(1, sizeof(struct gunzip));
+}
+
+void
+gunzip_free(struct gunzip *g)
+{
+	if (g != NULL)
+		buf_free(&g->in);
+	free(g);
+}
+
+bool
+gunzip_done(const struct gunzip *g)
+{
+	return g->done;
+}
+
+bool
+gunzip_more(struct gunzip *g, const void *in, size_t n, struct buf *out,
+    size_t most)
+{
+	const uint8_t *p;
+	size_t back;
+	enum how how;
+
+	if (g->done || n == 0)
+		return true;
+	buf_add(&g->in, in, n);
+	p = (const uint8_t *)g->in.p;
+	if (!g->begun) {
+		g->at = gzip_head(p, g->in.n);
+		if (g->at == 0)
+			return false;
+		if (g->at == SIZE_MAX)
+			return g->in.n < 1 << 18;
+		g->begun = true;
+	}
+	g->z.b.in = p + g->at;
+	g->z.b.end = p + g->in.n;
+	buf_add(out, "", 0);
+	how = blocks(&g->z, out, 0, most);
+	g->done = how == DONE;
+	g->at = (size_t)(g->z.b.in - p);
+	/* Some of the last ones may be given back. */
+	back = g->at < 8 ? g->at : 8;
+	memmove(g->in.p, p + g->at - back, g->in.n - g->at + back);
+	g->in.n -= g->at - back;
+	g->at = back;
+	return how != BROKEN;
 }

@@ -205,7 +205,7 @@ moved(struct page *p, bool replace)
 	wire_end(&me.to);
 }
 
-/* The request stays here until TO_GOT. Its number is in what isn't used. */
+/* The request stays here until all of it has come. */
 static void
 want(struct request *r)
 {
@@ -217,11 +217,11 @@ want(struct request *r)
 		me.came_end = &r->next;
 		return;
 	}
-	r->status = ++me.last;
+	r->id = ++me.last;
 	r->next = me.want;
 	me.want = r;
 	b = wire_begin(&me.to, r->what == WHAT_ASK ? FROM_FETCH : FROM_WANT);
-	put_int(b, r->status);
+	put_int(b, r->id);
 	if (r->what != WHAT_ASK) {
 		put_int(b, r->what);
 		put_text(b, r->url);
@@ -245,7 +245,7 @@ unwant(struct request *r)
 	for (at = &me.want; *at != NULL; at = &(*at)->next)
 		if (*at == r) {
 			*at = r->next;
-			put_int(wire_begin(&me.to, FROM_UNWANT), r->status);
+			put_int(wire_begin(&me.to, FROM_UNWANT), r->id);
 			wire_end(&me.to);
 			net_free(r);
 			return;
@@ -254,10 +254,22 @@ unwant(struct request *r)
 }
 
 static void
+taken(struct request *r, size_t n)
+{
+	struct buf *b = wire_begin(&me.to, FROM_TAKEN);
+
+	put_int(b, r->id);
+	put_int(b, (int64_t)n);
+	wire_end(&me.to);
+}
+
+/* True if there's more to come */
+static bool
 got_read(struct request *q, struct reader *r)
 {
 	const char *error = get_text(r), *final, *type, *charset, *heads, *data;
 	size_t n;
+	bool more;
 
 	q->status = (int)get_int(r);
 	final = get_text(r);
@@ -265,6 +277,7 @@ got_read(struct request *q, struct reader *r)
 	charset = get_text(r);
 	heads = get_text(r);
 	q->cors = get_int(r) != 0;
+	more = get_int(r) != 0;
 	data = get_bytes(r, &n);
 	q->error = error != NULL ? xstrdup(error) : NULL;
 	q->final = final != NULL ? xstrdup(final) : NULL;
@@ -272,6 +285,7 @@ got_read(struct request *q, struct reader *r)
 	q->charset = charset != NULL ? xstrdup(charset) : NULL;
 	q->heads = heads != NULL ? xstrdup(heads) : NULL;
 	buf_add(&q->data, data, n);
+	return more;
 }
 
 /* A script that's needed right now */
@@ -1628,21 +1642,35 @@ page_in(struct reader *r)
 	}
 }
 
+/* What was asked for; or, if that has begun already, some more of it */
 static void
-got(struct reader *r)
+got(struct reader *r, bool begun)
 {
 	int id = (int)get_int(r);
 	struct request **at, *q;
+	const char *s;
+	bool more;
+	size_t n;
 
-	for (at = &me.want; (q = *at) != NULL && q->status != id; at =
-	    &q->next)
+	for (at = &me.want; (q = *at) != NULL && q->id != id; at = &q->next)
 		;
 	if (q == NULL)
 		return;
-	*at = q->next;
-	got_read(q, r);
-	page_got(q, me.p);
-	net_free(q);
+	if (begun) {
+		more = get_int(r) == 0;
+		s = get_text(r);
+		q->error = s != NULL ? xstrdup(s) : NULL;
+		s = get_bytes(r, &n);
+		q->data.n = 0;
+		buf_add(&q->data, s, n);
+	} else
+		more = got_read(q, r);
+	if (!more)
+		*at = q->next;
+	/* If there's more to come, the page may still say that it's enough. */
+	page_got(q, me.p, more);
+	if (!more)
+		net_free(q);
 }
 
 /* True if it's kept for later. */
@@ -1746,7 +1774,8 @@ hear(struct msg *m)
 			page_visited(get_line(r));
 		break;
 	case TO_GOT:
-		got(r);
+	case TO_MORE:
+		got(r, m->what == TO_MORE);
 		me.quiet = now_ms();
 		break;
 	case TO_KEY:
@@ -2060,7 +2089,7 @@ work(void)
 		me.came = r->next;
 		if (me.came == NULL)
 			me.came_end = &me.came;
-		page_got(r, p);
+		page_got(r, p, false);
 		net_free(r);
 	}
 	if (p->doc == NULL)
@@ -2178,6 +2207,7 @@ view_run(int fd)
 		wire_say(&me.to, FROM_OPEN);
 	about.want = want;
 	about.unwant = unwant;
+	about.taken = taken;
 	about.ask = ask;
 	about.copy = copy;
 	about.wish = wish;

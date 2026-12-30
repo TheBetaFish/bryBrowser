@@ -21,7 +21,8 @@ enum {
 	TO_PAST,		/* npast */
 	TO_STORE,		/* session, news, key, value */
 	TO_BEEN,		/* url... */
-	TO_GOT,			/* what was asked for */
+	TO_GOT,			/* what was asked for; see answer() */
+	TO_MORE,		/* id, the end, what went wrong, bytes */
 	TO_KEY,			/* up, key, plain, mods, repeats */
 	TO_MOUSE,		/* what, x, y, button, clicks, mods, wheel */
 	TO_PASTE,		/* text */
@@ -59,6 +60,7 @@ enum {
 	FROM_WANT,		/* a file */
 	FROM_FETCH,		/* for a script */
 	FROM_UNWANT,		/* id */
+	FROM_TAKEN,		/* id, bytes of it that were used */
 	FROM_COOKIES,
 	FROM_ZONE,		/* the name of a time zone, for its file */
 	FROM_COOKIE,		/* line */

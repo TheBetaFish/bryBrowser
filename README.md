@@ -105,7 +105,7 @@ that.
 - Video, sound, AVIF and BMP, and HTTP/2
 - Frames can talk to each other, but not reach into each other, even if they're
   from the same site. *Back* doesn't go back in a frame, only in the whole page.
-- For scripts: WebGL, WebAssembly, service workers, and `EventSource`. `eval()`
+- For scripts: WebGL, WebAssembly, and service workers. `eval()`
   only sees what's global. Scripts are interpreted and not compiled, so heavy
   ones take their time.
 - CSS: turning in 3D, blend modes, round corners for what's in a box that cuts

@@ -5839,215 +5839,606 @@ defineProperties(window, Object.getOwnPropertyDescriptors(base64));
 
 // ---- Streams ----
 
-class ReadableStream {
-	#source; #size; #queue = []; #waits = []; #state = 'open'; #why;
-	#locked = false; #pulling = false; #control; #started;
-	constructor(source = {}) {
-		this.#source = source ?? {};
-		const me = this;
-		this.#control = {
-			get desiredSize() { return 1 - me.#queue.length; },
-			enqueue(v) {
-				if (me.#state !== 'open')
-					throw new TypeError('The stream is ' +
-						'closed.');
-				const w = me.#waits.shift();
-				if (w)
-					w.ok({ value: v, done: false });
-				else
-					me.#queue.push(v);
-			},
-			close() {
-				if (me.#state !== 'open')
-					throw new TypeError('The stream is ' +
-						'closed.');
-				me.#state = 'closing';
-				if (!me.#queue.length)
-					me.#end();
-			},
-			error(e) {
-				me.#state = 'failed';
-				me.#why = e;
-				me.#queue = [];
-				for (const w of me.#waits.splice(0))
-					w.no(e);
-				me.#failed?.(e);
-			},
-		};
-		this.#started = Promise.resolve(this.#source.start?.(
-			this.#control)).then(() => this.#pull(), e =>
-			this.#control.error(e));
+const STREAM = Symbol('stream');
+// A promise that others keep, without a complaint if nobody listens
+function promised() {
+	let ok, no;
+	const p = new Promise((a, b) => { ok = a; no = b; });
+	p.catch(nothing);
+	return { p, ok, no };
+}
+const typeFail = why => Promise.reject(new TypeError(why));
+// How much there may be before it's enough
+function strategy(how, most) {
+	const h = how?.highWaterMark === undefined ? most :
+		+how.highWaterMark;
+	if (h !== h || h < 0)
+		throw new RangeError('Invalid highWaterMark');
+	const size = how?.size;
+	if (size !== undefined && typeof size !== 'function')
+		throw new TypeError('size is not a function');
+	return { most: h, size: v => size === undefined ? 1 : +size(v) };
+}
+
+const room = s => s.state === 'open' ? s.most - s.total : s.state ===
+	'failed' ? null : 0;
+// Ask the source for more, unless there's enough or it's at it.
+function streamPull(s) {
+	if (s.state !== 'open' || s.closing || !s.started || !(s.waits.length ||
+		room(s) > 0))
+		return;
+	if (s.pulling) {
+		s.again = true;
+		return;
 	}
-	#failed; #ended;
-	#end() {
-		this.#state = 'closed';
-		for (const w of this.#waits.splice(0))
-			w.ok({ value: undefined, done: true });
-		this.#ended?.();
-	}
-	async #pull() {
-		if (this.#pulling || this.#state !== 'open' ||
-			!this.#source.pull || (this.#queue.length &&
-			!this.#waits.length))
-			return;
-		this.#pulling = true;
+	s.pulling = true;
+	new Promise(ok => ok(s.source.pull?.(s.control))).then(() => {
+		s.pulling = false;
+		if (s.again) {
+			s.again = false;
+			streamPull(s);
+		}
+	}, e => streamFail(s, e));
+}
+function streamPut(s, v) {
+	if (s.state !== 'open' || s.closing)
+		throw new TypeError('The stream is closed.');
+	const w = s.waits.shift();
+	if (w)
+		w(v, false);
+	else {
+		let n;
 		try {
-			await this.#source.pull(this.#control);
+			n = s.bytes ? v.byteLength : s.size(v);
+			if (n !== n || n < 0 || n === Infinity)
+				throw new RangeError('Invalid size');
 		} catch (e) {
-			this.#control.error(e);
+			streamFail(s, e);
+			throw e;
 		}
-		this.#pulling = false;
-		if (this.#waits.length)
-			this.#pull();
+		s.queue.push({ v, n });
+		s.total += n;
 	}
-	get locked() { return this.#locked; }
-	getReader() {
-		if (this.#locked)
-			throw new TypeError('ReadableStream is locked');
-		this.#locked = true;
-		const me = this;
-		const closed2 = new Promise((ok, no) => {
-			if (me.#state === 'closed')
-				ok();
-			else if (me.#state === 'failed')
-				no(me.#why);
-			me.#ended = ok;
-			me.#failed = no;
-		});
-		closed2.catch(nothing);
-		return setPrototypeOf({
-			closed: closed2,
-			read() {
-				if (me.#queue.length) {
-					const value = me.#queue.shift();
-					if (!me.#queue.length && me.#state ===
-						'closing')
-						me.#end();
-					else
-						me.#started.then(() =>
-							me.#pull());
-					return Promise.resolve({ value, done:
-						false });
-				}
-				if (me.#state === 'closed')
-					return Promise.resolve({ value:
-						undefined, done: true });
-				if (me.#state === 'failed')
-					return Promise.reject(me.#why);
-				return new Promise((ok, no) => {
-					me.#waits.push({ ok, no });
-					me.#started.then(() => me.#pull());
-				});
-			},
-			releaseLock() { me.#locked = false; },
-			cancel(why2) { me.#locked = false; return me.cancel(
-				why2); },
-		}, ReadableStreamDefaultReader.prototype);
+	streamPull(s);
+}
+function streamClose(s) {
+	if (s.state !== 'open' || s.closing)
+		throw new TypeError('The stream is closed.');
+	s.closing = true;
+	if (!s.queue.length)
+		streamEnd(s);
+}
+function streamEnd(s) {
+	s.state = 'closed';
+	for (const w of s.waits.splice(0))
+		w(undefined, true);
+	s.reader?.closed.ok();
+}
+function streamFail(s, e) {
+	if (s.state !== 'open')
+		return;
+	s.state = 'failed';
+	s.why = e;
+	s.queue = [];
+	s.total = 0;
+	for (const w of s.waits.splice(0))
+		w(undefined, true, e, true);
+	s.reader?.closed.no(e);
+}
+// The next one, for f(value, done, why, failed)
+function streamTake(s, f) {
+	s.used = true;
+	if (s.state === 'closed')
+		f(undefined, true);
+	else if (s.state === 'failed')
+		f(undefined, true, s.why, true);
+	else if (s.queue.length) {
+		const { v, n } = s.queue.shift();
+		s.total -= n;
+		if (s.closing && !s.queue.length)
+			streamEnd(s);
+		else
+			streamPull(s);
+		f(v, false);
+	} else {
+		s.waits.push(f);
+		streamPull(s);
 	}
-	cancel(why2) {
-		this.#queue = [];
-		if (this.#state === 'open' || this.#state === 'closing') {
-			this.#end();
-			return Promise.resolve(this.#source.cancel?.(why2));
-		}
+}
+function streamCancel(s, why) {
+	s.used = true;
+	if (s.state === 'failed')
+		return Promise.reject(s.why);
+	if (s.state === 'closed')
 		return Promise.resolve();
+	s.queue = [];
+	s.total = 0;
+	streamEnd(s);
+	return new Promise(ok => ok(s.source.cancel?.(why))).then(nothing);
+}
+
+class ReadableStreamDefaultController {
+	get desiredSize() { return room(this[STREAM]); }
+	enqueue(v) { streamPut(this[STREAM], v); }
+	close() { streamClose(this[STREAM]); }
+	error(e) { streamFail(this[STREAM], e); }
+}
+class ReadableByteStreamController {
+	get byobRequest() { return null; }
+	get desiredSize() { return room(this[STREAM]); }
+	enqueue(v) {
+		const b = bytes(v);
+		if (!b || !b.length)
+			throw new TypeError('It has to be a view of some bytes.');
+		streamPut(this[STREAM], b);
+	}
+	close() { streamClose(this[STREAM]); }
+	error(e) { streamFail(this[STREAM], e); }
+}
+class ReadableStream {
+	constructor(source, how) {
+		source ??= {};
+		if (source.type !== undefined && text(source.type) !== 'bytes')
+			throw new TypeError('Invalid type is specified.');
+		const all = source.type !== undefined;
+		const s = { source, ...strategy(how, all ? 0 : 1), bytes: all,
+			queue: [], total: 0, waits: [], state: 'open', reader:
+			null, control: create((all ? ReadableByteStreamController
+			: ReadableStreamDefaultController).prototype) };
+		hidden(this, STREAM, s);
+		hidden(s.control, STREAM, s);
+		Promise.resolve(source.start?.(s.control)).then(() => {
+			s.started = true;
+			streamPull(s);
+		}, e => streamFail(s, e));
+	}
+	get locked() { return !!this[STREAM].reader; }
+	getReader(how) {
+		return how?.mode === 'byob' ? new ReadableStreamBYOBReader(this) :
+			new ReadableStreamDefaultReader(this);
+	}
+	cancel(why) {
+		return this.locked ? typeFail('Cannot cancel a locked stream') :
+			streamCancel(this[STREAM], why);
 	}
 	tee() {
-		const r = this.getReader(), to = [];
-		const both = [0, 1].map(i => new ReadableStream({
-			start(c) { to[i] = c; },
-			async pull() {
-				const { value, done: end } = await r.read();
-				for (const c of to)
-					try {
-						end ? c.close() : c.enqueue(
+		const r = this.getReader(), to = [], gone = [], whys = [], all =
+			promised();
+		let busy = false, again = false;
+		const pull = () => {
+			if (busy) {
+				again = true;
+				return;
+			}
+			busy = true;
+			r.read().then(({ value, done }) => {
+				busy = false;
+				to.forEach((c, i) => {
+					if (!gone[i])
+						done ? c.close() : c.enqueue(
 							value);
-					} catch { /* It was cancelled. */ }
+				});
+				if (done)
+					all.ok();
+				else if (again) {
+					again = false;
+					pull();
+				}
+			}, nothing);
+		};
+		r.closed.catch(e => {
+			to.forEach(c => c.error(e));
+			all.ok();
+		});
+		return [0, 1].map(i => new ReadableStream({
+			start(c) { to[i] = c; }, pull,
+			cancel(why) {
+				gone[i] = true;
+				whys[i] = why;
+				if (gone[1 - i])
+					all.ok(r.cancel(whys));
+				return all.p;
 			},
 		}));
-		return both;
 	}
-	async pipeTo(to) {
-		const r = this.getReader(), w = to.getWriter();
-		for (;;) {
-			const { value, done: end } = await r.read();
-			if (end)
-				break;
-			await w.write(value);
+	pipeTo(to, how = {}) {
+		if (!(to instanceof WritableStream))
+			return typeFail('It has to be a WritableStream.');
+		if (this.locked || to.locked)
+			return typeFail('The stream is locked.');
+		const r = this.getReader(), w = to.getWriter(), { signal } = how,
+			end = promised();
+		let over = false, last = Promise.resolve();
+		const stop = (f, failed, e) => {
+			if (over)
+				return;
+			over = true;
+			signal?.removeEventListener('abort', quit);
+			last.catch(nothing).then(f).then(() => {
+				w.releaseLock();
+				r.releaseLock();
+				failed ? end.no(e) : end.ok();
+			}, x => {
+				w.releaseLock();
+				r.releaseLock();
+				end.no(x);
+			});
+		};
+		const quit = () => stop(() => Promise.all([
+			how.preventAbort || w.abort(signal.reason),
+			how.preventCancel || r.cancel(signal.reason)]), true,
+			signal.reason);
+		if (signal?.aborted) {
+			quit();
+			return end.p;
 		}
-		await w.close();
+		signal?.addEventListener('abort', quit);
+		w.closed.then(() => stop(() => how.preventCancel || r.cancel(
+			new TypeError('It is closed.')), true, new TypeError(
+			'It is closed.')), e => stop(() => how.preventCancel ||
+			r.cancel(e), true, e));
+		const next = () => over || w.ready.then(() => over || r.read()
+			.then(({ value, done }) => {
+				if (done)
+					return stop(() => how.preventClose ||
+						w.close());
+				if (over)
+					return;
+				last = w.write(value);
+				last.catch(nothing);
+				next();
+			}, e => stop(() => how.preventAbort || w.abort(e), true,
+				e)), nothing);
+		next();
+		return end.p;
 	}
-	pipeThrough(t) {
-		this.pipeTo(t.writable).catch(nothing);
+	pipeThrough(t, how) {
+		if (this.locked)
+			throw new TypeError('The stream is locked.');
+		this.pipeTo(t.writable, how).catch(nothing);
 		return t.readable;
 	}
-	async *values() {
+	values(how) {
 		const r = this.getReader();
-		try {
-			for (;;) {
-				const { value, done: end } = await r.read();
-				if (end)
-					return;
-				yield value;
-			}
-		} finally {
-			r.releaseLock();
-		}
+		return {
+			async next() {
+				let x;
+				try {
+					x = await r.read();
+				} catch (e) {
+					r.releaseLock();
+					throw e;
+				}
+				if (x.done)
+					r.releaseLock();
+				return x;
+			},
+			async return(value) {
+				if (r[STREAM]) {
+					const p = how?.preventCancel ||
+						r.cancel(value);
+					r.releaseLock();
+					await p;
+				}
+				return { value, done: true };
+			},
+			[Symbol.asyncIterator]() { return this; },
+		};
 	}
-	[Symbol.asyncIterator]() { return this.values(); }
+	[Symbol.asyncIterator](how) { return this.values(how); }
 	static from(all) {
 		const i = all[Symbol.asyncIterator]?.() ??
 			all[Symbol.iterator]();
-		return new ReadableStream({ async pull(c) {
-			const { value, done: end } = await i.next();
-			end ? c.close() : c.enqueue(await value);
-		} });
+		return new ReadableStream({
+			async pull(c) {
+				const { value, done } = await i.next();
+				done ? c.close() : c.enqueue(await value);
+			},
+			async cancel(why) { await i.return?.(why); },
+		}, { highWaterMark: 0 });
 	}
 }
 class ReadableStreamDefaultReader {
-	constructor(s) { return s.getReader(); }
+	constructor(from) {
+		const s = from?.[STREAM];
+		if (!s || !(from instanceof ReadableStream))
+			throw new TypeError('It has to be a ReadableStream.');
+		if (s.reader)
+			throw new TypeError('ReadableStream is locked');
+		hidden(this, STREAM, s);
+		const c = promised();
+		if (s.state === 'closed')
+			c.ok();
+		else if (s.state === 'failed')
+			c.no(s.why);
+		hidden(this, '_', c);
+		s.reader = { closed: c };
+	}
+	get closed() { return this._.p; }
+	read() {
+		const s = this[STREAM];
+		if (!s)
+			return typeFail('The reader was released.');
+		return new Promise((ok, no) => streamTake(s, (value, done, why,
+			failed) => failed ? no(why) : ok({ value, done })));
+	}
+	cancel(why) {
+		const s = this[STREAM];
+		return s ? streamCancel(s, why) : typeFail(
+			'The reader was released.');
+	}
+	releaseLock() {
+		const s = this[STREAM];
+		if (!s)
+			return;
+		const e = new TypeError('The reader was released.');
+		for (const w of s.waits.splice(0))
+			w(undefined, true, e, true);
+		if (s.state === 'open')
+			this._.no(e);
+		else {
+			const c = promised();
+			c.no(e);
+			this._ = c;
+		}
+		s.reader = null;
+		this[STREAM] = null;
+	}
+}
+// Reads into what it's given.
+class ReadableStreamBYOBReader extends ReadableStreamDefaultReader {
+	constructor(from) {
+		if (from?.[STREAM] && !from[STREAM].bytes)
+			throw new TypeError('It is not a stream of bytes.');
+		super(from);
+	}
+	async read(view) {
+		const s = this[STREAM], to = bytes(view);
+		if (!to || !to.length)
+			throw new TypeError('It has to be a view of some bytes.');
+		const { value, done } = await super.read();
+		if (done)
+			return { value: new view.constructor(view.buffer,
+				view.byteOffset, 0), done };
+		const n = Math.min(value.length, to.length);
+		to.set(value.subarray(0, n));
+		if (n < value.length) {
+			const v = value.subarray(n);
+			s.queue.unshift({ v, n: v.length });
+			s.total += v.length;
+			if (s.state === 'closed') {	// but not quite
+				s.state = 'open';
+				s.closing = true;
+			}
+		}
+		return { value: new view.constructor(view.buffer,
+			view.byteOffset, Math.floor(n / (view.BYTES_PER_ELEMENT ??
+			1))), done };
+	}
+}
+
+function writeRoom(s) {
+	if (s.state !== 'open')
+		return;
+	const free = !s.closing && s.most - s.total > 0;
+	if (free)
+		s.ready.ok();
+	else if (s.free)
+		s.ready = promised();
+	s.free = free;
+}
+function writeNext(s) {
+	const q = s.queue[0];
+	if (!q || s.busy || !s.started || s.state !== 'open')
+		return;
+	s.busy = true;
+	new Promise(ok => ok(q.end ? s.sink.close?.() : s.sink.write?.(q.v,
+		s.control))).then(() => {
+		s.busy = false;
+		q.ok();
+		if (s.state !== 'open')
+			return;
+		s.queue.shift();
+		s.total -= q.n;
+		if (q.end) {
+			s.state = 'closed';
+			s.ready.ok();
+			s.closed.ok();
+			return;
+		}
+		writeRoom(s);
+		writeNext(s);
+	}, e => {
+		s.busy = false;
+		q.no(e);
+		writeFail(s, e);
+	});
+}
+function writeFail(s, e) {
+	if (s.state !== 'open')
+		return;
+	s.state = 'failed';
+	s.why = e;
+	for (const q of s.queue.splice(s.busy ? 1 : 0))
+		q.no(e);
+	if (s.free)
+		s.ready = promised();
+	s.ready.no(e);
+	s.closed.no(e);
+}
+function writePut(s, q) {
+	if (s.state === 'failed')
+		return Promise.reject(s.why);
+	if (s.state === 'closed' || s.closing)
+		return typeFail('The stream is closed.');
+	const p = promised();
+	s.queue.push(assign(q, { ok: p.ok, no: p.no }));
+	s.total += q.n;
+	s.closing = !!q.end;
+	writeRoom(s);
+	writeNext(s);
+	return p.p;
+}
+function writeAbort(s, why) {
+	if (s.state !== 'open')
+		return Promise.resolve();
+	writeFail(s, why);
+	s.quit.abort(why);
+	return new Promise(ok => ok(s.sink.abort?.(why))).then(nothing);
+}
+class WritableStreamDefaultController {
+	get signal() { return this[STREAM].quit.signal; }
+	error(e) { writeFail(this[STREAM], e); }
 }
 class WritableStream {
-	#sink; #locked = false; #last = Promise.resolve();
-	constructor(sink = {}) {
-		this.#sink = sink;
-		this.#last = Promise.resolve(sink.start?.({ error: nothing }));
+	constructor(sink, how) {
+		const s = { sink: sink ?? {}, ...strategy(how, 1), queue: [],
+			total: 0, state: 'open', ready: promised(), closed:
+			promised(), quit: new AbortController(), control: create(
+			WritableStreamDefaultController.prototype) };
+		hidden(this, STREAM, s);
+		hidden(s.control, STREAM, s);
+		writeRoom(s);
+		Promise.resolve(s.sink.start?.(s.control)).then(() => {
+			s.started = true;
+			writeNext(s);
+		}, e => writeFail(s, e));
 	}
-	get locked() { return this.#locked; }
-	getWriter() {
-		this.#locked = true;
-		const me = this, next = f => me.#last = me.#last.then(f);
-		return {
-			ready: Promise.resolve(), closed: Promise.resolve(),
-			desiredSize: 1,
-			write: v => next(() => me.#sink.write?.(v)),
-			close: () => next(() => me.#sink.close?.()),
-			abort: w => next(() => me.#sink.abort?.(w)),
-			releaseLock() { me.#locked = false; },
-		};
+	get locked() { return !!this[STREAM].writer; }
+	getWriter() { return new WritableStreamDefaultWriter(this); }
+	close() {
+		return this.locked ? typeFail('The stream is locked.') :
+			writePut(this[STREAM], { end: true, n: 0 });
 	}
-	close() { return this.getWriter().close(); }
-	abort(w) { return this.getWriter().abort(w); }
+	abort(why) {
+		return this.locked ? typeFail('The stream is locked.') :
+			writeAbort(this[STREAM], why);
+	}
+}
+class WritableStreamDefaultWriter {
+	constructor(to) {
+		const s = to?.[STREAM];
+		if (!s || !(to instanceof WritableStream))
+			throw new TypeError('It has to be a WritableStream.');
+		if (s.writer)
+			throw new TypeError('WritableStream is locked');
+		s.writer = this;
+		hidden(this, STREAM, s);
+	}
+	#mine() {
+		if (!this[STREAM])
+			throw new TypeError('The writer was released.');
+		return this[STREAM];
+	}
+	get ready() { return this[STREAM]?.ready.p ?? typeFail(
+		'The writer was released.'); }
+	get closed() { return this[STREAM]?.closed.p ?? typeFail(
+		'The writer was released.'); }
+	get desiredSize() {
+		const s = this.#mine();
+		return s.closing && s.state === 'open' ? s.most - s.total :
+			room(s);
+	}
+	async write(v) {
+		const s = this.#mine();
+		let n;
+		try {
+			n = s.size(v);
+		} catch (e) {
+			writeFail(s, e);
+			throw e;
+		}
+		return writePut(s, { v, n });
+	}
+	async close() { return writePut(this.#mine(), { end: true, n: 0 }); }
+	async abort(why) { return writeAbort(this.#mine(), why); }
+	releaseLock() {
+		if (this[STREAM])
+			this[STREAM].writer = null;
+		this[STREAM] = null;
+	}
+}
+
+class TransformStreamDefaultController {
+	get desiredSize() { return room(this[STREAM].out[STREAM]); }
+	enqueue(v) { streamPut(this[STREAM].out[STREAM], v); }
+	error(e) { this[STREAM].fail(e); }
+	terminate() {
+		const t = this[STREAM];
+		streamClose(t.out[STREAM]);
+		writeFail(t.into[STREAM], new TypeError('It was terminated.'));
+		t.wake();
+	}
 }
 class TransformStream {
-	constructor(t = {}) {
-		let c;
-		this.readable = new ReadableStream({ start(x) { c = x; } });
-		const control = { enqueue: v => c.enqueue(v), error: e =>
-			c.error(e), terminate: () => c.close(), get desiredSize()
-			{ return c.desiredSize; } };
-		this.writable = new WritableStream({
-			start: () => t.start?.(control),
-			write: v => t.transform ? t.transform(v, control) :
-				c.enqueue(v),
-			async close() { await t.flush?.(control); c.close(); },
-			abort(e) { c.error(e); },
-		});
+	constructor(how = {}, writes, reads) {
+		how ??= {};
+		const control = create(TransformStreamDefaultController
+			.prototype), begun = promised();
+		let wanted = promised();
+		const t = { wake: () => wanted.ok(), fail(e) {
+			streamFail(t.out[STREAM], e);
+			writeFail(t.into[STREAM], e);
+			t.wake();
+		} };
+		hidden(control, STREAM, t);
+		const tried = async f => {
+			try {
+				return await f();
+			} catch (e) {
+				t.fail(e);
+				throw e;
+			}
+		};
+		t.out = new ReadableStream({
+			start: () => begun.p, pull: t.wake,
+			async cancel(why) {
+				writeFail(t.into[STREAM], why);
+				t.wake();
+				await how.cancel?.(why);
+			},
+		}, { highWaterMark: 0, ...reads });
+		t.into = new WritableStream({
+			start: () => begun.p,
+			async write(v) {
+				const s = t.out[STREAM];
+				while (s.state === 'open' && !s.waits.length &&
+					room(s) <= 0) {
+					wanted = promised();
+					await wanted.p;
+				}
+				await tried(() => how.transform ? how.transform(v,
+					control) : control.enqueue(v));
+			},
+			async close() {
+				await tried(() => how.flush?.(control));
+				const s = t.out[STREAM];
+				if (s.state === 'open' && !s.closing)
+					streamClose(s);
+			},
+			async abort(why) {
+				streamFail(t.out[STREAM], why);
+				await how.cancel?.(why);
+			},
+		}, writes);
+		begun.ok(how.start?.(control));
+		hidden(this, STREAM, t);
 	}
+	get readable() { return this[STREAM].out; }
+	get writable() { return this[STREAM].into; }
+}
+class CountQueuingStrategy {
+	constructor({ highWaterMark }) { this.highWaterMark = highWaterMark; }
+	get size() { return () => 1; }
+}
+class ByteLengthQueuingStrategy {
+	constructor({ highWaterMark }) { this.highWaterMark = highWaterMark; }
+	get size() { return v => v.byteLength; }
 }
 class TextDecoderStream extends TransformStream {
-	constructor(name) {
-		const d = new TextDecoder(name);
+	#d;
+	constructor(name, how) {
+		const d = new TextDecoder(name, how);
 		super({ transform(v, c) {
 			const s = d.decode(v, { stream: true });
 			if (s)
@@ -6057,12 +6448,29 @@ class TextDecoderStream extends TransformStream {
 			if (s)
 				c.enqueue(s);
 		} });
+		this.#d = d;
 	}
+	get encoding() { return this.#d.encoding; }
+	get fatal() { return this.#d.fatal; }
+	get ignoreBOM() { return this.#d.ignoreBOM; }
 }
 class TextEncoderStream extends TransformStream {
-	constructor() { super({ transform: (v, c) => c.enqueue(utf8(v)) }); }
+	constructor() {
+		let half = '';		// of a pair that was cut in two
+		super({ transform(v, c) {
+			v = half + text(v);
+			half = /[\ud800-\udbff]$/.test(v) ? v.at(-1) : '';
+			v = half ? v.slice(0, -1) : v;
+			if (v)
+				c.enqueue(utf8(v));
+		}, flush(c) {
+			if (half)
+				c.enqueue(utf8('\ufffd'));
+		} });
+	}
+	get encoding() { return 'utf-8'; }
 }
-const streamOf = b => new ReadableStream({ start(c) {
+const streamOf = b => new ReadableStream({ type: 'bytes', start(c) {
 	if (b.length)
 		c.enqueue(b.slice());
 	c.close();
@@ -6362,7 +6770,14 @@ const reasons = { 200: 'OK', 201: 'Created', 202: 'Accepted', 204:
 	'Unprocessable Content', 429: 'Too Many Requests', 500:
 	'Internal Server Error', 502: 'Bad Gateway', 503:
 	'Service Unavailable', 504: 'Gateway Timeout' };
-const asked = new Map();
+const asked = new Map(), flowing = new Map();
+function unask(id) {
+	$.unfetch(id);
+	asked.delete(id);
+	flowing.delete(id);
+}
+// When the answer begins, f gets it. If there's more to come, it gives what
+// that is for: (bytes, the end, what went wrong).
 function ask(method, url, headers, b, mode, cred, f) {
 	const h = [];
 	for (const [k, v] of headers)
@@ -6372,7 +6787,7 @@ function ask(method, url, headers, b, mode, cred, f) {
 	asked.set(id, f);
 	return id;
 }
-function fetched(id, status, heads, final, buffer, type, cors) {
+function fetched(id, status, heads, final, buffer, type, cors, more) {
 	const f = asked.get(id);
 	asked.delete(id);
 	const h = new Headers();
@@ -6396,8 +6811,48 @@ function fetched(id, status, heads, final, buffer, type, cors) {
 					.includes(k) && !all.includes(k))
 					h.delete(k);
 	}
-	f?.(status < 0 ? { why: heads } : { status, headers: h, url: final,
-		bytes: new Uint8Array(buffer), type, cors });
+	const g = f?.(status < 0 ? { why: heads } : { status, headers: h, url:
+		final.replace(/#.*/s, ''), bytes: new Uint8Array(buffer), type,
+		cors, more, id });
+	if (more)
+		g ? flowing.set(id, g) : $.unfetch(id);
+}
+function flowed(id, end, why, buffer) {
+	const f = flowing.get(id);
+	if (end)
+		flowing.delete(id);
+	f?.(new Uint8Array(buffer), end, why);
+}
+// A body that's still coming. What isn't read yet isn't taken, so that there
+// can't be too much of it.
+function streamFrom(a, over) {
+	let c, owed = a.bytes.length;
+	const stream = new ReadableStream({
+		type: 'bytes', start(x) { c = x; },
+		pull() {
+			if (owed)
+				$.taken(a.id, owed);
+			owed = 0;
+		},
+		cancel() {
+			unask(a.id);
+			over();
+		},
+	}, { highWaterMark: 1 });
+	if (owed)
+		c.enqueue(a.bytes);
+	return { stream, fail: e => c.error(e), more(b, end, why) {
+		if (stream[STREAM].state !== 'open')
+			return;
+		owed += b.length;
+		if (b.length)
+			c.enqueue(b);
+		if (end) {
+			over();
+			why ? c.error(new TypeError('network error: ' + why)) :
+				c.close();
+		}
+	} };
 }
 hidden(window, 'fetch', { fetch(what, how) {
 	return new Promise((ok, no) => {
@@ -6405,17 +6860,24 @@ hidden(window, 'fetch', { fetch(what, how) {
 		if (signal.aborted)
 			return no(signal.reason);
 		const begin = b => {
+			let flow = null;
+			const over = () => signal.removeEventListener('abort',
+				quit);
 			const id = ask(r.method, r.url, r.headers, b, r.mode,
 				r.credentials, a => {
-				signal.removeEventListener('abort', quit);
+				if (!a.more)
+					over();
 				if (a.why)
 					return no(new TypeError('Failed to ' +
 						'fetch: ' + a.why));
 				const x = new Response();
 				const empty = [204, 205, 304].includes(
 					a.status);
-				hidden(x, BODY, { bytes: empty ? null : a.bytes,
-					stream: null, used: false });
+				if (a.more)
+					flow = streamFrom(a, over);
+				hidden(x, BODY, { bytes: empty || flow ? null :
+					a.bytes, stream: flow?.stream ?? null,
+					used: false });
 				hidden(x, '_', { status: a.status, statusText:
 					reasons[a.status] ?? '', headers:
 					a.headers, url: a.status ? a.url : '',
@@ -6423,11 +6885,13 @@ hidden(window, 'fetch', { fetch(what, how) {
 					'cors' : 'basic', redirected: a.url !==
 					r.url.replace(/#.*/s, '') });
 				ok(x);
+				return flow?.more;
 			});
 			const quit = () => {
-				$.unfetch(id);
-				asked.delete(id);
+				over();
+				unask(id);
 				no(signal.reason);
+				flow?.fail(signal.reason);
 			};
 			signal.addEventListener('abort', quit);
 		};
@@ -6453,14 +6917,32 @@ class XMLHttpRequest extends XMLHttpRequestEventTarget {
 		this.#s.state = state;
 		dispatch(this, new Event('readystatechange'), true);
 	}
+	// All that came so far
+	get #bytes() {
+		const s = this.#s;
+		if (!s.parts || (s.parts.length === 1 && s.parts[0].length ===
+			s.parts[0].buffer.byteLength))
+			return s.parts?.[0];
+		const all = new Uint8Array(s.size);
+		let at = 0;
+		for (const p of s.parts) {
+			all.set(p, at);
+			at += p.length;
+		}
+		s.parts = [all];
+		return all;
+	}
 	#tell(type) {
-		const n = this.#s.bytes?.length ?? 0;
-		dispatch(this, new ProgressEvent(type, { loaded: n, total: n,
-			lengthComputable: n > 0 }), true);
+		const s = this.#s, n = s.parts ? s.size : 0;
+		const h = s.answer?.headers, all = h && !h.has(
+			'content-encoding') ? +h.get('content-length') : 0;
+		dispatch(this, new ProgressEvent(type, { loaded: n, total: all ||
+			(s.state === 4 ? n : 0), lengthComputable: all > 0 ||
+			(s.state === 4 && n > 0) }), true);
 	}
 	open(method, url, async = true, user, password) {
 		if (this.#s.id)
-			$.unfetch(this.#s.id);
+			unask(this.#s.id);
 		url = text(url);
 		const u = url.startsWith('blob:') ? url : $.join($.url(true),
 			url);
@@ -6507,29 +6989,64 @@ class XMLHttpRequest extends XMLHttpRequestEventTarget {
 		this.#tell('loadstart');
 		if (this.timeout > 0)
 			s.timer = window.setTimeout(() => {
-				$.unfetch(s.id);
-				asked.delete(s.id);
+				unask(s.id);
 				over('timeout');
 			}, this.timeout);
 		try {
 			s.id = ask(s.method, s.url, s.headers, x, 'cors',
 				this.withCredentials ? 'include' :
 				'same-origin', a => {
-				s.id = 0;
+				const end = () => {
+					if (this.#s !== s)
+						return;
+					s.id = 0;
+					s.sent = false;
+					window.clearTimeout(s.timer);
+					this.#go(4);
+					this.#tell('load');
+					this.#tell('loadend');
+				};
+				const some = b => {
+					if (s.first || b.length) {
+						s.first = false;
+						s.text = undefined;
+						s.parts.push(b);
+						s.size += b.length;
+						this.#go(3);
+						this.#tell('progress');
+					}
+				};
 				if (this.#s !== s)
 					return;
-				if (a.why)
+				if (a.why) {
+					s.id = 0;
 					return over('error');
-				window.clearTimeout(s.timer);
+				}
 				s.answer = a;
-				s.sent = false;
+				assign(s, { parts: [], size: 0, first: true });
 				this.#go(2);
-				s.bytes = a.bytes;
-				this.#go(3);
-				this.#tell('progress');
-				this.#go(4);
-				this.#tell('load');
-				this.#tell('loadend');
+				if (this.#s !== s)
+					return;
+				if (a.more)
+					$.taken(a.id, a.bytes.length);
+				if (!a.more || a.bytes.length)
+					some(a.bytes);
+				if (!a.more)
+					return end();
+				return (b, last, why) => {
+					if (this.#s !== s)
+						return;
+					$.taken(a.id, b.length);
+					if (why) {
+						s.id = 0;
+						s.parts = null;
+						return over('error');
+					}
+					if (b.length || last)
+						some(b);
+					if (last)
+						end();
+				};
 			});
 		} catch (e) {
 			later(() => over('error'));
@@ -6538,8 +7055,7 @@ class XMLHttpRequest extends XMLHttpRequestEventTarget {
 	abort() {
 		const s = this.#s;
 		if (s.id) {
-			$.unfetch(s.id);
-			asked.delete(s.id);
+			unask(s.id);
 			s.id = 0;
 			s.sent = false;
 			s.failed = true;
@@ -6571,10 +7087,10 @@ class XMLHttpRequest extends XMLHttpRequestEventTarget {
 			fail('InvalidStateError', "The value is only " +
 				"accessible if the object's 'responseType' " +
 				"is '' or 'text'.");
-		const s = this.#s;
-		if (!s.bytes)
+		const s = this.#s, b = s.state >= 3 && this.#bytes;
+		if (!b)
 			return '';
-		return s.text ??= $.decode(s.bytes.buffer, 0, s.bytes.length,
+		return s.text ??= $.decode(b.buffer, 0, b.length,
 			/charset=["']?([-\w]+)/i.exec(s.mime ?? s.answer.type)
 			?.[1] ?? 'utf-8').replace(/^\ufeff/, '');
 	}
@@ -6582,28 +7098,132 @@ class XMLHttpRequest extends XMLHttpRequestEventTarget {
 		const s = this.#s, t = this.#type;
 		if (!t || t === 'text')
 			return this.responseText;
-		if (s.state !== 4 || !s.bytes)
+		if (s.state !== 4 || !s.parts)
 			return null;
 		if (s.made !== undefined)
 			return s.made;
+		const b = this.#bytes;
 		if (t === 'json')
 			try {
-				return s.made = JSON.parse(fromUtf8(s.bytes));
+				return s.made = JSON.parse(fromUtf8(b));
 			} catch {
 				return s.made = null;
 			}
-		return s.made = t === 'arraybuffer' ? s.bytes.buffer : t ===
-			'blob' ? new Blob([s.bytes], { type: s.answer.type }) :
-			$.page(fromUtf8(s.bytes));
+		return s.made = t === 'arraybuffer' ? b.buffer : t ===
+			'blob' ? new Blob([b], { type: s.answer.type }) :
+			$.page(fromUtf8(b));
 	}
 	get responseXML() {
-		return this.#s.state === 4 && this.#s.bytes ? $.page(fromUtf8(
-			this.#s.bytes)) : null;
+		return this.#s.state === 4 && this.#s.parts ? $.page(fromUtf8(
+			this.#bytes)) : null;
 	}
 }
 handlers(XMLHttpRequest.prototype, ['readystatechange']);
 numbers(XMLHttpRequest, { UNSENT: 0, OPENED: 1, HEADERS_RECEIVED: 2,
 	LOADING: 3, DONE: 4 });
+
+// ---- EventSource ----
+
+// Lines that a server says whenever it has something to say
+class EventSource extends EventTarget {
+	#url; #with; #state = 0; #id; #last = ''; #wait = 3000; #timer;
+	constructor(url, how) {
+		super();
+		this.#url = $.join($.url(true), text(url));
+		if (this.#url === null)
+			fail('SyntaxError', `Cannot open an EventSource to '${url
+				}'.`);
+		this.#with = !!how?.withCredentials;
+		this.#open();
+	}
+	#open() {
+		const h = new Headers({ accept: 'text/event-stream' });
+		if (this.#last)
+			h.set('last-event-id', this.#last);
+		try {
+			this.#id = ask('GET', this.#url, h, null, 'cors',
+				this.#with ? 'include' : 'same-origin', a =>
+				this.#begins(a));
+		} catch {
+			later(() => this.#over(true));
+		}
+	}
+	#over(good) {
+		if (this.#state === 2)
+			return;
+		this.#state = good ? 0 : 2;
+		dispatch(this, new Event('error'), true);
+		if (this.#state === 0)
+			this.#timer = window.setTimeout(() => this.#open(),
+				this.#wait);
+	}
+	#begins(a) {
+		if (a.why)
+			return this.#over(true);
+		if (a.status !== 200 || a.type !== 'text/event-stream')
+			return this.#over(false);
+		const d = new TextDecoder();
+		let left = '', data = '', type = '', id = this.#last, cr = false;
+		const from = new URL(a.url).origin;
+		const line = l => {
+			if (!l) {
+				this.#last = id;
+				if (data && this.#state === 1)
+					dispatch(this, new MessageEvent(type ||
+						'message', { data: data.slice(0,
+						-1), origin: from, lastEventId:
+						id }), true);
+				data = type = '';
+				return;
+			}
+			const [, k, v = ''] = /^([^:]*)(?:: ?(.*))?$/s.exec(l);
+			if (k === 'data')
+				data += v + '\n';
+			else if (k === 'event')
+				type = v;
+			else if (k === 'id' && !v.includes('\0'))
+				id = v;
+			else if (k === 'retry' && /^\d+$/.test(v))
+				this.#wait = Math.min(+v, 864e5);
+		};
+		const some = b => {
+			let s = d.decode(b, { stream: true });
+			if (cr && s[0] === '\n')
+				s = s.slice(1);
+			if (s)
+				cr = s.at(-1) === '\r';
+			const all = (left + s).split(/\r\n|\r|\n/);
+			left = all.pop();
+			for (const l of all)
+				line(l);
+		};
+		this.#state = 1;
+		dispatch(this, new Event('open'), true);
+		if (this.#state !== 1)
+			return;
+		some(a.bytes);
+		if (!a.more)
+			return this.#over(true);
+		$.taken(a.id, a.bytes.length);
+		return (b, end) => {
+			$.taken(a.id, b.length);
+			some(b);
+			if (end)
+				this.#over(true);
+		};
+	}
+	get url() { return this.#url; }
+	get readyState() { return this.#state; }
+	get withCredentials() { return this.#with; }
+	close() {
+		window.clearTimeout(this.#timer);
+		if (this.#state !== 2 && this.#id)
+			unask(this.#id);
+		this.#state = 2;
+	}
+}
+handlers(EventSource.prototype, ['open', 'message', 'error']);
+numbers(EventSource, { CONNECTING: 0, OPEN: 1, CLOSED: 2 });
 
 // ---- Messages ----
 
@@ -7624,7 +8244,12 @@ give(Node, CharacterData, Text, CDATASection, Comment, Attr, NamedNodeMap,
 	IntersectionObserverEntry, ResizeObserver, ResizeObserverEntry,
 	PerformanceObserver, URL, URLSearchParams, Location, History, Blob,
 	File, FileList, FileReader, TextEncoder, TextDecoder, ReadableStream,
-	ReadableStreamDefaultReader, WritableStream, TransformStream,
+	ReadableStreamDefaultReader, ReadableStreamBYOBReader,
+	ReadableStreamDefaultController, ReadableByteStreamController,
+	WritableStream, WritableStreamDefaultWriter,
+	WritableStreamDefaultController, TransformStream,
+	TransformStreamDefaultController, CountQueuingStrategy,
+	ByteLengthQueuingStrategy, EventSource,
 	TextDecoderStream, TextEncoderStream, FormData, Headers, Request,
 	Response, XMLHttpRequestEventTarget, XMLHttpRequestUpload,
 	XMLHttpRequest, WebSocket, MessagePort, MessageChannel,
@@ -8036,7 +8661,12 @@ if (working) {
 		PerformanceObserver PerformanceEntry Performance URL
 		URLSearchParams Blob File FileList FileReader TextEncoder
 		TextDecoder ReadableStream ReadableStreamDefaultReader
-		WritableStream TransformStream TextDecoderStream
+		ReadableStreamBYOBReader ReadableStreamDefaultController
+		ReadableByteStreamController WritableStreamDefaultWriter
+		WritableStreamDefaultController EventSource
+		TransformStreamDefaultController CountQueuingStrategy
+		ByteLengthQueuingStrategy WritableStream TransformStream
+		TextDecoderStream
 		TextEncoderStream FormData Headers Request Response
 		XMLHttpRequestEventTarget XMLHttpRequestUpload XMLHttpRequest
 		WebSocket MessagePort MessageChannel BroadcastChannel Worker
@@ -8258,6 +8888,7 @@ return {
 		return el;
 	},
 	fetched,
+	flowed,
 	popped(state, was) {
 		const now = $.url(false);
 		let v = null;

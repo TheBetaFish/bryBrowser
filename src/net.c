@@ -26,8 +26,12 @@
 
 enum {
 	THREADS = 8,
+	EXTRA_MOST = 100,	/* threads in place of those that wait long */
 	WAIT_CONNECT = 15000,
 	WAIT_READ = 30000,
+	WAIT_FLOW = 300000,	/* for somebody who thinks before he answers */
+	FLOW_MOST = 256 * 1024,		/* at once */
+	AHEAD_MOST = 4 * 1024 * 1024,
 	IDLE_MOST = 16,		/* connections kept for later */
 	IDLE_MS = 20000,
 	HEAD_MOST = 256 * 1024,
@@ -39,6 +43,46 @@ static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t wake = PTHREAD_COND_INITIALIZER;
 static struct request *todo, **todo_end = &todo, *done, **done_end = &done;
 static int pipe_fd[2] = { -1, -1 };
+static pthread_attr_t apart;
+static int extra;
+static _Thread_local bool worker, replaced;
+
+static void *work(void *arg);
+
+/* This one waits for long. Another one does the rest meanwhile. */
+static void
+stand_in(void)
+{
+	pthread_t t;
+	bool ok;
+
+	if (!worker || replaced)
+		return;
+	pthread_mutex_lock(&lock);
+	if ((ok = extra < EXTRA_MOST))
+		extra++;
+	pthread_mutex_unlock(&lock);
+	if (!ok)
+		return;
+	replaced = pthread_create(&t, &apart, work, NULL) == 0;
+	if (!replaced) {
+		pthread_mutex_lock(&lock);
+		extra--;
+		pthread_mutex_unlock(&lock);
+	}
+}
+
+/* Done, or a part of it */
+static void
+hand_over(struct request *r)
+{
+	pthread_mutex_lock(&lock);
+	r->next = NULL;
+	*done_end = r;
+	done_end = &r->next;
+	pthread_mutex_unlock(&lock);
+	net_wake();
+}
 
 /* ---- Connections ---- */
 
@@ -116,6 +160,8 @@ ready(int fd, short what, int ms, struct request *r)
 			return true;
 		if ((n < 0 && errno != EINTR) || now_ms() > end)
 			return false;
+		if (now_ms() > end - ms + 1000)
+			stand_in();
 	}
 }
 
@@ -222,7 +268,7 @@ wire_send(void *with, const void *from, size_t n)
 static ssize_t
 conn_read(struct conn *c, void *to, size_t n, struct request *r)
 {
-	struct talk w = { c, r, WAIT_READ };
+	struct talk w = { c, r, r->flow ? WAIT_FLOW : WAIT_READ };
 
 	return c->tls != NULL ? tls_read(c->tls, &w, to, n) :
 	    wire_get(&w, to, n);
@@ -253,6 +299,81 @@ conn_more(const struct conn *c)
 	return c->tls != NULL && tls_more(c->tls);
 }
 
+/* ---- What's wanted as it comes ---- */
+
+struct flow {
+	const char *url;		/* after redirects, without its #part */
+	const char *part;		/* or NULL */
+	struct gunzip *z;		/* or NULL */
+	struct buf out;			/* what it made, for what comes */
+	bool begun;
+};
+
+/* What there is now, as it's meant */
+static bool
+flow_take(struct request *r, struct buf *to)
+{
+	struct flow *f = r->now;
+	size_t was = f->out.n;
+	bool ok;
+
+	if (f->z == NULL) {
+		*to = r->data;
+		memset(&r->data, 0, sizeof(r->data));
+		return true;
+	}
+	ok = gunzip_more(f->z, r->data.p, r->data.n, &f->out, was + BODY_MOST);
+	buf_free(&r->data);
+	buf_add(to, f->out.n > was ? f->out.p + was : "", f->out.n - was);
+	if (f->out.n > 1 << 20) {
+		memmove(f->out.p, f->out.p + f->out.n - (1 << 15), 1 << 15);
+		f->out.n = 1 << 15;
+	}
+	return ok;
+}
+
+/* It would have to wait for more, so hand over what's there. */
+static bool
+flow_on(struct conn *c, struct request *r)
+{
+	struct pollfd p = { .fd = c->fd, .events = POLLIN };
+	struct flow *f = r->now;
+	struct request *q;
+	int64_t since = now_ms();
+	bool ok;
+
+	if (f == NULL || (r->data.n < FLOW_MOST && (conn_more(c) || poll(&p, 1,
+	    0) > 0)) || (r->data.n == 0 && f->begun))
+		return true;
+	q = xcalloc(1, sizeof(*q));
+	ok = flow_take(r, &q->data);
+	if (f->begun && q->data.n == 0) {
+		net_free(q);
+		return ok;
+	}
+	q->part = true;
+	q->who = r->who;
+	q->what = r->what;
+	q->url = xstrdup(f->url);
+	if (!f->begun) {
+		q->final = xprintf("%s%s", f->url, f->part != NULL ? f->part :
+		    "");
+		q->status = r->status;
+		q->type = r->type != NULL ? xstrdup(r->type) : NULL;
+		q->charset = r->charset != NULL ? xstrdup(r->charset) : NULL;
+		q->heads = r->heads != NULL ? xstrdup(r->heads) : NULL;
+	}
+	f->begun = true;
+	r->ahead += q->data.n;
+	hand_over(q);
+	while (ok && !r->stop && r->ahead > AHEAD_MOST) {
+		poll(NULL, 0, 20);
+		if (now_ms() > since + 1000)
+			stand_in();
+	}
+	return ok && !r->stop;
+}
+
 bool
 conn_line(struct conn *c, struct buf *line, size_t *most, struct request *r)
 {
@@ -260,7 +381,8 @@ conn_line(struct conn *c, struct buf *line, size_t *most, struct request *r)
 	buf_add(line, "", 0);
 	for (;;) {
 		if (c->at == c->n) {
-			ssize_t n = conn_read(c, c->in, sizeof(c->in), r);
+			ssize_t n = !flow_on(c, r) ? -1 : conn_read(c, c->in,
+			    sizeof(c->in), r);
 
 			if (n <= 0)
 				return false;
@@ -287,7 +409,8 @@ conn_body(struct conn *c, struct buf *to, size_t n, struct request *r)
 		size_t k = c->n - c->at;
 
 		if (k == 0) {
-			ssize_t got = conn_read(c, c->in, sizeof(c->in), r);
+			ssize_t got = !flow_on(c, r) ? -1 : conn_read(c,
+			    c->in, sizeof(c->in), r);
 
 			if (got == 0 && n >= SIZE_MAX / 2)
 				return true;
@@ -525,8 +648,11 @@ ask_once(struct request *r, const char *url, bool post, bool fresh,
 	enum result result = FAILED;
 	bool cross = r->referrer != NULL && !site_same(r->referrer, url);
 	const char *within = r->within;
+	struct flow flow = { .url = url, .part = strchr(r->url, '#') };
 
 	*redirect = NULL;
+	free(r->heads);
+	r->heads = NULL;
 	if (!url_split(url, &u))
 		return FAILED;
 	if (within == NULL && r->top != NULL && !site_same(r->top, url))
@@ -657,6 +783,14 @@ ask_once(struct request *r, const char *url, bool post, bool fresh,
 		length = 0;
 		chunked = false;
 	}
+	free(r->heads);
+	r->heads = heads.p;
+	memset(&heads, 0, sizeof(heads));
+	if (r->flow && ok && (location == NULL || r->status < 300 ||
+	    r->status >= 400) && (packed == NULL || same(packed, "gzip"))) {
+		flow.z = packed != NULL ? gunzip_new() : NULL;
+		r->now = &flow;
+	}
 	if (chunked) {
 		for (;;) {
 			char *end;
@@ -694,7 +828,7 @@ ask_once(struct request *r, const char *url, bool post, bool fresh,
 		keep = false;
 		if (c->tls != NULL)
 			why = tls_error(c->tls, &unsafe);
-		if (!r->stop && (r->data.n == 0 || why != NULL || r->save ||
+		if (!r->stop && (r->data.n == 0 || flow.begun || why != NULL || r->save ||
 		    r->type == NULL || (!starts(r->type, "text/") &&
 		    !starts(r->type, "image/")))) {
 			r->error = xprintf("The connection to %s broke off%s%s"
@@ -704,7 +838,15 @@ ask_once(struct request *r, const char *url, bool post, bool fresh,
 			goto out;
 		}
 	}
-	if (packed != NULL && !unpack(r, packed)) {
+	if (flow.begun) {
+		struct buf rest = { 0 };
+
+		ok = flow_take(r, &rest);
+		buf_free(&r->data);
+		r->data = rest;
+	} else
+		ok = packed == NULL || unpack(r, packed);
+	if (!ok) {
 		r->error = xprintf("%s sent something that can't be "
 		    "unpacked.", u.host);
 		goto out;
@@ -723,8 +865,10 @@ ask_once(struct request *r, const char *url, bool post, bool fresh,
 	}
 	result = DONE;
 out:
-	free(r->heads);
-	r->heads = heads.p;
+	r->now = NULL;
+	gunzip_free(flow.z);
+	buf_free(&flow.out);
+	buf_free(&heads);
 	conn_free(c);
 	free(location);
 	free(packed);
@@ -913,7 +1057,8 @@ static void *
 work(void *arg)
 {
 	(void)arg;
-	for (;;) {
+	worker = true;
+	while (!replaced) {
 		struct request *r;
 
 		pthread_mutex_lock(&lock);
@@ -943,20 +1088,17 @@ work(void *arg)
 		if (r->save && r->name == NULL)
 			r->name = name_of(r->final);
 
-		pthread_mutex_lock(&lock);
-		r->next = NULL;
-		*done_end = r;
-		done_end = &r->next;
-		pthread_mutex_unlock(&lock);
-		net_wake();
+		hand_over(r);
 	}
+	pthread_mutex_lock(&lock);
+	extra--;
+	pthread_mutex_unlock(&lock);
 	return NULL;
 }
 
 void
 net_start(void)
 {
-	pthread_attr_t attr;
 	pthread_t t;
 	int i;
 
@@ -968,15 +1110,14 @@ net_start(void)
 		fcntl(pipe_fd[i], F_SETFL, O_NONBLOCK);
 		fcntl(pipe_fd[i], F_SETFD, FD_CLOEXEC);
 	}
-	pthread_attr_init(&attr);
-	pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
-	pthread_attr_setstacksize(&attr, 1 << 20);
+	pthread_attr_init(&apart);
+	pthread_attr_setdetachstate(&apart, PTHREAD_CREATE_DETACHED);
+	pthread_attr_setstacksize(&apart, 1 << 20);
 	for (i = 0; i < THREADS; i++)
-		if (pthread_create(&t, &attr, work, NULL) != 0 && i == 0) {
+		if (pthread_create(&t, &apart, work, NULL) != 0 && i == 0) {
 			fputs("bryBrowser: no thread can be started\n", stderr);
 			exit(1);
 		}
-	pthread_attr_destroy(&attr);
 }
 
 /* ---- Style sheets and pictures that were there before ----
@@ -1137,11 +1278,7 @@ net_ask(struct request *r)
 	r->next = NULL;
 	r->keeps = 600;
 	if (kept_get(r)) {
-		pthread_mutex_lock(&lock);
-		*done_end = r;
-		done_end = &r->next;
-		pthread_mutex_unlock(&lock);
-		net_wake();
+		hand_over(r);
 		return;
 	}
 	pthread_mutex_lock(&lock);

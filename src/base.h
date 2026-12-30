@@ -110,5 +110,12 @@ enum { INFLATE_RAW, INFLATE_ZLIB, INFLATE_GZIP };
 /* What could be read is added to out, even if it returns false. */
 bool inflate(const uint8_t *in, size_t n, int kind, struct buf *out,
     size_t most);
+/* For gzip that comes bit by bit. What's in out has to stay there: its last
+ * 32 KB at least. False if it's broken, or if out would have more than most. */
+struct gunzip *gunzip_new(void);
+bool gunzip_more(struct gunzip *g, const void *in, size_t n, struct buf *out,
+    size_t most);
+bool gunzip_done(const struct gunzip *g);	/* that was the end */
+void gunzip_free(struct gunzip *g);
 
 #endif

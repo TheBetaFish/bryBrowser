@@ -559,7 +559,11 @@ world_loading(const struct world *w)
 bool
 world_asks(const struct world *w)
 {
-	return !w->dead && w->asks != NULL;
+	const struct ask *k = w->asks;
+
+	while (k != NULL && k->flows)	/* That one may never end. */
+		k = k->next;
+	return !w->dead && k != NULL;
 }
 
 const char *
@@ -686,12 +690,13 @@ answer(js *J, void *with)
 {
 	const struct request *r = with;
 	const struct ask *k = r->who;
-	jsv a[7];
+	jsv a[8];
 	int i;
 
-	for (i = 0; i < 7; i++)
+	for (i = 0; i < 8; i++)
 		a[i] = JS_UNDEF;
 	a[0] = js_num(k->id);
+	a[7] = js_bool(k->flows);
 	if (r->error != NULL || r->status == 0) {
 		a[1] = js_num(-1);
 		a[2] = js_text(J, r->error != NULL ? r->error :
@@ -710,22 +715,46 @@ answer(js *J, void *with)
 		a[5] = js_text(J, r->type != NULL ? r->type : "");
 		a[6] = js_bool(r->cors);
 	}
-	return world_hook(world_of(J), HOOK_fetched, 7, a);
+	return world_hook(world_of(J), HOOK_fetched, 8, a);
+}
+
+/* The next part */
+static jsv
+flowed(js *J, void *with)
+{
+	const struct request *r = with;
+	const struct ask *k = r->who;
+	struct js_bytes *b;
+	jsv a[4] = { js_num(k->id), js_bool(!k->flows), JS_UNDEF, JS_UNDEF };
+
+	if (r->error != NULL)
+		a[2] = js_text(J, r->error);
+	b = js_buffer(J, r->data.n);
+	if (b->n > 0)
+		memcpy(b->p, r->data.p, b->n);
+	a[3] = js_from_obj(b);
+	return world_hook(world_of(J), HOOK_flowed, 4, a);
 }
 
 void
-world_fetched(struct request *r)
+world_fetched(struct request *r, bool more)
 {
 	struct ask *k = r->who, **at;
 	struct world *w = k->w;
+	bool begun = k->flows;
 
+	k->flows = more;
+	if (more) {
+		world_call(w, begun ? flowed : answer, r, NULL);
+		return;
+	}
 	k->r = NULL;
 	for (at = &w->asks; *at != k; at = &(*at)->next)
 		;
 	*at = k->next;
 	if (world_talks && r->error != NULL)
 		fprintf(stderr, "fetch: %s: %s\n", r->url, r->error);
-	world_call(w, answer, r, NULL);
+	world_call(w, begun ? flowed : answer, r, NULL);
 	free(k);
 }
 
@@ -830,6 +859,22 @@ ask_drop(struct ask *k)
 	if (about.unwant != NULL)
 		about.unwant(k->r);
 	free(k);
+}
+
+/* taken(id, bytes): there may be more of it now */
+FN(fn_taken)
+{
+	W;
+	int id = (int)js_to_num(J, ARG(0));
+	double size = js_to_num(J, ARG(1));
+	struct ask *k;
+
+	(void)self;
+	for (k = w->asks; k != NULL; k = k->next)
+		if (k->id == id && k->flows && size > 0 &&
+		    about.taken != NULL)
+			about.taken(k->r, (size_t)size);
+	return JS_UNDEF;
 }
 
 FN(fn_unfetch)
@@ -1420,6 +1465,7 @@ begin(js *J, void *with)
 		{ "past", fn_past, 0, 0, 0 }, { "url", fn_url, 1, 0, 0 },
 		{ "join", fn_join, 2, 0, 0 }, { "fetch", fn_fetch, 6, 0, 0 },
 		{ "unfetch", fn_unfetch, 1, 0, 0 },
+		{ "taken", fn_taken, 2, 0, 0 },
 		{ "store", fn_store, 4, 0, 0 },
 		{ "cookie", fn_cookie, 1, 0, 0 },
 		{ "blob", fn_blob, 3, 0, 0 }, { "ask", fn_ask, 3, 0, 0 },

@@ -44,6 +44,14 @@ case $got in
 "8"[0-9]" tried, 0 bad") ;;
 *) echo "not ok: frames and workers: $got"; bad=$((bad + 1));;
 esac
+# So does this one, about answers that come bit by bit.
+got=$("$prog" -w 3500 -t "http://127.0.0.1:$port/flow/main.html" 2>/dev/null |
+    grep -e "^not ok" -e " tried, ")
+n=$((n + 1))
+case $got in
+"4"[0-9]" tried, 0 bad") ;;
+*) echo "not ok: bit by bit: $got"; bad=$((bad + 1));;
+esac
 # A picture's text has to go when the picture comes, even if nothing moves.
 got=$("$prog" -t "http://127.0.0.1:$port/late" 2>&1)
 n=$((n + 1))

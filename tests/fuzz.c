@@ -155,7 +155,7 @@ as_page(const char *data, size_t n)
 	r.status = 200;
 	r.type = strdup("text/html");
 	buf_add(&r.data, data, n);
-	page_got(&r, p);
+	page_got(&r, p, false);
 	for (i = 0; i < 3; i++) {
 		now = now_ms() + 100000 * i;
 		page_ready(p, now);

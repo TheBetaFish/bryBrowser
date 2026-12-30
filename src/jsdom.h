@@ -11,7 +11,7 @@
 	H(fire) H(tick) H(error) H(dom_error) H(rejected) H(mutated) \
 	H(connected) H(disconnected) H(attribute) H(create) H(fetched) \
 	H(popped) H(media) H(handler) H(slots) H(laid) H(stored) \
-	H(told)
+	H(told) H(flowed)
 enum hook {
 #define H(x) HOOK_##x,
 	HOOKS(H)
@@ -46,6 +46,7 @@ struct ask {				/* fetch() */
 	int id;
 	struct request *r;		/* what's under way */
 	bool blind;			/* the page may not see it */
+	bool flows;			/* it has begun, and more is to come */
 };
 
 struct wait {				/* modules that are being loaded */

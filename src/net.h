@@ -34,8 +34,10 @@ struct request {
 				 * cookies of its own there */
 	bool inside;		/* it's for a frame: heads are wanted */
 	bool live;		/* the connection stays: through a proxy, too */
+	bool flow;		/* it's wanted as it comes: see part */
 	void *who;		/* for the one who asked */
 	int what;
+	int id;
 	int64_t since;
 	/* What came of it */
 	char *final;		/* the address after redirects */
@@ -53,7 +55,15 @@ struct request {
 	bool cors;		/* for scripts: it's from another site */
 	long keeps;		/* seconds that it's good for */
 	bool aged;		/* that was said */
+	/* Not the request itself, but a piece of what came for it: the first one
+	 * has all of the above, and others only data. What came last is in the
+	 * request then. */
+	bool part;
+	/* What the one who asked didn't use yet. If it's too much, the rest
+	 * has to wait. */
+	_Atomic size_t ahead;
 	/* For the network's threads */
+	struct flow *now;
 	_Atomic bool stop;
 	struct request *next;
 };

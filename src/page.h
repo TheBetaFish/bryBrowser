@@ -141,6 +141,8 @@ struct about {			/* what's around the page */
 	/* It needs a file. The request belongs to that one then. */
 	void (*want)(struct request *r);
 	void (*unwant)(struct request *r);
+	/* Bytes that came of it were used. */
+	void (*taken)(struct request *r, size_t n);
 	/* alert(), confirm() and prompt(): what was typed, or NULL */
 	char *(*ask)(int kind, const char *text, const char *with);
 	void (*copy)(const char *text);
@@ -169,7 +171,7 @@ void page_pop(struct page *p, const char *url, const char *state, float x,
 void page_stop(struct page *p);
 bool page_busy(const struct page *p);
 /* Something came from the network. */
-void page_got(struct request *r, struct page *p);
+void page_got(struct request *r, struct page *p, bool more);
 /* Style and lay out what changed. True if it has to be drawn. */
 void page_moves(struct page *p, int64_t now);
 bool page_ready(struct page *p, int64_t now);

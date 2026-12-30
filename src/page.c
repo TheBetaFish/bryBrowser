@@ -999,12 +999,12 @@ got_entry(struct entry *e, struct request *r, struct page *p)
 }
 
 void
-page_got(struct request *r, struct page *p)
+page_got(struct request *r, struct page *p, bool more)
 {
 	if (r->who == NULL)
 		;				/* nobody waits any more */
 	else if (r->what == WHAT_ASK)
-		world_fetched(r);
+		world_fetched(r, more);
 	else if (r->what == WHAT_PAGE)
 		page_open(p, r);
 	else

@@ -40,6 +40,7 @@ struct wanted {
 	int id;
 	struct request *r;
 	struct fetch *f;		/* of a script, or NULL */
+	bool begun;			/* a part of it is there */
 };
 
 static struct wanted *wanted;
@@ -920,9 +921,10 @@ tab_got(struct tab *t, struct request *r)
 	free(from);
 }
 
-/* An answer for a page that asked */
+/* An answer for a page that asked. If there's more of it to come, that's in
+ * TO_MORE. */
 static void
-answer(struct tab *t, int id, const char *error, struct request *r)
+answer(struct tab *t, int id, const char *error, struct request *r, bool more)
 {
 	struct buf *b;
 
@@ -937,8 +939,37 @@ answer(struct tab *t, int id, const char *error, struct request *r)
 	put_text(b, r != NULL ? r->charset : NULL);
 	put_text(b, r != NULL ? r->heads : NULL);
 	put_int(b, r != NULL && r->cors);
+	put_int(b, more);
 	put_bytes(b, r != NULL ? r->data.p : "", r != NULL ? r->data.n : 0);
 	wire_end(&t->to);
+}
+
+/* What comes for a script goes to it right away. */
+static void
+flowed(struct wanted *w, struct request *r)
+{
+	struct buf *b;
+
+	if (w->t == NULL)
+		return;
+	if (w->begun) {
+		if (!w->t->live)
+			return;
+		b = wire_begin(&w->t->to, TO_MORE);
+		put_int(b, w->id);
+		put_int(b, !r->part);
+		put_text(b, r->error);
+		put_bytes(b, r->data.p, r->data.n);
+		wire_end(&w->t->to);
+		return;
+	}
+	w->begun = true;
+	fetch_came(w->f, r);
+	answer(w->t, w->id, r->error, r, r->error == NULL);
+	if (r->error != NULL) {		/* It may not see it. */
+		net_stop(w->r);
+		w->t = NULL;
+	}
 }
 
 static void
@@ -965,7 +996,11 @@ tabs_network(void)
 		else if (r->what == WHAT_PAGE) {
 			if (r->who != NULL)
 				tab_got(r->who, r);
-		} else if ((w = r->who) != NULL) {
+		} else if ((w = r->who) != NULL && (r->part || w->begun)) {
+			flowed(w, r);
+			if (!r->part)
+				wanted_free(w);
+		} else if (w != NULL) {
 			if (w->t != NULL && w->f != NULL && (next = fetch_came(
 			    w->f, r)) != NULL) {
 				next->who = w;
@@ -978,7 +1013,7 @@ tabs_network(void)
 			if (w->t != NULL && w->f == NULL)
 				fetch_check(kin_rights(w->t), r);
 			if (w->t != NULL)
-				answer(w->t, w->id, r->error, r);
+				answer(w->t, w->id, r->error, r, false);
 			wanted_free(w);
 		}
 		net_free(r);
@@ -1000,7 +1035,7 @@ hear_want(struct tab *t, struct reader *m, bool script)
 	r = script ? fetch_begin(kin_rights(t), m, &id, &f, &why) : fetch_file(
 	    kin_rights(t), m, &id, &why);
 	if (r == NULL) {
-		answer(t, id, why, NULL);
+		answer(t, id, why, NULL, false);
 		free(why);
 		return;
 	}
@@ -1008,7 +1043,7 @@ hear_want(struct tab *t, struct reader *m, bool script)
 	    0) {
 		net_free(r);
 		r = given_copy();
-		answer(t, id, NULL, r);
+		answer(t, id, NULL, r, false);
 		net_free(r);
 		return;
 	}
@@ -1385,6 +1420,13 @@ hear(struct tab *t, struct msg *m)
 				w->t = NULL;
 				net_stop(w->r);
 			}
+		break;
+	case FROM_TAKEN:
+		i = (int)get_int(r);
+		n = (size_t)get_int(r);
+		for (w = wanted; w != NULL; w = w->next)
+			if (w->t == t && w->id == i)
+				w->r->ahead -= n < w->r->ahead ? n : w->r->ahead;
 		break;
 	case FROM_COOKIES:
 		text = cookies_seen(kin_rights(t), t->within);

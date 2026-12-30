@@ -157,6 +157,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.answer('<title>S</title><img src="file:///etc/passwd">'
                         '<link rel=stylesheet href="file:///etc/passwd">'
                         '<a href="file:///etc/passwd">read</a> sneaky')
+        elif p == '/flow/say':
+            self.flow(at.query)
         elif p == '/kin/live':
             self.live()
         elif p == '/kin/not':   # not for just any page
@@ -166,13 +168,57 @@ class Handler(http.server.BaseHTTPRequestHandler):
                            'csp': {'Content_Security_Policy':
                                    "img-src *; frame-ancestors 'self'"}
                            }[at.query])
-        elif p.startswith('/kin/') and '/' not in p[5:] and os.path.exists(
+        elif p[:5] in ('/kin/', '/flow') and '..' not in p and os.path.exists(
                 os.path.join(HERE, p[1:])):
             with open(os.path.join(HERE, p[1:]), 'rb') as f:
                 self.answer(f.read(), 'text/javascript' if p.endswith('.js')
                             else 'text/html; charset=utf-8')
         else:
             self.answer('<title>404</title><p>Nothing here', code=404)
+
+    # An answer that comes bit by bit. What's asked for: what kind it is, and
+    # how it ends
+    def flow(self, how):
+        self.send_response(200)
+        self.send_header('Content-Type', 'text/event-stream' if 'events' in how
+                         else 'text/plain; charset=utf-8')
+        self.send_header('Access-Control-Allow-Origin',
+                         '*' if 'far' in how else 'http://nobody.test')
+        zipped = zlib.compressobj(6, 8, 31) if 'gzip' in how else None
+        if zipped:
+            self.send_header('Content-Encoding', 'gzip')
+        self.send_header('Transfer-Encoding', 'chunked')
+        self.end_headers()
+
+        def say(part):
+            if zipped:
+                part = zipped.compress(part) + zipped.flush(zlib.Z_SYNC_FLUSH)
+            self.wfile.write(b'%x\r\n%s\r\n' % (len(part), part))
+
+        try:
+            if 'much' in how:
+                for i in range(300):
+                    say(b'%07d ' % i * 8192)
+            elif 'events' in how:
+                last = self.headers.get('Last-Event-ID') or 'none'
+                for part in ('retry: 50\n: a remark\ndata: last ' + last,
+                             '\n\nid: 7\r', '\nevent: other\r\ndata:a\r\n',
+                             'data: b\r\n\r\nid: 8\ndata: \u20ac\n\ndata: cut'):
+                    say(part.encode())
+                    time.sleep(.05)
+            else:
+                for part in (b'one ', b'\xe2\x82', b'\xac two ', b'three'):
+                    say(part)
+                    time.sleep(3 if 'long' in how else .15)
+            if 'broken' in how:
+                self.close_connection = True
+                return
+            if zipped:
+                part = zipped.flush()
+                self.wfile.write(b'%x\r\n%s\r\n' % (len(part), part))
+            self.wfile.write(b'0\r\n\r\n')
+        except OSError:         # It was enough.
+            self.close_connection = True
 
     # A WebSocket that says what it hears, and some odd things
     def live(self):

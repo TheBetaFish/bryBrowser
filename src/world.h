@@ -42,7 +42,8 @@ void world_entry(struct world *w, struct entry *e);
 void world_kept(struct page *p, bool session, const char *key,
     const char *value, bool news);
 void world_picture(struct world *w, struct node *n, bool failed);
-void world_fetched(struct request *r);
+/* The answer; or a part of it, if there's more to come */
+void world_fetched(struct request *r, bool more);
 /* What blob:... is, as data:..., or NULL */
 const char *world_blob(const struct world *w, const char *url);
 void world_colors(struct world *w);	/* light or dark, or the size */
