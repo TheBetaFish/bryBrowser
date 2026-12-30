@@ -21,6 +21,7 @@
 #include "cookies.h"
 #include "net.h"
 #include "picture.h"
+#include "recall.h"
 #include "tls.h"
 
 enum {
@@ -540,7 +541,10 @@ ask_once(struct request *r, const char *url, bool post, bool fresh,
 	buf_printf(&ask, strchr(u.host, ':') != NULL ? "[%s]" : "%s", u.host);
 	if (u.port != (secure ? 443 : 80))
 		buf_printf(&ask, ":%d", u.port);
-	buf_str(&ask, "\r\nUser-Agent: " NET_AGENT "\r\nAccept: ");
+	/* What a page loads is asked for as the page itself was. */
+	buf_printf(&ask, "\r\nUser-Agent: %s\r\nAccept: ", compat_for(r->what !=
+	    0 && r->referrer != NULL ? r->referrer : url) ? NET_COMPAT :
+	    NET_AGENT);
 	buf_str(&ask, r->method != NULL ? "*/*" : r->picture ? "image/webp,image/png,image/jpeg,"
 	    "image/gif,image/svg+xml,*/*;q=0.1" : r->what != 0 ?
 	    "text/css,*/*;q=0.5" :
@@ -969,8 +973,8 @@ net_start(void)
  * Kept apart for each site that asks: another one could find out from how fast
  * it comes where the user has been. */
 
-struct kept {
-	struct kept *next;
+struct again {
+	struct again *next;
 	char *url, *site;
 	char *final, *type, *charset;
 	struct buf data;
@@ -981,7 +985,7 @@ struct kept {
 
 enum { KEPT_MOST = 96 << 20, KEPT_ONE = 12 << 20 };
 
-static struct kept *kept;
+static struct again *kept;
 static size_t kept_size;
 
 static bool
@@ -998,7 +1002,7 @@ text_or(const char *s)
 }
 
 static void
-kept_free(struct kept *k)
+kept_free(struct again *k)
 {
 	kept_size -= k->data.n;
 	free(k->url);
@@ -1010,11 +1014,11 @@ kept_free(struct kept *k)
 	free(k);
 }
 
-static struct kept **
+static struct again **
 kept_find(const char *url, const char *from)
 {
 	struct url u;
-	struct kept **at;
+	struct again **at;
 
 	if (!url_split(from, &u))
 		return NULL;
@@ -1029,7 +1033,7 @@ kept_find(const char *url, const char *from)
 static void
 kept_add(const struct request *r)
 {
-	struct kept *k, **at, **old;
+	struct again *k, **at, **old;
 	struct url u;
 
 	if (!keepable(r) || r->status != 200 || r->error != NULL || r->stop ||
@@ -1068,7 +1072,7 @@ kept_add(const struct request *r)
 void
 net_forget(void)
 {
-	struct kept *k;
+	struct again *k;
 
 	while ((k = kept) != NULL) {
 		kept = k->next;
@@ -1079,7 +1083,7 @@ net_forget(void)
 static bool
 kept_get(struct request *r)
 {
-	struct kept **at, *k;
+	struct again **at, *k;
 
 	if (!keepable(r) || r->fresh || (at = kept_find(r->url, r->referrer))
 	    == NULL)

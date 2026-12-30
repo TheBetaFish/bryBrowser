@@ -1433,7 +1433,9 @@ begin(js *J, void *with)
 	(void)with;
 	js_defs(J, lib, all, COUNT(all));
 	dom_install(w, lib);
-	js_put_text(J, js_from_obj(lib), "agent", js_text(J, NET_AGENT));
+	js_put_text(J, js_from_obj(lib), "agent", js_text(J, about.compat ?
+	    NET_COMPAT : NET_AGENT));
+	js_put_text(J, js_from_obj(lib), "compat", js_bool(about.compat));
 	js_put_text(J, js_from_obj(lib), "quirks", js_bool(w->d->quirks));
 	/* Without a name, functions don't show what they're made of. */
 	f = js_eval(J, web_js, sizeof(web_js) - 1, "", 1);

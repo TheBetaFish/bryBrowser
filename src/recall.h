@@ -18,6 +18,10 @@ extern struct settings {
 	bool fresh;			/* don't open the last tabs again */
 } settings;
 void settings_changed(void);
+/* Compatibility mode: the browser tells this address's site that it's Firefox.
+ * Any thread may ask. */
+bool compat_for(const char *url);
+void compat_toggle(const char *url);
 
 /* ---- Bookmarks ---- */
 struct mark { char *url, *title; };

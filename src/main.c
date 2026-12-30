@@ -37,7 +37,7 @@ enum command {
 	CMD_SAVE, CMD_MARK, CMD_HOME, CMD_HISTORY, CMD_SITES, CMD_HELP,
 	CMD_QUIT, CMD_LINK_TAB, CMD_LINK_COPY, CMD_LINK_SAVE, CMD_PIC_TAB,
 	CMD_PIC_SAVE, CMD_COPY, CMD_PASTE, CMD_CUT, CMD_ALL, CMD_SEARCH,
-	CMD_SCRIPTS, CMD_FRESH, CMD_MORE,
+	CMD_SCRIPTS, CMD_COMPAT, CMD_FRESH, CMD_MORE,
 	CMD_OPTION = 1000,		/* and those of the page's <select> */
 };
 
@@ -761,6 +761,10 @@ command(int c)
 		settings_changed();
 		tab_reload(t);
 		break;
+	case CMD_COMPAT:
+		compat_toggle(t->url);
+		tab_reload(t);
+		break;
 	case CMD_FRESH:
 		settings.fresh = !settings.fresh;
 		settings_changed();
@@ -800,6 +804,8 @@ main_menu(void)
 		{ "Save page", "Ctrl+S", CMD_SAVE, !web, false },
 		{ "Show source", "Ctrl+U", CMD_SOURCE, false, false },
 		{ "Run scripts", NULL, CMD_SCRIPTS, false, !settings.no_scripts },
+		{ "Compatibility mode", NULL, CMD_COMPAT, !starts(tab()->url,
+		    "http"), compat_for(tab()->url) },
 		{ NULL, NULL, 0, false, false },
 		{ "Open the last tabs at start", NULL, CMD_FRESH, false,
 		    !settings.fresh },

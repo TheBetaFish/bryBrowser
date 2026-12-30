@@ -4,6 +4,7 @@
 #include "crypto.h"
 #include "keeper.h"
 
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -506,12 +507,75 @@ sites_all(char ***hosts)
 	return h.n;
 }
 
+/* ---- Compatibility mode ---- */
+
+static pthread_mutex_t compat_lock = PTHREAD_MUTEX_INITIALIZER;
+static char *compat;			/* "\nsite\nsite\n", or NULL */
+
+static bool
+compat_has(const char *site)
+{
+	char *line = xprintf("\n%s\n", site);
+	bool has;
+
+	pthread_mutex_lock(&compat_lock);
+	has = compat != NULL && strstr(compat, line) != NULL;
+	pthread_mutex_unlock(&compat_lock);
+	free(line);
+	return has;
+}
+
+/* With NULL, no site has it any more. */
+static void
+compat_set(const char *site, bool on)
+{
+	char *line = site != NULL ? xprintf("\n%s\n", site) : NULL, *p, *all;
+
+	pthread_mutex_lock(&compat_lock);
+	if (site == NULL) {
+		free(compat);
+		compat = NULL;
+	} else if (on) {
+		all = xprintf("%s%s", compat != NULL ? compat : "", compat !=
+		    NULL ? line + 1 : line);
+		free(compat);
+		compat = all;
+	} else if (compat != NULL && (p = strstr(compat, line)) != NULL)
+		memmove(p + 1, p + strlen(line), strlen(p + strlen(line)) + 1);
+	pthread_mutex_unlock(&compat_lock);
+	free(line);
+}
+
+bool
+compat_for(const char *url)
+{
+	struct url u;
+
+	return url != NULL && url_split(url, &u) && u.host[0] != '\0' &&
+	    compat_has(site_of(u.host));
+}
+
+void
+compat_toggle(const char *url)
+{
+	struct url u;
+
+	if (!url_split(url, &u) || u.host[0] == '\0')
+		return;
+	compat_set(site_of(u.host), !compat_for(url));
+	CHANGED(settings_file, 0);
+}
+
 void
 sites_forget(const char *host)
 {
 	struct url u;
 	int i;
 
+	if (host == NULL || compat_has(site_of(host))) {
+		compat_set(host != NULL ? site_of(host) : NULL, false);
+		CHANGED(settings_file, 0);
+	}
 	cookies_forget(host);
 	for (i = 0; i < nsites; i++)
 		if (host == NULL || (url_split(site[i].origin, &u) && strcmp(
@@ -532,11 +596,18 @@ static void
 settings_load(void)
 {
 	size_t n;
-	char *all = keeper_read("settings", &n);
+	char *all = keeper_read("settings", &n), *p, *site;
 
 	if (all != NULL) {
 		settings.no_scripts = strstr(all, "scripts off\n") != NULL;
 		settings.fresh = strstr(all, "tabs new\n") != NULL;
+		for (p = all; (p = strstr(p, "firefox ")) != NULL;) {
+			p += 8;
+			site = xstrndup(p, strcspn(p, "\n"));
+			if (*site != '\0' && !compat_has(site))
+				compat_set(site, true);
+			free(site);
+		}
 	}
 	free(all);
 }
@@ -545,9 +616,15 @@ static void
 settings_save(void)
 {
 	struct buf b = { 0 };
+	const char *p;
 
 	buf_printf(&b, "scripts %s\ntabs %s\n", settings.no_scripts ? "off" :
 	    "on", settings.fresh ? "new" : "last");
+	pthread_mutex_lock(&compat_lock);
+	for (p = compat != NULL ? compat + 1 : ""; *p != '\0'; p += strcspn(p,
+	    "\n") + 1)
+		buf_printf(&b, "firefox %.*s\n", (int)strcspn(p, "\n"), p);
+	pthread_mutex_unlock(&compat_lock);
 	write_file("settings", &b);
 }
 

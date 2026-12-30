@@ -85,6 +85,10 @@ first(void)
 	been_title("https://a.test/2", "Two, really");
 	mark_toggle("https://a.test/", "A mark");
 	settings.no_scripts = true;
+	compat_toggle("https://www.a.test/x");
+	compat_toggle("https://b.test/");
+	compat_toggle("https://c.test/");
+	compat_toggle("https://b.test/");
 	settings_changed();
 	recall_tabs = some_tabs;
 	tabs_changed();
@@ -111,6 +115,9 @@ second(void)
 	    strcmp(been[1].from, "a.test") == 0);
 	is("bookmarks", mark_find("https://a.test/") == 0);
 	is("settings", settings.no_scripts);
+	is("compatibility mode", compat_for("http://a.test/") && !compat_for(
+	    "https://b.test/") && compat_for("https://c.test/") && !compat_for(
+	    "https://test/") && !compat_for("about:help"));
 	is("tabs", were != NULL && strcmp(get_line(&r), "the tabs") == 0);
 	free(were);
 	k = sites_all(&host);
@@ -131,6 +138,8 @@ third(void)
 	    "Cookie: b=2\r\n") && strcmp(kept("https://b.test", "x"), "y") ==
 	    0);
 	is("the history was", nbeen == 0);
+	is("its compatibility mode too", !compat_for("https://a.test/") &&
+	    compat_for("https://c.test/"));
 	is("bookmarks weren't", nmarks == 1);
 	sites_forget(NULL);
 }

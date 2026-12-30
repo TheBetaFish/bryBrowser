@@ -4,6 +4,10 @@
 #define NET_H
 
 #define NET_AGENT "Mozilla/5.0 (bryairBSD; amd64) bryBrowser/" VERSION
+/* For sites that turn away what they don't know: see compat_for(). It's the
+ * version that Mozilla looks after the longest. */
+#define NET_COMPAT "Mozilla/5.0 (X11; Linux x86_64; rv:153.0) " \
+	"Gecko/20100101 Firefox/153.0"
 
 #include "base.h"
 

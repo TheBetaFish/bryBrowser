@@ -42,6 +42,9 @@ It also works without a window:
 `-w 2000` gives scripts two seconds before that, and `-j` leaves them out. In the
 app's menu, scripts can be turned off too.
 
+Some sites turn away browsers they don't know. *Compatibility mode* in the menu
+tells the site you're at that this is Firefox, until you uncheck it there.
+
 `make check` runs the tests, and `make fuzz` builds a program that gives broken
 pages and pictures to it. `make fuzztls` does the same for certificates and
 encryption, and `make fuzztab` pits hostile pages' processes against the

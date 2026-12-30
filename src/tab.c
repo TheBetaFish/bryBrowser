@@ -222,6 +222,7 @@ look_tell(struct tab *t)
 	put_int(b, tabs.accent);
 	put_int(b, !settings.no_scripts);
 	put_int(b, tabs.talks);
+	put_int(b, compat_for(t->url));
 	wire_end(&t->to);
 }
 

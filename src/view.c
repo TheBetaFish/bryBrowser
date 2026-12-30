@@ -1488,6 +1488,7 @@ hear(struct msg *m)
 		about.accent = (uint32_t)get_int(r);
 		about.no_scripts = get_int(r) == 0;
 		world_talks = get_int(r) != 0;
+		about.compat = get_int(r) != 0;
 		p->need_style = p->lit = p->doc != NULL;
 		break;
 	case TO_SIZE:

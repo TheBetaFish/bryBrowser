@@ -6903,14 +6903,19 @@ const performance = new Performance(TRUSTED);
 class Navigator {
 	constructor(key) { closed(key); }
 	get userAgent() { return $.agent; }
-	get appVersion() { return $.agent.replace(/^Mozilla\//, ''); }
+	get appVersion() {
+		return $.compat ? '5.0 (X11)' : $.agent.replace(/^Mozilla\//,
+			'');
+	}
 	get appName() { return 'Netscape'; }
 	get appCodeName() { return 'Mozilla'; }
 	get product() { return 'Gecko'; }
-	get productSub() { return '20030107'; }
+	get productSub() { return $.compat ? '20100101' : '20030107'; }
 	get vendor() { return ''; }
 	get vendorSub() { return ''; }
-	get platform() { return 'bryairBSD amd64'; }
+	get platform() {
+		return $.compat ? 'Linux x86_64' : 'bryairBSD amd64';
+	}
 	get language() { return 'en-US'; }
 	get languages() { return langs; }
 	get onLine() { return true; }
