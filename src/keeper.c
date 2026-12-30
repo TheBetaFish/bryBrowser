@@ -382,7 +382,8 @@ shelf_tidy(int folder, const char *forget)
 		}
 		all[n].n = st.st_size;
 		all[n].used = st.st_mtime;
-		snprintf(all[n++].name, sizeof(all->name), "%s", e->d_name);
+		/* shelf_name() has counted them. */
+		memcpy(all[n++].name, e->d_name, sizeof(all->name));
 		sum += st.st_size;
 	}
 	closedir(d);
