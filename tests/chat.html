@@ -82,6 +82,27 @@ const T = h => {
 	say(e.duration, await seen);
 	say(performance.getEntriesByType('navigation')[0].type);
 
+	// Labels that are only for reading aloud, hidden in the old way
+	const under = how => {
+		const e = D0.createElement('p');
+		e.style = 'position:absolute;left:0;top:0;margin:0;' +
+			'width:50px;height:50px;z-index:9;' + how;
+		D0.body.append(e);
+		const at = [5, 45].map(k => +(D0.elementFromPoint(k, k) === e));
+		e.remove();
+		return at.join('');
+	}, D0 = document;
+	scrollTo(0, 0);
+	say(under(''), under('clip:rect(0 0 0 0)'), under(
+		'clip:rect(1px,1px,1px,1px)'), under('clip:auto'), under(
+		'clip-path:inset(50%)'));
+	const c = D0.createElement('div');
+	c.innerHTML = '<p>text';
+	c.style = 'content-visibility:hidden';
+	D0.body.append(c);
+	say(c.offsetHeight, CSS.supports('content-visibility', 'hidden'));
+	c.remove();
+
 	// Other bodies, and another page as a whole
 	const D = document, H = D.documentElement, B = D.body;
 	const nb = D.createElement('body');

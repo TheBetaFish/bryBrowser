@@ -13,6 +13,9 @@ enum {
 	POINTS_MOST = 6 * 1000 * 1000,
 	DEEP_MOST = 6,			/* letters made of letters */
 	PIECES_MOST = 200,		/* for one letter */
+	JOINS_MOST = 100 * 1000,
+	PARTS_MOST = 2 * 1000 * 1000,	/* of all that join */
+	JOIN_LONGEST = 64,
 };
 
 struct point {
@@ -30,8 +33,20 @@ struct glyph {
 	bool made;		/* of other letters: these are pieces */
 };
 
+/* Letters next to each other that become one: ligatures */
+struct join {
+	uint16_t glyph, n;	/* what they become; how many follow the first */
+	uint32_t from;		/* where those are in parts */
+	uint32_t next;		/* of those with the same first one, or 0 */
+};
+
 struct typeface {
 	int count, em;
+	uint32_t *join_first;		/* for each glyph, or NULL */
+	struct join *join;		/* from 1 */
+	size_t njoins, joins_room;
+	uint16_t *parts;
+	size_t nparts, parts_room;
 	struct glyph *glyph;
 	uint16_t *wide;
 	struct point *point;
@@ -499,21 +514,155 @@ map_get(const struct typeface *f, uint32_t ch)
 	}
 }
 
+static void
+join_add(struct typeface *f, uint32_t *last, int first, struct from s)
+{
+	int glyph = (int)num(&s, 2), n = (int)num(&s, 2) - 1, i;
+	struct join *j;
+
+	if (s.bad || n < 1 || n >= JOIN_LONGEST || glyph >= f->count || first >=
+	    f->count || f->njoins >= JOINS_MOST || f->nparts + (size_t)n >
+	    PARTS_MOST)
+		return;
+	if (f->njoins + 1 >= f->joins_room) {
+		f->joins_room = f->joins_room * 2 + 64;
+		f->join = xrealloc(f->join, f->joins_room * sizeof(*f->join));
+	}
+	if (f->nparts + (size_t)n > f->parts_room) {
+		f->parts_room = f->parts_room * 2 + 256;
+		f->parts = xrealloc(f->parts, f->parts_room *
+		    sizeof(*f->parts));
+	}
+	j = &f->join[f->njoins + 1];
+	*j = (struct join){ (uint16_t)glyph, (uint16_t)n, (uint32_t)f->nparts,
+	    0 };
+	for (i = 0; i < n; i++)
+		f->parts[f->nparts + (size_t)i] = (uint16_t)num(&s, 2);
+	if (s.bad)
+		return;
+	f->nparts += (size_t)n;
+	f->njoins++;
+	if (f->join_first == NULL)
+		f->join_first = xcalloc((size_t)f->count,
+		    sizeof(*f->join_first));
+	if (last[first] == 0)
+		f->join_first[first] = (uint32_t)f->njoins;
+	else
+		f->join[last[first]].next = (uint32_t)f->njoins;
+	last[first] = (uint32_t)f->njoins;
+}
+
+/* A list of what joins, for each first letter in "coverage" */
+static void
+joins_part(struct typeface *f, uint32_t *last, struct from s, int *work)
+{
+	struct from all = s, cover;
+	int kind, n, i, count, at = 0;
+
+	if (num(&s, 2) != 1)
+		return;
+	cover = rest(all, num(&s, 2));
+	count = (int)num(&s, 2);
+	kind = (int)num(&cover, 2);
+	for (n = (int)num(&cover, 2); n > 0 && !cover.bad; n--) {
+		int first = (int)num(&cover, 2), end = first;
+
+		if (kind == 2) {
+			end = (int)num(&cover, 2);
+			at = (int)num(&cover, 2);
+		}
+		for (; first <= end && at < count; first++, at++) {
+			struct from set = rest(all, 6 + (size_t)at * 2), list;
+
+			set = list = rest(all, num(&set, 2));
+			for (i = (int)num(&list, 2); i > 0 && !list.bad; i--) {
+				if (--*work < 0)
+					return;
+				join_add(f, last, first, rest(set, num(&list,
+				    2)));
+			}
+			if (--*work < 0)
+				return;
+		}
+	}
+}
+
+/* From GSUB: only what's always on, and only what joins letters. */
+static void
+joins_read(struct typeface *f, struct from s)
+{
+	struct from all = s, features, lookups;
+	uint32_t *last;
+	uint8_t *on;
+	int i, k, n, count, work = 4 * JOINS_MOST;
+
+	s = rest(all, 6);
+	features = rest(all, num(&s, 2));
+	lookups = rest(all, num(&s, 2));
+	if (s.bad || features.bad || lookups.bad)
+		return;
+	s = lookups;
+	count = (int)num(&s, 2);
+	on = xcalloc((size_t)count + 1, 1);
+	s = features;
+	for (n = (int)num(&s, 2); n > 0 && !s.bad; n--) {
+		uint32_t tag = num(&s, 4);
+		struct from one = rest(features, num(&s, 2));
+
+		if (tag != TAG('l', 'i', 'g', 'a') && tag != TAG('r', 'l', 'i',
+		    'g') && tag != TAG('c', 'l', 'i', 'g'))
+			continue;
+		num(&one, 2);
+		for (i = (int)num(&one, 2); i > 0 && !one.bad && --work > 0;
+		    i--) {
+			k = (int)num(&one, 2);
+			if (k < count)
+				on[k] = 1;
+		}
+	}
+	last = xcalloc((size_t)f->count, sizeof(*last));
+	for (k = 0; k < count && work > 0; k++) {
+		struct from one = rest(lookups, 2 + (size_t)k * 2), all_one;
+		int kind;
+
+		if (!on[k])
+			continue;
+		one = all_one = rest(lookups, num(&one, 2));
+		kind = (int)num(&one, 2);
+		num(&one, 2);
+		for (i = (int)num(&one, 2); i > 0 && !one.bad && --work > 0;
+		    i--) {
+			struct from t = rest(all_one, num(&one, 2)), was = t;
+			int what = kind;
+
+			if (kind == 7 && num(&t, 2) == 1) {	/* farther */
+				what = (int)num(&t, 2);
+				was = rest(was, num(&t, 4));
+			}
+			if (what == 4 && !was.bad)
+				joins_part(f, last, was, &work);
+		}
+	}
+	free(last);
+	free(on);
+}
+
 /* Many letters in one file, from thin to bold: what's there without choosing
  * should be a usual one. */
 static bool
 too_thin(struct from s)
 {
 	struct from all = s;
-	int at, n, size;
+	size_t at, size;
+	int n;
 
 	num(&s, 4);
-	at = (int)num(&s, 2);
+	at = num(&s, 2);
 	num(&s, 2);
 	n = (int)num(&s, 2);
-	size = (int)num(&s, 2);
+	size = num(&s, 2);
 	for (; n > 0 && !s.bad; n--, at += size) {
-		struct from axis = rest(all, (size_t)at);
+		struct from axis = rest(all, at);
 
 		if (num(&axis, 4) == TAG('w', 'g', 'h', 't')) {
 			num(&axis, 4);
@@ -590,7 +739,11 @@ read_tables(const struct tables *all)
 	ok = map_find(f, table(all, TAG('c', 'm', 'a', 'p'), NULL)) &&
 	    (changed ? glyphs_unpack(f, s) : glyphs_read(f, all, wide)) &&
 	    f->up + f->down > 0 && f->up < 8 && f->down < 8 && f->down > -4;
-	f->size = sizeof(*f) + f->map_n + (size_t)f->count * (sizeof(*f->wide) +
+	if (ok)
+		joins_read(f, table(all, TAG('G', 'S', 'U', 'B'), NULL));
+	f->size = sizeof(*f) + f->joins_room * sizeof(*f->join) +
+	    f->parts_room * sizeof(*f->parts) + (f->join_first != NULL ?
+	    (size_t)f->count * sizeof(*f->join_first) : 0) + f->map_n + (size_t)f->count * (sizeof(*f->wide) +
 	    sizeof(*f->glyph)) + f->points_room * sizeof(*f->point) +
 	    f->pieces_room * sizeof(*f->piece);
 	if (ok)
@@ -747,6 +900,9 @@ typeface_free(struct typeface *f)
 	free(f->point);
 	free(f->piece);
 	free(f->map);
+	free(f->join_first);
+	free(f->join);
+	free(f->parts);
 	free(f);
 }
 
@@ -776,6 +932,35 @@ typeface_find(const struct typeface *f, uint32_t ch)
 	if (g == 0 && f->signs && ch < 256)
 		g = map_get(f, 0xf000 + ch);
 	return g > 0 && g < f->count ? g : 0;
+}
+
+bool
+typeface_joins(const struct typeface *f, int glyph)
+{
+	return f->join_first != NULL && glyph >= 0 && glyph < f->count &&
+	    f->join_first[glyph] != 0;
+}
+
+int
+typeface_join(const struct typeface *f, int *glyph, const int *more, int n)
+{
+	uint32_t at;
+	int i;
+
+	if (!typeface_joins(f, *glyph))
+		return 0;
+	for (at = f->join_first[*glyph]; at != 0; at = f->join[at].next) {
+		const struct join *j = &f->join[at];
+
+		for (i = 0; i < j->n && i < n && more[i] ==
+		    f->parts[j->from + (size_t)i]; i++)
+			;
+		if (i == j->n) {
+			*glyph = j->glyph;
+			return i;
+		}
+	}
+	return 0;
 }
 
 float

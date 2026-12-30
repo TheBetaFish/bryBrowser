@@ -1785,6 +1785,38 @@ clip(struct sheet_of_paper *p, const struct bundle *g, const struct style *st)
 		side[3] = x0 + side[3];
 		round = fminf(round, fminf(side[1] - side[3], side[2] -
 		    side[0]) / 2);
+	} else if (span_call(s, "rect", &in) || span_call(s, "xywh", &in)) {
+		bool xywh = lower(*s.s) == 'x';
+		char by = memchr(in.s, ',', in.n) != NULL ? ',' : ' ';
+
+		shape = SHAPE_BOX;
+		while (n < 4 && span_next(&in, &one, by)) {
+			bool high = (n % 2 == 0) != xywh;
+
+			side[n] = span_is(one, "auto") ? (n == 1 ? g->w : n ==
+			    2 ? g->h : 0) : clip_length(st, one, high ? g->h :
+			    g->w);
+			n++;
+		}
+		if (n < 4)
+			return;
+		if (span_next(&in, &one, ' ') && span_is(one, "round") &&
+		    span_next(&in, &one, ' '))
+			round = clip_length(st, one, g->w);
+		if (xywh) {
+			float w = side[2], h = side[3];
+
+			side[3] = side[0];
+			side[0] = side[1];
+			side[1] = side[3] + w;
+			side[2] = side[0] + h;
+		}
+		side[0] += y0;
+		side[1] += x0;
+		side[2] += y0;
+		side[3] += x0;
+		round = fmaxf(fminf(round, fminf(side[1] - side[3], side[2] -
+		    side[0]) / 2), 0);
 	} else if (span_call(s, "circle", &in) || span_call(s, "ellipse",
 	    &in)) {
 		bool circle = lower(*s.s) == 'c';

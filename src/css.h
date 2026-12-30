@@ -113,7 +113,7 @@ struct style {
 	int order, z, weight;
 	uint32_t color, bg, border_color[4], deco_color;
 	uint32_t fill;		/* of the letters, or COLOR_CURRENT */
-	uint8_t bg_clip, pointer;	/* pointer-events */
+	uint8_t bg_clip, content_seen, pointer;	/* pointer-events */
 	uint8_t outline_style;
 	bool outline_said;	/* there's a rule for it */
 	uint32_t outline_color;
@@ -145,7 +145,7 @@ struct style {
 	const char *svg_fill, *svg_stroke;	/* for pictures inside */
 	const char *grid_columns, *grid_rows, *grid_areas;
 	const char *column_start, *column_end, *row_start, *row_end, *area;
-	const char *isolation, *will_change, *contain, *mixed;
+	const char *isolation, *will_change, *contain, *mixed, *cut;
 	/* What moves, and how */
 	const char *trans_props, *trans_times, *trans_waits, *trans_eases;
 	const char *anim_names, *anim_times, *anim_waits, *anim_eases;

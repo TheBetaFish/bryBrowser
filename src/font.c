@@ -209,6 +209,36 @@ page_has(const struct style *st, uint32_t ch, struct glyph_of *g)
 	    ch > 0x200f) && faces_find(st->faces, ch, g);
 }
 
+/* The next letter, or what several become. False if the page has none for it:
+ * then it's one letter. */
+static bool
+page_next(const struct style *st, const char **s, const char *end,
+    struct glyph_of *g, uint32_t *ch)
+{
+	const char *p, *after[63];
+	int more[63], n;
+
+	*ch = utf8_get(s, end);
+	if (!page_has(st, *ch, g))
+		return false;
+	if (st->letter.word == W_length && st->letter.px != 0)
+		return true;
+	if (!typeface_joins(g->font, g->glyph))
+		return true;
+	for (n = 0, p = *s; n < COUNT(more) && p < end; n++) {
+		struct glyph_of k;
+
+		if (!page_has(st, utf8_get(&p, end), &k) || k.font != g->font)
+			break;
+		more[n] = k.glyph;
+		after[n] = p;
+	}
+	n = typeface_join(g->font, &g->glyph, more, n);
+	if (n > 0)
+		*s = after[n - 1];
+	return true;
+}
+
 /* How large its letters are drawn: there has to be an end to it. */
 static float
 page_size(const struct style *st)
@@ -340,10 +370,11 @@ font_width(const char *s, int n, const struct style *st)
 	if (size == 0)
 		return 0;
 	while (s < end) {
-		uint32_t ch = utf8_get(&s, end);
+		uint32_t ch;
 		struct glyph_of g;
-		float one = page_has(st, ch, &g) ? typeface_wide(g.font,
-		    g.glyph) * page_size(st) : char_width(ch, size, style);
+		float one = page_next(st, &s, end, &g, &ch) ? typeface_wide(
+		    g.font, g.glyph) * page_size(st) : st->icons &&
+		    st->faces != NULL ? 0 : char_width(ch, size, style);
 
 		if (one > 0)
 			w += one + more;
@@ -358,9 +389,11 @@ font_at(const char *s, int n, const struct style *st, float x)
 
 	while (p < end) {
 		const char *was = p;
+		struct glyph_of g;
+		uint32_t ch;
 		float w;
 
-		utf8_get(&p, end);
+		page_next(st, &p, end, &g, &ch);
 		w = font_width(was, (int)(p - was), st);
 		if (x < w / 2)
 			return (int)(was - s);
@@ -503,11 +536,15 @@ font_draw(struct image *im, float x, float y, const char *s, int n,
 		return;
 	while (p < end) {
 		const char *was = p;
-		uint32_t ch = utf8_get(&p, end);
+		uint32_t ch;
 		struct glyph_of g;
 
-		if (!page_has(st, ch, &g))
+		if (!page_next(st, &p, end, &g, &ch)) {
+			/* The names of pictures aren't for reading. */
+			if (st->icons)
+				run = p;
 			continue;
+		}
 		if (was > run) {
 			own_draw(im, x, y, run, (int)(was - run), st, color);
 			x += font_width(run, (int)(was - run), st);

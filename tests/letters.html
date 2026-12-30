@@ -34,7 +34,38 @@ t(() => ['(prefers-reduced-motion)', '(prefers-reduced-motion: no-preference)', 
 t(() => [document.fonts.status, document.fonts instanceof FontFaceSet]);
 const face = new FontFace('late', Uint8Array.from(atob(FONT), x => x.charCodeAt(0)).buffer);
 t(() => { document.fonts.add(face); return [face.family, face.weight, document.fonts.has(face)]; });
-document.fonts.ready.then(x => { t(() => [x === document.fonts, wide(g)]); t(() => document.fonts.delete(face)); out.textContent = lines.join('\n') + '\n'; });
+document.fonts.ready.then(x => { t(() => [x === document.fonts, wide(g)]); t(() => document.fonts.delete(face)); joins(); });
+};
+// The same font, where AA is one letter and ABA is another
+const joins = async () => {
+const old = Uint8Array.from(atob(FONT), x => x.charCodeAt(0)), n = old[5];
+const two = (...a) => a.flatMap(x => [x >> 8 & 255, x & 255]), tag = x => [...x].map(c => c.charCodeAt(0));
+const set = (into, ...rest) => two(1, 8, 1, 14, 1, 1, 1, 1, 4, into, rest.length + 1, ...rest);
+const near = set(0, 1), far = set(1, 2, 1);
+const lists = two(2, 6, 14, 4, 0, 1, 24, 7, 0, 1, 8, 1, 4, 0, 32);
+const gsub = [...two(1, 0, 0, 10, 36), ...two(2), ...tag('liga'), ...two(14), ...tag('rlig'), ...two(20), ...two(0, 1, 0), ...two(0, 1, 1), ...lists, ...near, ...far];
+const head = old.slice(0, 12), at = old.length + 16, dir = [];
+head[5] = n + 1;
+for (let i = 0; i < n; i++) {
+const e = old.slice(12 + i * 16, 28 + i * 16), v = new DataView(e.buffer);
+v.setUint32(8, v.getUint32(8) + 16);
+dir.push(...e);
+}
+dir.push(...tag('GSUB'), 0, 0, 0, 0, ...two(at >> 16, at, 0, gsub.length));
+const file = new Uint8Array([...head, ...dir, ...old.slice(12 + n * 16), ...gsub]);
+document.fonts.add(await new FontFace('joined', file.buffer).load());
+const e = document.createElement('span');
+document.body.append(e);
+e.style = 'font-family:joined';
+e.textContent = 'AB';
+e.offsetWidth;
+await new Promise(f => setTimeout(f, 20));
+await document.fonts.ready;
+const w = (text, how = '') => { e.style = 'font:20px joined;' + how; e.textContent = text; return wide(e); };
+t(() => [w('A'), w('AA'), w('AAB'), w('ABA'), w('BABAA'), w('AB'), w('ABA', 'letter-spacing:2px')]);
+t(() => { const x = v.getContext('2d'); x.font = '20px joined'; return [x.measureText('AA').width, x.measureText('ABAB').width]; });
+e.remove();
+out.textContent = lines.join('\n') + '\n';
 };
 const FONT = 'AAEAAAAKAIAAAwAgT1MvMmWtTaQAAACsAAAAVmNtYXAADAB1AAABBAAAACxnbHlmDr4eZAAAATAAAABsaGVhZGbmRM0AAAGcAAAANmhoZWELugXgAAAB1AAAACRobXR4DawAAAAAAfgAAAAMbG9jYQAkAEgAAAIEAAAACG1heHAABQAFAAACDAAAACBuYW1lAIMEzQAAAiwAAAAYcG9zdP+fAGQAAAJEAAAAIAABBI4BkAAFAAAB9AH0AAAAAAH0AfQAAAAAAGQB9AAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAABCT1ggAEAAQQBCA+j+DAAAA+gB9AAAAAEAAAAAAAAAAAABAAMAAQAAAAwABAAgAAAABAAEAAEAAABC//8AAABB////wAABAAAAAAABAAAAAAH0A+gAAwAAAQEBAQAAAAAB9AAAAAAD6AAA/BgAAAABAAAAAAPoA+gAAwAAAQEBAQAAAAAD6AAAAAAD6AAA/BgAAAABAAAAAAfQA+gAAwAAAQEBAQAAAAAH0AAAAAAD6AAA/BgAAAABAAAAAQAAAAAAAF8PPPUAAwPoAAAAAAAAAAAAAAAAAAAAAAAAAAAH0APoAAAACAACAAAAAAAAAAEAAAPo/gwAAAfQAAAAAAfQAAEAAAAAAAAAAAAAAAAAAAADAfQAAAPoAAAH0AAAAAAAEgAkADYAAQAAAAMABAABAAAAAAABAAAAAAAAAAAAAAAAAAAAAAAAAAEAEgADAAEECQABAAYAAABCAG8AeAADAAAAAAAA/5wAZAAAAAAAAAAAAAAAAAAAAAAAAAAA';
 document.fonts.ready.then(all);

@@ -238,7 +238,8 @@ text_box(struct maker *m, struct node *n, const struct style *st,
 {
 	struct box *b;
 
-	if (len == 0 || (st->icons && !private_use(text, len)))
+	if (len == 0 || (st->icons && st->faces == NULL &&
+	    !private_use(text, len)))
 		return;
 	b = box_new(m, BOX_TEXT, n, st);
 	b->text = text;
@@ -470,6 +471,10 @@ children(struct maker *m, struct node *n, struct box *b)
 	struct node *k;
 	bool shut = n->tag == TAG_details && !n->open;
 	int counts = m->ncounts, level = m->level;
+
+	if (n->style->content_seen == W_hidden && n->style->display !=
+	    W_inline && n->style->display != W_contents)
+		return;
 
 	m->level = counts;
 	if (n->before != NULL)

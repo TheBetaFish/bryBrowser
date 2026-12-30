@@ -18,6 +18,10 @@ bool typeface_bold(const struct typeface *f);
 
 /* Its number for a letter, or 0 if it has none */
 int typeface_find(const struct typeface *f, uint32_t ch);
+/* Letters that become one, like fi, or the names of pictures in fonts of them:
+ * how many of those that follow it are in it, too. 0 if it stays as it is. */
+bool typeface_joins(const struct typeface *f, int glyph);
+int typeface_join(const struct typeface *f, int *glyph, const int *more, int n);
 /* These are shares of the font's size. */
 float typeface_wide(const struct typeface *f, int glyph);
 void typeface_high(const struct typeface *f, float *up, float *down,

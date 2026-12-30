@@ -341,6 +341,7 @@ struct work {
 	size_t window, most;
 	size_t ago[4];			/* the last distances */
 	int at;
+	bool holes;			/* a word wasn't known */
 	struct kind k[3];
 	uint8_t modes[256], letters[256 * 64], far[256 * 4];
 };
@@ -358,21 +359,40 @@ static const struct word {
 	{4, 44, 4, "mark"},
 	{4, 53, 4, "case"},
 	{4, 139, 4, "half"},
+	{4, 329, 4, "zero"},
 	{4, 346, 4, "init"},
+	{4, 492, 4, "null"},
+	{4, 678, 4, "999;"},
 	{4, 768, 4, "\015\012\011\011"},
+	{4, 794, 4, "2014"},
+	{4, 819, 4, "2012"},
+	{4, 826, 4, "2005"},
 	{4, 6188, 5, " mark"},
+	{4, 21310, 5, "2001."},
+	{4, 21311, 5, "2000."},
 	{4, 23296, 5, "\015\012\011\011\012"},
+	{4, 45068, 4, "JUST"},
+	{4, 45217, 4, "ROOM"},
 	{4, 45383, 4, "NONE"},
+	{4, 45400, 4, "FILL"},
+	{4, 45408, 4, "ROLL"},
+	{4, 45466, 4, "LOSS"},
+	{4, 45619, 4, "GENE"},
 	{4, 45682, 4, "PARA"},
+	{4, 78664, 5, "1991,"},
 	{5, 12292, 4, "medi"},
 	{5, 12369, 4, "pres"},
 	{5, 12549, 4, "fina"},
 	{5, 12828, 4, "ital"},
+	{6, 55550, 4, "pref"},
+	{6, 56907, 4, "\344\274\274\344"},
+	{7, 48599, 4, "ethi"},
 	{8, 1003, 8, "\001\000\001\000\001\000\001\000"},
 	{8, 1004, 8, "\002\000\002\000\002\000\002\000"},
 	{8, 1005, 8, "\004\000\004\000\004\000\004\000"},
 	{8, 1006, 8, "\000\001\002\003\004\005\006\007"},
 	{8, 1007, 8, "\007\006\005\004\003\002\001\000"},
+	{8, 1008, 8, "\010\011\012\013\014\015\016\017"},
 	{8, 1009, 8, "\017\016\015\014\013\012\011\010"},
 	{8, 1011, 8, "\027\026\025\024\023\022\021\020"},
 	{8, 1013, 8, "\037\036\035\034\033\032\031\030"},
@@ -384,10 +404,12 @@ static const struct word {
 	{8, 1020, 8, "\000\000\377\377\000\001\000\000"},
 	{8, 1022, 8, "\000\000\000\001\000\002\000\003"},
 	{8, 1023, 8, "\000\004\000\005\000\006\000\007"},
+	{8, 2036, 9, "\030\031\032\033\034\035\036\037 "},
 	{8, 7157, 9, "\040\037\036\035\034\033\032\031\030"},
 	{8, 13295, 7, "\007\006\005\004\003\002\001"},
 	{8, 13296, 7, "\010\011\012\013\014\015\016"},
 	{8, 13297, 7, "\017\016\015\014\013\012\011"},
+	{8, 13298, 7, "\020\021\022\023\024\025\026"},
 	{8, 13299, 7, "\027\026\025\024\023\022\021"},
 	{8, 13308, 7, "\000\000\377\377\000\001\000"},
 	{8, 13310, 7, "\000\000\000\001\000\002\000"},
@@ -405,6 +427,8 @@ static const struct word {
 	{8, 28663, 6, "\000\000\000\000\377\377"},
 	{8, 28671, 6, "\000\004\000\005\000\006"},
 	{8, 43351, 4, "stro"},
+	{8, 43410, 4, "illi"},
+	{8, 43503, 4, "thai"},
 	{8, 44015, 4, "\007\006\005\004"},
 	{8, 44017, 4, "\017\016\015\014"},
 	{8, 44019, 4, "\027\026\025\024"},
@@ -424,6 +448,30 @@ word_get(size_t len, size_t id, size_t *n)
 			return words[i].text;
 		}
 	return NULL;
+}
+
+/* How long a word of that list is that isn't here, or 0. The upper part of its
+ * number says how it's changed; these ways turn up in fonts, too. */
+static size_t
+word_long(size_t len, size_t id)
+{
+	static const uint8_t bits_of[25] = { 0, 0, 0, 0, 10, 10, 11, 11, 10, 10,
+	    10, 10, 10, 9, 9, 8, 7, 7, 8, 7, 7, 6, 6, 5, 5 };
+	static const struct {
+		uint8_t way;
+		int8_t more;
+	} ways[] = { { 0, 0 }, { 1, 1 }, { 6, 1 }, { 12, -1 }, { 20, 1 },
+	    { 22, 1 }, { 23, -3 }, { 27, -2 }, { 32, 1 }, { 42, -4 },
+	    { 44, 0 }, { 48, -7 }, { 64, -9 }, { 76, 1 } };
+	size_t i;
+
+	if (len < 4 || len > 24)
+		return 0;
+	for (i = 0; i < sizeof ways / sizeof *ways; i++)
+		if (ways[i].way == id >> bits_of[len] && (int)len +
+		    ways[i].more > 0)
+			return (size_t)((int)len + ways[i].more);
+	return 0;
 }
 
 /* False: it's broken, or there's a word of that list. */
@@ -541,10 +589,17 @@ block_read(struct work *w, size_t len)
 		if (b->over || copy > end - out->n)
 			return false;
 		if (far > most) {	/* farther back is that list */
+			static const char none[40];
 			size_t n;
 			const char *word = word_get(copy, far - most - 1, &n);
 
-			if (word == NULL || n > end - out->n)
+			if (word == NULL) {
+				/* The rest can be of use without it. */
+				word = none;
+				n = word_long(copy, far - most - 1);
+				w->holes = true;
+			}
+			if (n == 0 || n > end - out->n)
 				return false;
 			buf_add(out, word, n);
 			continue;
@@ -626,7 +681,7 @@ brotli(const uint8_t *in, size_t n, struct buf *out, size_t most)
 			buf_add(out, (const char *)b->in, len);
 		b->in += len;
 	}
-	ok = ok && !b->over;
+	ok = ok && !b->over && !w->holes;
 	free(w);
 	return ok;
 }

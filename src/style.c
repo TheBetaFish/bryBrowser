@@ -1210,7 +1210,8 @@ call_font_family(struct ctx *c, const struct prop *p, struct span v)
 	    "menlo", "monaco", "terminal", "source code", "fira code",
 	    "cascadia code" };
 	static const char *const pictures[] = { "material icons",
-	    "material symbols", "fontawesome", "font awesome", "icomoon",
+	    "material symbols", "google symbols", "google material icons",
+	    "fontawesome", "font awesome", "icomoon",
 	    "glyphicons", "dashicons", "eicons" };
 	struct span one;
 	bool first = true;
@@ -2287,6 +2288,8 @@ static const struct prop props[] = {
 	TEXT("will-change", will_change),
 	TEXT("contain", contain),
 	TEXT("mix-blend-mode", mixed),
+	TEXT("clip", cut),
+	WORD("content-visibility", content_seen, false, "visible auto hidden"),
 	TEXT("-webkit-filter", filter),
 	TEXT("clip-path", clip_path),
 	TEXT("-webkit-clip-path", clip_path),
@@ -4460,6 +4463,13 @@ void
 css_settle(struct style *s)
 {
 	s->faces = faces_for(s->family, s->weight, s->italic);
+	/* The old way to show a part of something */
+	if (s->cut != NULL && s->clip_path == NULL && (s->position ==
+	    W_absolute || s->position == W_fixed) && starts(s->cut, "rect("))
+		s->clip_path = s->cut;
+	if (s->overflow_x == W_visible && s->overflow_y == W_visible && names(
+	    s->contain, "strict content paint"))
+		s->overflow_x = s->overflow_y = W_clip;
 	s->turns = s->turns || s->rotate != NULL || s->scale != NULL;
 	if (s->turns)
 		s->move_x = s->move_y = px(0);

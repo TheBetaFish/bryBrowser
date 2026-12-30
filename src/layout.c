@@ -1174,6 +1174,32 @@ makes_group(const struct box *b)
 	    b->first != NULL));
 }
 
+/* Pages hide what's only for reading aloud like this: rect(0 0 0 0) */
+static bool
+all_cut(const char *s)
+{
+	float v[4];
+	int i;
+
+	if (s == NULL)
+		return false;
+	if (starts(s, "inset(50%") || starts(s, "inset(100%"))
+		return true;
+	if (!starts(s, "rect("))
+		return false;
+	s += 5;
+	for (i = 0; i < 4; i++) {
+		char *end;
+
+		s += strspn(s, " ,\t\n");
+		v[i] = strtof(s, &end);
+		if (end == s)
+			return false;
+		s = end + strspn(end, "pxemr%");
+	}
+	return v[2] <= v[0] || v[1] <= v[3];
+}
+
 /* Draw what's in it on its own. False if there's nothing to see */
 static bool
 group_open(struct walk *w, struct box *b, struct view *v)
@@ -1222,7 +1248,7 @@ group_open(struct walk *w, struct box *b, struct view *v)
 	}
 	v->in_deep = st->deep && (st->turns || v->in_deep);
 	by = g->m[0] * g->m[3] - g->m[1] * g->m[2];
-	g->flat = !(fabsf(by) > 1e-6f);
+	g->flat = !(fabsf(by) > 1e-6f) || all_cut(st->clip_path);
 	if (!g->flat) {
 		g->back[0] = g->m[3] / by;
 		g->back[1] = -g->m[1] / by;

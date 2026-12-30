@@ -14,7 +14,8 @@ It isn't built on WebKit, Chromium or Firefox. All of this is its own code:
 - frames: pages in pages. And lasting connections (WebSocket), for chats, games
   and news
 - CSS: selectors, variables, `calc()`, media queries, layers, gradients, shadows
-- fonts that pages bring along: TrueType, WOFF and WOFF2
+- fonts that pages bring along: TrueType, WOFF and WOFF2, with ligatures and
+  icons that are called by name
 - things that move: transitions, animations, turning, scaling, blur and clipping
 - layout: blocks, lines, floats, tables, flexbox, grid, things placed freely, and
   things that stick
