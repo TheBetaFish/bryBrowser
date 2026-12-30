@@ -1153,7 +1153,7 @@ options(struct node *n, int from)
 		}
 		item[k] = (struct bde_item){ .label = label[k], .command =
 		    CMD_OPTION + i, .off = node_attr(o, "disabled") != NULL,
-		    .checked = field_get(n)->option == o };
+		    .checked = option_picked(n, o) };
 		k++;
 	}
 	i = k;
@@ -1450,15 +1450,20 @@ command(int c)
 	if (c >= CMD_OPTION) {
 		if (ui.menu_doc != p->doc || ui.menu_node == NULL)
 			return;
-		struct node *was = field_get(ui.menu_node)->option;
+		bool more = node_attr(ui.menu_node, "multiple") != NULL,
+		    other = false;
 
 		i = 0;
 		for (n = option_next(ui.menu_node, NULL); n != NULL; n =
 		    option_next(ui.menu_node, n), i++)
-			if (i == c - CMD_OPTION)
-				field_get(ui.menu_node)->option = n;
+			if (i == c - CMD_OPTION) {
+				bool was = option_picked(ui.menu_node, n);
+
+				other = more || !was;
+				option_pick(ui.menu_node, n, !(more && was));
+			}
 		p->need_draw = true;
-		if (field_get(ui.menu_node)->option != was) {
+		if (other) {
 			ui.acted = now_ms();
 			tell_text("input", ui.menu_node, NULL);
 			tell("change", ui.menu_node, NULL);

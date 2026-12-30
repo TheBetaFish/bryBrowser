@@ -230,13 +230,15 @@ bool css_known(const char *name);
  * (a), or it or something in it has the focus (f, w)? */
 bool css_cares(const struct sheet *s, const struct node *n, char what);
 /* The style's value for a property, as text. False if there's nothing. */
+/* A value as scripts expect it: colors as rgb(), one space at most */
+void css_tidy(const char *name, struct span value, struct buf *b);
 void number_say(struct buf *b, float v);
 bool css_value(const struct style *st, const char *name, float zoom,
     struct buf *out);
 /* From edit.c: what fields are like now */
 bool css_checked(const struct node *n);
 bool css_empty(const struct node *n);
-const struct node *css_picked(const struct node *select);
+bool css_picked(const struct node *select, const struct node *option);
 
 struct gradient {
 	bool radial;

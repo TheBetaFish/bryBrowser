@@ -47,6 +47,7 @@ src/web.h: src/web.js
 check: bryBrowser tests/try tests/js
 	tests/js tests/engine.js
 	sh tests/pages.sh ./bryBrowser
+	sh tests/scripts.sh ./bryBrowser
 	sh tests/net.sh ./bryBrowser
 	sh tests/tls.sh tests/try ./bryBrowser
 

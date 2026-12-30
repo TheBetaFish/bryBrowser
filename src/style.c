@@ -3476,6 +3476,65 @@ number_say(struct buf *b, float v)
 	buf_str(b, strcmp(s, "-0") == 0 ? "0" : s);
 }
 
+static void color_say(struct buf *b, const struct style *st, uint32_t c);
+
+void
+css_tidy(const char *name, struct span v, struct buf *b)
+{
+	static const struct style none;
+	const char *p = v.s, *end = v.s + v.n;
+	int i = css_property(name);
+	char quote = '\0';
+
+	buf_add(b, "", 0);
+	if (starts(name, "--")) {
+		buf_add(b, v.s, v.n);
+		return;
+	}
+	if (i >= 0 && props[i].kind == K_LEN && v.n == 1 && *p == '0') {
+		buf_str(b, "0px");
+		return;
+	}
+	for (; p < end; p++) {
+		bool first = p == v.s || is_space(p[-1]) || p[-1] == '(' ||
+		    p[-1] == ',';
+		struct span one = { p, 1 };
+		uint32_t c;
+
+		if (quote != '\0') {
+			quote = *p == quote ? '\0' : quote;
+			buf_char(b, *p);
+			continue;
+		}
+		if (*p == '"' || *p == '\'')
+			quote = *p;
+		if (*p == '#' && first && b->n > 0 && b->p[b->n - 1] == '(' &&
+		    b->n > 3 && strncmp(b->p + b->n - 4, "url", 3) == 0)
+			first = false;		/* url(#x) */
+		if (first && *p == '#') {
+			while (p + one.n < end && (is_alpha(p[one.n]) || is_digit(p[one.n])))
+				one.n++;
+			if (css_color(&none, one, &c)) {
+				color_say(b, &none, c);
+				p += one.n - 1;
+				continue;
+			}
+		}
+		if (is_space(*p)) {
+			if (b->n > 0 && b->p[b->n - 1] != ' ' && p + 1 < end &&
+			    !is_space(p[1]))
+				buf_char(b, ' ');
+			continue;
+		}
+		if (first && *p == '.' && p + 1 < end && is_digit(p[1]))
+			buf_char(b, '0');
+		buf_char(b, *p);
+		if (*p == ',' && p + 1 < end && !is_space(p[1]) && quote ==
+		    '\0' && memchr(v.s, '/', v.n) == NULL)
+			buf_char(b, ' ');
+	}
+}
+
 static const char *
 word_say(int w)
 {
@@ -3925,7 +3984,7 @@ text_mix(const char *a, const char *b, float t, struct buf *out)
 	while (*a != '\0' || *b != '\0') {
 		const char *p = a, *q = b, *u, *v;
 		bool ok = false, too = false;
-		float x, y;
+		float x = 0, y = 0;
 
 		while (is_space(*a) && is_space(a[1]))
 			a++;

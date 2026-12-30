@@ -55,6 +55,10 @@ const char *field_label(struct node *n, struct arena *a);	/* of a button */
 /* The text of an option of a <select> */
 char *option_text(const struct node *n);
 struct node *option_next(struct node *select, struct node *after);
+/* There can be several with <select multiple>. */
+bool option_picked(struct node *select, const struct node *option);
+void option_pick(struct node *select, struct node *option, bool on);
+char *options_text(struct node *select);	/* of what's chosen */
 struct node *field_form(const struct node *n);	/* or NULL */
 bool field_off(struct node *n);		/* disabled */
 void field_reset(struct node *form, struct doc *d);

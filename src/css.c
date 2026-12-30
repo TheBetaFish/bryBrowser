@@ -697,7 +697,7 @@ test_fits(const struct match *m, const struct test *t, const struct node *n)
 		if (n->tag == TAG_option) {
 			k = node_up((struct node *)n, TAG_select);
 			return k != NULL && k->field != NULL ?
-			    css_picked(k) == n : node_attr(n, "selected") !=
+			    css_picked(k, n) : node_attr(n, "selected") !=
 			    NULL;
 		}
 		return n->field != NULL ? css_checked(n) : node_attr(n,

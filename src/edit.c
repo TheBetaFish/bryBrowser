@@ -531,13 +531,24 @@ field_get(struct node *n)
 	case FIELD_SELECT:
 		for (o = option_next(n, NULL); o != NULL; o = option_next(n,
 		    o)) {
+			bool on = o->listed ? o->picked : node_attr(o,
+			    "selected") != NULL;
+
+			o->listed = true;
+			o->picked = false;
+			if (node_attr(n, "multiple") != NULL) {
+				o->picked = on;
+				if (on && f->option == NULL)
+					f->option = o;
+				continue;
+			}
 			if (f->option == NULL && node_attr(o, "disabled") ==
 			    NULL)
 				f->option = o;
-			if (node_attr(o, "selected") != NULL)
+			if (on)
 				f->option = o;
 		}
-		if (f->option == NULL)
+		if (f->option == NULL && node_attr(n, "multiple") == NULL)
 			f->option = option_next(n, NULL);
 		break;
 	default:
@@ -549,6 +560,58 @@ field_get(struct node *n)
 		break;
 	}
 	return f;
+}
+
+bool
+option_picked(struct node *select, const struct node *o)
+{
+	const struct field *f = field_get(select);
+
+	return node_attr(select, "multiple") != NULL ? o->picked : f->option ==
+	    o;
+}
+
+void
+option_pick(struct node *select, struct node *option, bool on)
+{
+	struct field *f = field_get(select);
+	struct node *o;
+
+	if (node_attr(select, "multiple") == NULL) {
+		if (on)
+			f->option = option;
+		else if (f->option == option)
+			f->option = option_next(select, NULL);
+		return;
+	}
+	if (option != NULL)
+		option->picked = on;
+	f->option = NULL;
+	for (o = option_next(select, NULL); o != NULL; o = option_next(select,
+	    o)) {
+		if (option == NULL)
+			o->picked = false;
+		if (o->picked && f->option == NULL)
+			f->option = o;
+	}
+}
+
+char *
+options_text(struct node *select)
+{
+	struct buf b = { 0 };
+	struct node *o;
+
+	buf_add(&b, "", 0);
+	for (o = option_next(select, NULL); o != NULL; o = option_next(select,
+	    o))
+		if (option_picked(select, o)) {
+			char *t = option_text(o);
+
+			buf_printf(&b, "%s%s", b.n > 0 ? ", " : "", t);
+			free(t);
+		}
+	return b.p;
 }
 
 void
@@ -596,10 +659,11 @@ css_empty(const struct node *n)
 	    TAG_textarea ? n->first == NULL : v == NULL || *v == '\0';
 }
 
-const struct node *
-css_picked(const struct node *select)
+bool
+css_picked(const struct node *select, const struct node *o)
 {
-	return select->field != NULL ? select->field->option : NULL;
+	return node_attr(select, "multiple") != NULL ? o->picked :
+	    select->field->option == o;
 }
 
 /* The form that it belongs to, also if it's said with form="" */
@@ -702,7 +766,7 @@ void
 form_data(struct node *form, struct doc *d, struct node *button, bool files,
     const char *line, struct buf *out)
 {
-	struct node *n;
+	struct node *n, *o;
 
 	(void)files;
 	buf_add(out, "", 0);
@@ -736,15 +800,15 @@ form_data(struct node *form, struct doc *d, struct node *button, bool files,
 			pair(out, line, name, v, strlen(v), false);
 			break;
 		case FIELD_SELECT:
-			f = field_get(n);
-			if (f->option == NULL)
-				break;
-			v = node_attr(f->option, "value");
-			if (v != NULL)
-				pair(out, line, name, v, strlen(v), false);
-			else {
-				char *t = option_text(f->option);
+			for (o = option_next(n, NULL); o != NULL; o =
+			    option_next(n, o)) {
+				char *t;
 
+				if (!option_picked(n, o) || node_attr(o,
+				    "disabled") != NULL)
+					continue;
+				v = node_attr(o, "value");
+				t = v != NULL ? xstrdup(v) : option_text(o);
 				pair(out, line, name, t, strlen(t), false);
 				free(t);
 			}

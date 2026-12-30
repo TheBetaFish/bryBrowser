@@ -728,8 +728,7 @@ thing(struct image *im, struct sight *s, const struct item *t, float ox,
 		break;
 	}
 	case FIELD_SELECT:
-		text = f->option != NULL ? option_text(f->option) :
-		    xstrdup("");
+		text = options_text(n);
 		v = st->font_size;
 		words(im, x, y, w - v, h, text, st, ink, false);
 		free(text);

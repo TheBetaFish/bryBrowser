@@ -1250,8 +1250,9 @@ FN(array_splice)
 
 		for (i = c; i < more; i++)
 			js_push(J, x, JS_UNDEF);
-		memmove(x->v + f + more, x->v + f + c, (was - f - c) *
-		    sizeof(jsv));
+		if (was > f + c)
+			memmove(x->v + f + more, x->v + f + c, (was - f - c) *
+			    sizeof(jsv));
 		if ((uint32_t)more < c)
 			x->length = x->n = was - c + (uint32_t)more;
 		for (i = 0; i < more; i++)

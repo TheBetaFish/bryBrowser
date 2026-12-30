@@ -88,6 +88,8 @@ struct node {
 	bool custom;			/* scripts want to know about it */
 	bool hovered, pressed, focused;	/* for :hover and the like */
 	bool moves;			/* it has transitions or animations */
+	bool picked, listed;		/* an <option>: chosen; its <select>
+					 * knows it */
 };
 
 struct doc {

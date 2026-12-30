@@ -849,7 +849,7 @@ list_wants(const struct list *l, const struct node *n)
 	case LIST_OPTIONS:
 		return n->tag == TAG_option;
 	case LIST_PICKED:
-		return n->tag == TAG_option && field_get(l->root)->option == n;
+		return n->tag == TAG_option && option_picked(l->root, n);
 	case LIST_ROWS:
 		return n->tag == TAG_tr;
 	case LIST_CELLS:
@@ -1690,9 +1690,14 @@ said_get(js *J, const struct node *e, const char *name, bool priority)
 	for (i = n - 1; i >= 0; i--) {
 		v = span_is(s[i].name, name) ? s[i].value : from_short(name,
 		    &s[i]);
-		if (v.n > 0)
-			return priority ? js_text(J, s[i].important ?
-			    "important" : "") : js_text_n(J, v.s, v.n);
+		if (v.n > 0 && priority)
+			return js_text(J, s[i].important ? "important" : "");
+		if (v.n > 0) {
+			struct buf b = { 0 };
+
+			css_tidy(name, v, &b);
+			return js_text_buf(J, &b);
+		}
 	}
 	return js_text(J, "");
 }
@@ -1704,7 +1709,7 @@ said_set(struct world *w, struct node *e, const char *name, const char *value,
 {
 	const char *text = node_attr(e, "style"), *after;
 	struct said s[SAID_MOST];
-	struct buf b = { 0 };
+	struct buf b = { 0 }, tidy = { 0 };
 	bool done = *value == '\0', changed = false;
 	int n, i;
 
@@ -1718,6 +1723,8 @@ said_set(struct world *w, struct node *e, const char *name, const char *value,
 	if (css_scan(value, value + strlen(value), ";") < value +
 	    strlen(value))
 		return;
+	css_tidy(name, (struct span){ value, strlen(value) }, &tidy);
+	value = tidy.p;
 	n = text != NULL ? said_read(text, s, COUNT(s)) : 0;
 	buf_add(&b, "", 0);
 	for (i = 0; i < n; i++) {
@@ -1751,6 +1758,7 @@ said_set(struct world *w, struct node *e, const char *name, const char *value,
 	}
 	after = arena_text(&w->d->arena, b.p, b.n);
 	buf_free(&b);
+	buf_free(&tidy);
 	if (changed)
 		dom_attr(w, e, intern("style", 5), after);
 }
@@ -1906,11 +1914,16 @@ looks_value(js *J, struct js_host *h, const char *name)
 		return js_text_buf(J, &b);
 	}
 	if (strcmp(name, "transform") == 0 && st->transform != NULL) {
-		struct style only = *st;
+		struct style only;
 		float m[6], bw = 0, bh = 0;
 		int i;
 
 		page_flush(w->p, true);
+		if (h->v == JS_UNDEF)
+			st = page_style(w->p, e);
+		if (st == NULL || st->transform == NULL)
+			return js_text(J, "none");
+		only = *st;
 		if (e->box != NULL) {
 			bw = e->box->w;
 			bh = e->box->h;
@@ -2285,6 +2298,10 @@ FN(fn_field)
 		return js_text_n(J, f->edit.text.p != NULL ? f->edit.text.p :
 		    "", f->edit.text.n);
 	case FIELD_IS_CHECKED:
+		if (e->tag == TAG_option)
+			return js_bool((o = node_up(e, TAG_select)) != NULL ?
+			    option_picked(o, e) : e->listed ? e->picked :
+			    node_attr(e, "selected") != NULL);
 		return js_bool(field_kind(e) != FIELD_NONE &&
 		    field_get(e)->checked);
 	case FIELD_IS_PICKED:
@@ -2330,6 +2347,16 @@ FN(fn_set_field)
 		s = NULL;
 	i = what != FIELD_IS_VALUE && what != FIELD_IS_CHECKED ? js_to_num(J,
 	    ARG(2)) : 0;
+	if (e->tag == TAG_option) {
+		if ((o = node_up(e, TAG_select)) != NULL)
+			option_pick(o, e, js_truth(J, ARG(2)));
+		else {
+			e->listed = true;
+			e->picked = js_truth(J, ARG(2));
+		}
+		dom_changed(w);
+		return JS_UNDEF;
+	}
 	f = field_get(e);
 	switch (what) {
 	case FIELD_IS_VALUE:
@@ -2347,7 +2374,12 @@ FN(fn_set_field)
 		for (o = option_next(e, NULL); o != NULL && i > 0; o =
 		    option_next(e, o))
 			i--;
-		f->option = i < 0 ? NULL : o;
+		if (node_attr(e, "multiple") != NULL)
+			option_pick(e, NULL, false);
+		else
+			f->option = NULL;
+		if (i >= 0 && o != NULL)
+			option_pick(e, o, true);
 		dom_changed(w);
 		break;
 	case FIELD_IS_FROM:
@@ -2396,21 +2428,24 @@ FN(fn_form_data)
 		    FIELD_IMAGE || kind == FIELD_FILE)
 			continue;
 		if (kind == FIELD_SELECT) {
-			struct node *o = field_get(k)->option;
+			struct node *o;
 
-			if (o == NULL)
-				continue;
-			v = node_attr(o, "value");
-			if (v != NULL)
-				x = js_text(J, v);
-			else {
-				char *t = option_text(o);
+			for (o = option_next(k, NULL); o != NULL; o =
+			    option_next(k, o)) {
 				struct buf b = { 0 };
+				char *t;
 
+				if (!option_picked(k, o) || node_attr(o,
+				    "disabled") != NULL)
+					continue;
+				v = node_attr(o, "value");
+				t = v != NULL ? xstrdup(v) : option_text(o);
 				buf_str(&b, t);
 				free(t);
-				x = js_text_buf(J, &b);
+				js_push(J, r, js_text(J, name));
+				js_push(J, r, js_text_buf(J, &b));
 			}
+			continue;
 		} else if (kind == FIELD_CHECK || kind == FIELD_RADIO)
 			x = js_text(J, (v = node_attr(k, "value")) != NULL ?
 			    v : "on");

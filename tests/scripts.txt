@@ -1,0 +1,189 @@
+1 [box.nodeType, box.nodeName, box.tagName, box.localName, box.namespaceURI]: [1, "DIV", "DIV", "div", "http://www.w3.org/1999/xhtml"]
+2 [...box.childNodes]: [<#text>, <B>, <#comment>, <DIV#abs>]
+3 box.children: HTMLCollection[<B>, <DIV#abs>]
+4 [box.firstChild.data, box.lastChild, box.firstElementChild, box.childElementCount]: ["hi ", <DIV#abs>, <B>, 2]
+5 [box.childNodes[2].nodeType, box.childNodes[2].data, box.childNodes[2].nodeName]: [8, "c", "#comment"]
+6 box.outerHTML: "<div id=\"box\" class=\"a b\" data-user-name=\"bry\" title=\"T\">hi <b>bold</b><!--c--><div id=\"abs\"></div></div>"
+7 box.textContent: "hi bold"
+8 [document.nodeType, document.nodeName, document.documentElement, document.head, document.body]: [9, "#document", <HTML>, <HEAD>, <BODY>]
+9 [document.doctype.name, document.compatMode, document.characterSet, document.title]: ["html", "CSS1Compat", "UTF-8", "Scripts"]
+10 box.parentNode === document.body && document.body.contains(box) && !box.contains(document.body): true
+11 box.compareDocumentPosition(document.body) + ' ' + document.body.compareDocumentPosition(box) + ' ' : "10 20 4"
+12 { const d = make('div', 'a<b>c</b>d'); d.normalize(); d.append('x', 'y'); const n = d.childNodes.len: [5, 3, "a<b>c</b>dxy"]
+13 { const d = make('div'); d.append(1, make('i'), 'z'); d.prepend('p'); d.firstChild.after('q', make(': "pq<u></u>1<i></i>wz"
+14 { const d = make('div', '<i></i><b></b><u></u>'); d.children[1].replaceWith('x', make('s')); d.repla: "<q></q>x<s></s><u></u>"
+15 { const d = make('div', '<i></i><b></b>'); d.insertBefore(d.lastChild, d.firstChild); return d.inner: "<b></b><i></i>"
+16 { const d = make('div', '1<b>2</b>'); d.replaceChildren('n', make('p')); return d.innerHTML; }: "n<p></p>"
+17 { const d = make('div'); d.appendChild(d); }: throws HierarchyRequestError
+18 box.removeChild(document.body): throws NotFoundError
+19 box.insertBefore(document.createElement('a'), document.body): throws NotFoundError
+20 { const f = document.createDocumentFragment(); f.append(make('a'), make('b')); const d = make('div'): [0, "<a></a><b></b>"]
+21 { const c = box.cloneNode(true); return [c.outerHTML === box.outerHTML, c.parentNode, box.cloneNode(: [true, null, 0]
+22 { const d = make('div', '<p>1</p>'); d.insertAdjacentHTML('beforeend', '<i>2</i>'); d.insertAdjacent: "0<p>1</p>!<i>2</i>"
+23 { const d = make('div', '<p id=q>x'); d.firstChild.outerHTML = '<b>1</b>2'; return d.innerHTML; }: "<b>1</b>2"
+24 { const d = make('ul'); d.innerHTML = '<li>a<li>b'; return d.innerHTML; }: "<li>a</li><li>b</li>"
+25 { const d = make('table'); d.innerHTML = '<tr><td>a'; return d.innerHTML; }: "<tbody><tr><td>a</td></tr></tbody>"
+26 make('div', '&lt;a&gt; &amp; "q" <a title="&quot;&lt;&amp;">x</a><br><img src=a>').innerHTML: "&lt;a&gt; &amp; \"q\" <a title=\"&quot;&lt;&amp;\">x</a><br><img src=\"a\">"
+27 { const d = make('p'); d.textContent = '<b>&'; return d.innerHTML; }: "&lt;b&gt;&amp;"
+28 { const x = document.createTextNode('hello'); const d = make('p'); d.append(x); const y = x.splitTex: ["he", "llo", 2, "hello"]
+29 { const c = document.createComment('abc'); c.appendData('d'); c.insertData(1, '-'); c.deleteData(0, : ["+bcd", 4, "bc"]
+30 document.createElement('DIV').tagName + document.createElementNS('http://www.w3.org/2000/svg', 'line: "DIVlinearGradient"
+31 document.createElement('1a'): throws InvalidCharacterError
+32 [$('#tpl').innerHTML, $('#tpl').content.childNodes.length, $('#tpl').childNodes.length, $('#tpl').co: ["<p>in <i>t</i></p>", 1, 0, 11]
+33 { const i = document.importNode($('#tpl').content, true); return [i.firstChild.outerHTML, i.firstChi: ["<p>in <i>t</i></p>", false, true]
+34 box.getRootNode() === document: true
+35 make('div', '<p>a</p>').isEqualNode(make('div', '<p>a</p>')): true
+36 document.querySelectorAll('input'): NodeList[<INPUT>, <INPUT>, <INPUT>, <INPUT>]
+37 $('form > [name=city]').value + $('td:nth-child(2)').textContent + $('option:checked').value: "Rome2b"
+38 $('nothing'): null
+39 document.querySelector('a::b'): throws SyntaxError
+40 $('!'): throws SyntaxError
+41 [document.getElementsByTagName('td').length, document.getElementsByClassName('b a').length, document: [3, 1, 2]
+42 { const d = make('div', '<i></i>'), l = d.getElementsByTagName('i'), q = d.querySelectorAll('i'); d.: [2, 1, 2]
+43 [box.matches('.a.b'), box.matches('p, div'), box.firstElementChild.closest('#box'), box.closest('for: [true, true, <DIV#box>, null]
+44 [document.getElementById('box'), document.getElementById('none'), document.getElementById('')]: [<DIV#box>, null, null]
+45 { const d = make('div', '<p><b></b></p><b></b>'); return [d.querySelectorAll(':scope > b').length, d: [1, 2]
+46 [box, window.f, window.tab]: [<DIV#box>, <FORM#f>, <TABLE#tab>]
+47 [document.forms.length, document.forms.f, document.images.length, document.scripts.length, document.: [1, <FORM#f>, 1, 1, 0]
+48 { const l = document.querySelectorAll('td'); return [l.item(0), l.item(9), l[7], Array.from(l, e => : [<TD>, null, undefined, ["1", "2", "3"], ["0", "1", "2"]]
+49 { let s = ''; document.querySelectorAll('td').forEach((e, i) => s += i + e.textContent); return s; }: "011223"
+50 [box.id, box.className, box.title, box.getAttribute('TITLE'), box.getAttribute('zz'), box.hasAttribu: ["box", "a b", "T", "T", null, true]
+51 box.getAttributeNames(): ["id", "class", "data-user-name", "title"]
+52 [box.attributes.length, box.attributes[0].name, box.attributes[1].value, box.attributes.title.value,: [4, "id", "a b", "T", "box"]
+53 { const d = make('div'); d.setAttribute('A', 1); d.toggleAttribute('hidden'); d.title = 'x'; return : ["<div a=\"1\" hidden=\"\" title=\"x\"></div>", true, false, "<div a=\"1\" title=\"x\"></div>"]
+54 make('div').setAttribute('a b', 1): throws InvalidCharacterError
+55 { const d = make('div'), c = d.classList; c.add('a', 'b', 'a'); c.toggle('c'); c.toggle('a'); c.repl: ["z c", 2, true, "z", "c", "z c", ["z", "c"]]
+56 box.classList.add('x y'): throws InvalidCharacterError
+57 box.classList.add(''): throws SyntaxError
+58 [box.dataset.userName, Object.keys(box.dataset), 'userName' in box.dataset, box.dataset.nope]: ["bry", ["userName"], true, undefined]
+59 { const d = make('div'); d.dataset.fooBar = 5; delete d.dataset.x; d.dataset.b = 1; delete d.dataset: "<div data-foo-bar=\"5\"></div>"
+60 [f.method, f.getAttribute('action'), f.length, f.elements.length, f.elements.city.value, f.elements[: ["post", "/go?x=1", 7, 7, "Rome", "city"]
+61 { const a = document.createElement('a'); a.href = 'http://user:pw@example.com:81/p/a?q=1#h'; return : ["http:", "example.com:81", "example.com", "81", "/p/a", "?q=1", "#h", "http://example.com:81", "user"]
+62 { const a = document.createElement('a'); a.href = 'https://example.com/x'; a.hash = 'z'; a.search = : ["https://example.com/y?k=v#z", "https://example.com/y?k=v#z"]
+63 { const i = document.createElement('input'); return [i.type, i.value, i.checked, i.disabled, i.maxLe: ["text", "", false, false, -1, 20, ""]
+64 { const i = document.createElement('input'); i.type = 'weird'; i.disabled = true; i.required = true;: ["text", "<input type=\"weird\" disabled=\"\" required=\"\" maxlength=\"5\">"]
+65 { const i = new Image(3, 4); return [i.outerHTML, i.width, i.src, i.complete, i.naturalWidth, i inst: ["<img width=\"3\" height=\"4\">", 3, "", true, 0, true]
+66 { const l = make('label'); l.htmlFor = 'x'; l.tabIndex = 3; l.lang = 'de'; return l.outerHTML; }: "<label for=\"x\" tabindex=\"3\" lang=\"de\"></label>"
+67 [document.body instanceof HTMLBodyElement, box instanceof HTMLDivElement, box instanceof HTMLElement: [true, true, true, true, true, true]
+68 [Object.prototype.toString.call(box), String(document), String(window), Object.prototype.toString.ca: ["[object HTMLDivElement]", "[object HTMLDocument]", "[object Window]", "[object NodeList]"]
+69 ['b', 'nope', 'x-y', 'h1', 'td', 'ul', 'section'].map(n => document.createElement(n).constructor.nam: ["HTMLElement", "HTMLUnknownElement", "HTMLElement", "HTMLHeadingElement", "HTMLTableCellElement", "HTMLUListElement", "HTMLElement"]
+70 [svg.constructor.name, svg.firstElementChild.namespaceURI, svg.firstElementChild.tagName, svg.classN: ["SVGSVGElement", "http://www.w3.org/2000/svg", "rect", "", 10]
+71 new HTMLDivElement(): throws TypeError
+72 { const d = make('div'); d.style.backgroundColor = 'red'; d.style.marginTop = '3px'; d.style.width =: ["background-color: red; margin-top: 3px;", 2, "background-color", "red", "", "<div style=\"background-color: red; margin-top: 3px;\"></div>"]
+73 { const d = make('div'); d.style.cssText = 'color: blue; padding: 1px 2px'; d.style.color = ''; d.st: ["5", "important", "4px", "2px", "4px", ""]
+74 { const s = getComputedStyle(box); return [s.width, s.height, s.color, s.display, s.paddingLeft, s.b: ["200px", "50px", "rgb(1, 2, 3)", "block", "5px", "2px", "3px", "relative", "16px", "20px", "200px"]
+75 { const s = getComputedStyle(box); return [s.opacity, s.visibility, s.zIndex, s.overflow, s.textAlig: ["1", "visible", "auto", "visible", "start", "400", "rgba(0, 0, 0, 0)", "none", "content-box"]
+76 getComputedStyle($('#v')).width: "7px"
+77 ('color' in box.style) + ' ' + ('nope' in box.style) + ' ' + (box.style.nope === undefined): "true false true"
+78 [CSS.supports('display', 'grid'), CSS.supports('display', 'xx'), CSS.supports('(display: flex)'), CS: [true, false, true, "a\\.b\\ 1"]
+79 { const s = make('style'); s.textContent = '#v { height: 33px }'; document.head.append(s); const a =: [33, 11, 22, 2, 1]
+80 { const s = document.styleSheets[0].cssRules; return [s.length, s[1].selectorText, s[1].type, s[1].s: [7, "#box", 1, "200px"]
+81 { const s = new CSSStyleSheet(); s.replaceSync('#v { height: 44px }'); document.adoptedStyleSheets =: [44, 1]
+82 [matchMedia('(min-width: 10px)').matches, matchMedia('(min-width: 90000px)').matches, matchMedia('pr: [true, false, false]
+83 { const r = box.getBoundingClientRect(); return [r.x, r.y, r.width, r.height, r.right, r.bottom]; }: [13, 10, 214, 64, 227, 74]
+84 [box.offsetWidth, box.offsetHeight, box.offsetLeft, box.offsetTop, box.clientWidth, box.clientHeight: [214, 64, 13, 10, 210, 60, 2, <BODY>]
+85 [abs.offsetLeft, abs.offsetTop, abs.offsetParent, getComputedStyle(abs).left]: [30, 7, <DIV#box>, "30px"]
+86 { const s = $('#scroll'); s.scrollTop = 50; const a = s.scrollTop; s.scrollTop = 9999; return [a, s.: [50, 160, 200, 40, 40]
+87 { const y = scroll.children[0].getBoundingClientRect().y, y2 = document.getElementById('scroll').chi: throws TypeError
+88 { box.style.display = 'none'; const r = [box.offsetWidth, box.getBoundingClientRect().width, box.get: [0, 0, 0, null]
+89 document.elementFromPoint(20, 30): <DIV#box>
+90 document.elementFromPoint(-1, -1): null
+91 [document.documentElement.clientWidth <= innerWidth, document.scrollingElement, scrollY, pageXOffset: [true, <HTML>, 0, 0]
+92 { const i = f.elements.city; i.value = 'Paris'; return [i.value, i.defaultValue, i.getAttribute('val: ["Paris", "Rome", "Rome"]
+93 { const i = f.elements.city; i.defaultValue = 'Oslo'; const a = i.value; f.reset(); return [a, i.val: ["Paris", "Oslo"]
+94 { const i = document.createElement('input'); i.setAttribute('value', 'a'); const a = i.value; i.setA: ["a", "b"]
+95 [f.r.value, f.r[0].checked, (f.r[0].checked = true, f.r[1].checked)]: ["2", false, false]
+96 { const s = f.s; const a = [s.value, s.selectedIndex, s.options.length, s.type, s.options[2].value, : ["b", 1, 3, "select-one", "C", true, 2, "a", -1]
+97 { const s = make('select'); s.add(new Option('One', '1')); s.add(new Option('Two', '2', true, true)): ["<option value=\"1\">x</option><option value=\"2\" selected=\"\">Two</option>", "2", 2]
+98 { const i = f.elements.city; i.value = 'abcdef'; i.setSelectionRange(1, 3); const a = [i.selectionSt: [1, 3, "aZdef"]
+99 { const d = [...new FormData(f)]; return d.map(p => p.join('=')); }: ["city=aZdef", "ok=on", "r=1", "t=line"]
+100 { const i = document.createElement('input'); i.required = true; const a = i.checkValidity(); i.value: [false, true, true, true]
+101 { const i = document.createElement('input'); i.type = 'number'; i.min = 2; i.value = 1; const a = i.: [true, "", NaN]
+102 { const i = document.createElement('input'); i.setCustomValidity('bad'); return [i.checkValidity(), : [false, "bad"]
+103 [f.t.value, f.t.defaultValue, f.t.rows, f.t.type, f.go.type, f.go.form]: ["line", "line", 2, "textarea", "submit", <FORM#f>]
+104 [tab.rows.length, tab.rows[0].cells.length, tab.rows[1].rowIndex, tab.rows[0].cells[1].cellIndex, ta: [2, 2, 1, 1, 1]
+105 { const b = make('table'); const r = b.insertRow(); r.insertCell().textContent = 'q'; b.createTHead(: "<table><thead></thead><tbody><tr><td>q</td></tr></tbody></table>"
+106 { const d = make('details', '<summary>s</summary>x'); d.open = true; return d.outerHTML; }: "<details open=\"\"><summary>s</summary>x</details>"
+107 { const log = []; const d = make('div', '<p><b></b></p>'); const [p, b] = [d.firstChild, d.firstChil: "dc1 pc1 bc2 bb2 pb3 db3 dc1 pc1 bc2 bb2"
+108 { const d = make('div'); let n = 0; const g = () => n++; d.addEventListener('a', g, { once: true });: 3
+109 { const d = make('div'); const l = []; d.addEventListener('a', e => { l.push(1); e.stopImmediateProp: [1]
+110 { const d = make('div'); d.addEventListener('a', e => e.preventDefault()); return [d.dispatchEvent(n: [false, true]
+111 { const d = make('div'); let s; d.onclick = function (e) { s = [this === d, e.type, e.target === d, : [true, "click", true, true, false, true]
+112 { const d = make('div', '<a onclick="this.title = event.type; return false">x</a>'); const a = d.fir: ["function", "", "click", "", true]
+113 { const c = document.createElement('input'); c.type = 'checkbox'; const l = []; for (const k of ['cl: ["clicktrue", "inputtrue", "changetrue", "clickfalse", true]
+114 { const l = []; const g = e => { l.push(e.type, e.submitter.name); e.preventDefault(); }; f.addEvent: ["submit", "go"]
+115 { const e = new CustomEvent('z', { detail: { a: 1 } }); return [e.detail.a, e.type, e.bubbles, e.def: [1, "z", false, false, null, 0]
+116 { const e = new KeyboardEvent('keydown', { key: 'a', ctrlKey: true, code: 'KeyA' }); return [e.key, : ["a", "KeyA", true, false, true]
+117 { const e = document.createEvent('Event'); e.initEvent('foo', true, true); let s; const d = make('p': "footrue"
+118 { const d = make('div'); let me; d.addEventListener('q', { handleEvent(e) { me = this !== d && e.cur: true
+119 { const c = new AbortController(), d = make('p'); let n = 0; d.addEventListener('a', () => n++, { si: [1, true, "AbortError"]
+120 { const x = new EventTarget(); let n = 0; x.addEventListener('t', () => n++); x.dispatchEvent(new Ev: 1
+121 { const i = f.elements.city; i.focus(); const a = document.activeElement; const l = []; i.addEventLi: [<INPUT>, "blur", "focus", <BODY>]
+122 { const l = make('label', 'x<input type=checkbox>'); document.body.append(l); l.click(); l.remove();: true
+123 { const u = new URL('../b/./c?x=1&y=a%20b#z', 'https://ex.com:8080/a/d/e'); return [u.href, u.host, : ["https://ex.com:8080/a/b/c?x=1&y=a%20b#z", "ex.com:8080", "/a/b/c", "?x=1&y=a%20b", "#z", "a b"]
+124 { const u = new URL('http://EXAMPLE.com:80'); u.searchParams.append('q', 'a b&c'); u.port = '99'; re: ["http://example.com:99/?q=a+b%26c", "http://example.com:99"]
+125 new URL('nope'): throws TypeError
+126 [URL.canParse('http://a'), URL.canParse('/x'), new URL('data:text/plain,hi').pathname, new URL('mail: [true, false, "text/plain,hi", "mailto:"]
+127 { const p = new URLSearchParams('?a=1&b=2&a=3&c'); p.delete('b'); p.set('c', 'é +'); p.sort(); retur: ["a=1&a=3&c=%C3%A9+%2B", ["1", "3"], true, 3, ["a", "a", "c"]]
+128 String(new URLSearchParams({ x: 1, y: 'z w' })) + new URLSearchParams([['k', 'v']]): "x=1&y=z+wk=v"
+129 [encodeURIComponent('ä/ b'), new URL('http://x/ä b?ü#ö').href]: ["%C3%A4%2F%20b", "http://x/%C3%A4%20b?%C3%BC#%C3%B6"]
+130 [btoa('hello'), atob('aGVsbG8='), btoa('\xff\0')]: ["aGVsbG8=", "hello", "/wA="]
+131 btoa('ü'.repeat(2) + '\u0100'): throws InvalidCharacterError
+132 [[...new TextEncoder().encode('é€')], new TextDecoder().decode(new Uint8Array([226, 130, 172])), new: [[195, 169, 226, 130, 172], "€", "€"]
+133 { const a = { d: new Date(5), m: new Map([[1, { x: [1, , 3] }]]), s: new Set('ab'), r: /a/g }; a.sel: [true, true, 5, 3, 2, "/a/g"]
+134 structuredClone(() => 1): throws DataCloneError
+135 { const h = new Headers({ 'X-A': '1', b: '2' }); h.append('x-a', '3'); return [h.get('X-a'), [...h],: ["1, 3", [["b", "2"], ["x-a", "1, 3"]], false]
+136 { const r = new Response('x', { status: 404, statusText: 'No' }); return [r.ok, r.status, r.headers.: [false, 404, "text/plain;charset=UTF-8", false]
+137 { const r = new Request('/p', { method: 'post', body: 'q' }); return [r.method, r.headers.get('conte: ["POST", "text/plain;charset=UTF-8", "same-origin", "cors"]
+138 { const b = new Blob(['ab', new Uint8Array([99])], { type: 'text/X' }); return [b.size, b.type, b.sl: [3, "text/x", 1, "n.txt"]
+139 { const d = new DOMParser().parseFromString('<p>a<p class=k>b', 'text/html'); return [d.body.innerHT: ["<p>a</p><p class=\"k\">b</p>", "b", "", false]
+140 { const w = document.createTreeWalker(box, NodeFilter.SHOW_TEXT); const l = []; while (w.nextNode()): ["hi", "bold"]
+141 { const w = document.createTreeWalker(document.body, NodeFilter.SHOW_ELEMENT, e => e.tagName === 'TD: ["1", "2", "3", "2"]
+142 { const i = document.createNodeIterator(box, NodeFilter.SHOW_ELEMENT); return [i.nextNode(), i.nextN: [<DIV#box>, <B>, <DIV#abs>, null, <DIV#abs>]
+143 { const d = make('div', 'one <b>two</b> three'), r = document.createRange(); r.setStart(d.firstChild: ["ne two th", "ne <b>two</b> th", false, <DIV>]
+144 { const d = make('div', 'one <b>two</b> three'), r = document.createRange(); r.setStart(d.firstChild: "on<b>wo</b> three"
+145 { const d = make('div', '<i>1</i><i>2</i><i>3</i>'), r = document.createRange(); r.setStart(d, 1); r: ["<i>1</i><q></q><i>3</i>", 1]
+146 { getSelection().selectAllChildren(box); const s = getSelection(); const r = [s.rangeCount, s.anchor: [1, <DIV#box>, false, "Range", 0]
+147 [typeof performance.now(), navigator.onLine, navigator.language.slice(0, 2), typeof navigator.userAg: ["number", true, "en", "string", 24, 1, true]
+148 [crypto.getRandomValues(new Uint8Array(4)).length, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab]/.te: [4, true]
+149 [window === self, window === top, parent === window, frames.length, typeof opener, window.closed, na: [true, true, true, 0, "object", false, ""]
+150 { name = 'n'; const a = window.name; name = ''; return a; }: "n"
+151 [typeof setTimeout(() => {}, 0), typeof requestAnimationFrame(() => {})]: ["number", "number"]
+152 { history.replaceState({ a: 1 }, '', '#st'); return [history.state.a, location.hash, history.length : [1, "#st", true]
+153 { const x = new DOMException('m', 'AbortError'); return [x.name, x.message, x.code, x instanceof Err: ["AbortError", "m", 20, true, "AbortError: m"]
+154 { const e = $('#none-there'); return e.id; }: throws TypeError
+155 [new Intl.NumberFormat('en-US').format(1234567.891), new Intl.NumberFormat('en-US', { style: 'curren: ["1,234,567.891", "$5.00", "26%"]
+156 [new Date(0).toLocaleDateString('en-US', { timeZone: 'UTC' }), new Intl.PluralRules('en').select(1),: ["1/1/1970", "one", "a, b, and c"]
+157 { const log = []; class El extends HTMLElement { static observedAttributes = ['a']; constructor() { : ["new; a null 1; in true; new; a null 2; in true; out; new; out; new; in true; out", 1, "<my-el a=\"2\" b=\"2\"></my-el>", true]
+158 customElements.define('my-el', class extends HTMLElement {}): throws NotSupportedError
+159 customElements.define('myel', class extends HTMLElement {}): throws SyntaxError
+160 { const h = make('div', '<i>light</i>'); const s = h.attachShadow({ mode: 'open' }); s.innerHTML = ': ["<i>light</i>", true, true, "dark", null, 1, true]
+161 { const h = make('div'), s = h.attachShadow({ mode: 'open' }); s.innerHTML = '<b></b>'; let r; h.add: [true, 3]
+order: ["now", "q", "p", "t1", "m", "t2"]
+mutation: [["childList", "DIV", 2, 0, null, null], ["attributes", "DIV", 0, 0, "id", null], ["attributes", "DIV", 0, 0, "id", "q"], ["characterData", "#text", 0, 0, null, null], ["childList", "DIV", 0, 1, null, null]]
+intersection: [true, 1, <DIV#box>]
+resize: [200, 50, 214]
+fetch: [true, 200, "text/plain;charset=utf-8", "hé"]
+blob: "blobby"
+xhr: [1, 2, 3, 4, 200, "abc", "abc"]
+json: [1]
+twice: throws TypeError
+formdata: ["v", "n", 2, "a/b"]
+stream: "ab"
+reader: "data:text/plain;base64,aGk="
+channel: {x: 1}
+message: ["m", true]
+defined: "function"
+abort: throws AbortError
+frame: true
+image: [1, 1, true]
+badimage: "error"
+script: ["SCRIPT", null]
+inline: 5
+inert: undefined
+import: [4, 5]
+error: ["Uncaught Error: boom", "boom", "number"]
+rejection: [7, true]
+digest: [186, 120, 22, 191]
+slot: "slotchange"
+interval: 3

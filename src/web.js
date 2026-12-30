@@ -2488,17 +2488,8 @@ const Option = element('HTMLOptionElement', 'option', HTMLElement, {
 		const s = this.closest('select');
 		return s ? list(s.options).indexOf(this) : 0;
 	},
-	get selected() {
-		const s = this.closest('select');
-		return s ? s.selectedOptions[0] === this : this.defaultSelected;
-	},
-	set selected(v) {
-		const s = this.closest('select');
-		if (s && v)
-			s.selectedIndex = this.index;
-		else if (s && this.selected)
-			s.selectedIndex = s.multiple ? -1 : 0;
-	},
+	get selected() { return $.field(this, 1); },
+	set selected(v) { $.setField(this, 1, !!v); },
 	get form() { return this.closest('select')?.form ?? null; },
 	get defaultSelected() { return this.hasAttribute('selected'); },
 	set defaultSelected(v) { this.toggleAttribute('selected', !!v); },
@@ -2509,7 +2500,8 @@ function NewOption(s = '', value, defaultSelected, selected) {
 	o.textContent = s;
 	if (value !== undefined)
 		o.setAttribute('value', value);
-	o.defaultSelected = !!defaultSelected || !!selected;
+	o.defaultSelected = !!defaultSelected;
+	o.selected = !!selected;
 	return o;
 }
 NewOption.prototype = Option.prototype;
@@ -3802,6 +3794,401 @@ class Selection {
 	modify() {}
 	toString() { return this.#r ? String(this.#r) : ''; }
 }
+
+// ---- XPath 1.0 ----
+
+const XP_AXES = {
+	child: n => list(n.childNodes),
+	parent: n => n.nodeType === 2 ? [n.ownerElement] : n.parentNode ? [
+		n.parentNode] : [],
+	self: n => [n],
+	attribute: n => n.nodeType === 1 ? list(n.attributes) : [],
+	descendant(n) {
+		const out = [], w = document.createTreeWalker(n);
+		while (w.nextNode())
+			out.push(w.currentNode);
+		return out;
+	},
+	'descendant-or-self': n => [n, ...XP_AXES.descendant(n)],
+	ancestor(n) {
+		const out = [];
+		while ((n = XP_AXES.parent(n)[0]))
+			out.push(n);
+		return out;
+	},
+	'ancestor-or-self': n => [n, ...XP_AXES.ancestor(n)],
+	'following-sibling'(n) {
+		const out = [];
+		while (n.nodeType !== 2 && (n = n.nextSibling))
+			out.push(n);
+		return out;
+	},
+	'preceding-sibling'(n) {
+		const out = [];
+		while (n.nodeType !== 2 && (n = n.previousSibling))
+			out.push(n);
+		return out;
+	},
+	following: n => XP_AXES['ancestor-or-self'](n).reverse().flatMap(a =>
+		XP_AXES['following-sibling'](a).flatMap(
+		XP_AXES['descendant-or-self'])),
+	preceding: n => XP_AXES['ancestor-or-self'](n).flatMap(a =>
+		XP_AXES['preceding-sibling'](a).flatMap(b =>
+		XP_AXES['descendant-or-self'](b).reverse())),
+	namespace: () => [],
+};
+const xpText = n => n.nodeType === 2 ? n.value : n.nodeType === 9 ?
+	n.documentElement?.textContent ?? '' : n.textContent;
+const xpString = v => isArray(v) ? v.length ? xpText(v[0]) : '' : `${v}`;
+const xpNumber = v => {
+	if (typeof v === 'number' || typeof v === 'boolean')
+		return +v;
+	const s = xpString(v).trim();
+	return /^-?(\d+\.?\d*|\.\d+)$/.test(s) ? +s : NaN;
+};
+const xpBool = v => isArray(v) ? v.length > 0 : !!v;
+function xpOrder(all) {
+	const own = [...new Set(all)];
+	return own.length < 2 ? own : own.sort((a, b) => {
+		const k = (a.ownerElement ?? a).compareDocumentPosition(
+			b.ownerElement ?? b);
+		return a === b ? 0 : k === 0 ? (a.nodeType === 2) -
+			(b.nodeType === 2) : k & 4 ? -1 : 1;
+	});
+}
+function xpSame(op, a, b) {
+	const test = (x, y) => op === '=' ? x === y : op === '!=' ? x !== y :
+		op === '<' ? x < y : op === '>' ? x > y : op === '<=' ? x <= y :
+		x >= y;
+	const equal = op === '=' || op === '!=';
+	if (isArray(a) && isArray(b))
+		return a.some(x => b.some(y => equal ? test(xpText(x), xpText(
+			y)) : test(xpNumber([x]), xpNumber([y]))));
+	if (isArray(a) || isArray(b)) {
+		const [set, v] = isArray(a) ? [a, b] : [b, a];
+		if (typeof v === 'boolean')
+			return test(isArray(a) ? xpBool(a) : v, isArray(a) ? v :
+				xpBool(b));
+		return set.some(n => {
+			const x = equal && typeof v === 'string' ? xpText(n) :
+				xpNumber([n]), y = equal ? v : xpNumber(v);
+			return isArray(a) ? test(x, y) : test(y, x);
+		});
+	}
+	if (equal && (typeof a === 'boolean' || typeof b === 'boolean'))
+		return test(xpBool(a), xpBool(b));
+	if (equal && typeof a === 'string' && typeof b === 'string')
+		return test(a, b);
+	return test(xpNumber(a), xpNumber(b));
+}
+const xpFirst = (c, a) => a.length ? a[0](c) : [c.n];
+const XP_CALLS = {
+	last: c => c.size,
+	position: c => c.at,
+	count: (c, a) => a[0](c).length,
+	id: (c, a) => {
+		const v = a[0](c);
+		return xpOrder((isArray(v) ? v.map(xpText).join(' ') :
+			xpString(v)).split(/\s+/).map(i => document
+			.getElementById(i)).filter(n => n));
+	},
+	name: (c, a) => {
+		const n = xpFirst(c, a)[0];
+		return !n || n.nodeType > 2 && n.nodeType !== 7 ? '' :
+			n.nodeType === 1 && n instanceof HTMLElement ?
+			n.localName : n.nodeName;
+	},
+	'local-name': (c, a) => xpFirst(c, a)[0]?.localName ?? '',
+	'namespace-uri': (c, a) => xpFirst(c, a)[0]?.namespaceURI ?? '',
+	string: (c, a) => xpString(xpFirst(c, a)),
+	concat: (c, a) => a.map(f => xpString(f(c))).join(''),
+	'starts-with': (c, a) => xpString(a[0](c)).startsWith(xpString(a[1](
+		c))),
+	contains: (c, a) => xpString(a[0](c)).includes(xpString(a[1](c))),
+	'substring-before': (c, a) => {
+		const s = xpString(a[0](c)), i = s.indexOf(xpString(a[1](c)));
+		return i < 0 ? '' : s.slice(0, i);
+	},
+	'substring-after': (c, a) => {
+		const s = xpString(a[0](c)), t = xpString(a[1](c)),
+			i = s.indexOf(t);
+		return i < 0 ? '' : s.slice(i + t.length);
+	},
+	substring: (c, a) => {
+		const from = Math.round(xpNumber(a[1](c))), to = a.length > 2 ?
+			from + Math.round(xpNumber(a[2](c))) : Infinity;
+		return list(xpString(a[0](c))).filter((x, i) => i + 1 >= from &&
+			i + 1 < to).join('');
+	},
+	'string-length': (c, a) => list(xpString(xpFirst(c, a))).length,
+	'normalize-space': (c, a) => xpString(xpFirst(c, a)).trim().replace(
+		/[ \t\r\n]+/g, ' '),
+	translate: (c, a) => {
+		const from = list(xpString(a[1](c))), to = list(xpString(a[2](
+			c)));
+		return list(xpString(a[0](c))).map(x => from.includes(x) ? to[
+			from.indexOf(x)] ?? '' : x).join('');
+	},
+	boolean: (c, a) => xpBool(a[0](c)),
+	not: (c, a) => !xpBool(a[0](c)),
+	true: () => true,
+	false: () => false,
+	lang: (c, a) => {
+		const n = c.n.nodeType === 1 ? c.n : c.n.parentNode, l = n
+			?.closest?.('[lang]')?.getAttribute('lang')
+			.toLowerCase(), w = xpString(a[0](c)).toLowerCase();
+		return l === w || !!l?.startsWith(w + '-');
+	},
+	number: (c, a) => xpNumber(xpFirst(c, a)),
+	sum: (c, a) => a[0](c).reduce((s, n) => s + xpNumber([n]), 0),
+	floor: (c, a) => Math.floor(xpNumber(a[0](c))),
+	ceiling: (c, a) => Math.ceil(xpNumber(a[0](c))),
+	round: (c, a) => Math.round(xpNumber(a[0](c))),
+};
+// Makes a function of an expression.
+function xpRead(s) {
+	const wrong = () => {
+		throw new DOMException(`'${s}' is not a valid XPath expression.`,
+			'SyntaxError');
+	};
+	const word = /\s*(?:(\d+\.?\d*|\.\d+)|("[^"]*"|'[^']*')|(\/\/|::|\.\.|!=|<=|>=|[()[\].@,/|+\-=<>*$])|((?:[\p{L}_][\p{L}\p{N}._-]*:)?(?:[\p{L}_][\p{L}\p{N}._-]*|\*)))/uy;
+	const all = [];
+	let at = 0;
+	for (;;) {
+		word.lastIndex = at;
+		const m = word.exec(s);
+		if (!m)
+			break;
+		at = word.lastIndex;
+		const was = all[all.length - 1];
+		const t = m[1] ? ['n', +m[1]] : m[2] ? ['s', m[2].slice(1, -1)]
+			: m[3] ? ['o', m[3]] : ['w', m[4]];
+		// * and "and" are operators if something's before them.
+		if (was && !(was[0] === 'o' && !['.', '..', ')', ']', '*'].includes(
+			was[1])) && was[0] !== 'x') {
+			if (t[0] === 'w' && ['and', 'or', 'div', 'mod'].includes(
+				t[1]) || t[1] === '*' && t[0] === 'o')
+				t[0] = 'x';
+		}
+		all.push(t);
+	}
+	if (s.slice(at).trim())
+		wrong();
+	let i = 0;
+	const is = (v, kind = 'o') => all[i]?.[0] === kind && all[i][1] === v;
+	const take = (v, kind) => is(v, kind) && !!++i;
+	const want = v => { if (!take(v)) wrong(); };
+	const both = (ops, next, make) => () => {
+		let a = next();
+		for (;;) {
+			const op = ops.find(([v, k]) => is(v, k));
+			if (!op)
+				return a;
+			i++;
+			const x = a, y = next();
+			a = make(op[0], x, y);
+		}
+	};
+	const TYPES = { node: 0, text: 3, comment: 8,
+		'processing-instruction': 7 };
+	function step() {
+		if (take('.'))
+			return n => [n];
+		if (take('..'))
+			return XP_AXES.parent;
+		let axis = 'child', test;
+		if (take('@'))
+			axis = 'attribute';
+		else if (all[i + 1]?.[1] === '::') {
+			axis = all[i][1];
+			i += 2;
+		}
+		const go = own(XP_AXES, axis) ? XP_AXES[axis] : wrong();
+		const main = axis === 'attribute' ? 2 : 1;
+		const t = all[i++] ?? wrong();
+		if (t[1] === '*' && t[0] !== 's')
+			test = n => n.nodeType === main;
+		else if (t[0] !== 'w')
+			wrong();
+		else if (is('(') && own(TYPES, t[1])) {
+			i++;
+			const name = all[i]?.[0] === 's' ? all[i++][1] : null;
+			want(')');
+			const type = TYPES[t[1]];
+			test = n => (!type || n.nodeType === type || type === 3
+				&& n.nodeType === 4) && (name === null ||
+				n.nodeName === name);
+		} else {
+			const [pre, name] = t[1].includes(':') ? t[1].split(':')
+				: [null, t[1]], low = name.toLowerCase();
+			test = n => n.nodeType === main && (pre === null ?
+				n.nodeName === name || n instanceof HTMLElement
+				&& n.localName === low || main === 2 && n.name
+				=== low : n.prefix === pre || pre === 'svg' && n
+				.namespaceURI?.endsWith('svg')) && (pre === null
+				|| name === '*' || n.localName === name);
+		}
+		const tests = some();
+		return n => tests.reduce(sift, go(n).filter(test));
+	}
+	const sift = (l, f) => l.filter((n, k) => {
+		const v = f({ n, at: k + 1, size: l.length });
+		return typeof v === 'number' ? v === k + 1 : xpBool(v);
+	});
+	function some() {
+		const l = [];
+		while (take('[')) {
+			l.push(or());
+			want(']');
+		}
+		return l;
+	}
+	const starts = () => all[i] && (all[i][0] === 'w' || all[i][0] === 'o'
+		&& ['.', '..', '@', '*'].includes(all[i][1]));
+	function steps(from) {
+		const l = [];
+		for (;;) {
+			const f = step();
+			l.push(f);
+			if (take('//'))
+				l.push(XP_AXES['descendant-or-self']);
+			else if (!take('/'))
+				break;
+		}
+		return c => l.reduce((set, f) => xpOrder(set.flatMap(f)),
+			from(c));
+	}
+	function path() {
+		const top = c => {
+			let n = c.n.ownerElement ?? c.n;
+			while (n.parentNode)
+				n = n.parentNode;
+			return [n];
+		};
+		if (take('//'))
+			return steps(c => XP_AXES['descendant-or-self'](top(c)[
+				0]));
+		if (take('/'))
+			return starts() ? steps(top) : top;
+		const t = all[i] ?? wrong();
+		let f = null;
+		if (t[0] === 'n' || t[0] === 's') {
+			i++;
+			f = () => t[1];
+		} else if (take('(')) {
+			f = or();
+			want(')');
+		} else if (t[0] === 'w' && all[i + 1]?.[1] === '(' && all[i +
+			1][0] === 'o' && !own(TYPES, t[1])) {
+			if (!own(XP_CALLS, t[1]))
+				wrong();
+			i += 2;
+			const a = [];
+			while (!is(')')) {
+				a.push(or());
+				if (!take(','))
+					break;
+			}
+			want(')');
+			f = c => XP_CALLS[t[1]](c, a);
+		}
+		if (!f)
+			return starts() ? steps(c => [c.n]) : wrong();
+		const tests = some(), base = f;
+		if (tests.length)
+			f = c => tests.reduce(sift, base(c));
+		if (take('//')) {
+			const g = f;
+			return steps(c => g(c).flatMap(XP_AXES[
+				'descendant-or-self']));
+		}
+		return take('/') ? steps(f) : f;
+	}
+	const union = both([['|', 'o']], path, (o, a, b) => c => xpOrder([...a(
+		c), ...b(c)]));
+	const minus = () => {
+		if (!take('-'))
+			return union();
+		const f = minus();
+		return c => -xpNumber(f(c));
+	};
+	const times = both([['*', 'x'], ['div', 'x'], ['mod', 'x']], minus,
+		(o, a, b) => c => {
+			const x = xpNumber(a(c)), y = xpNumber(b(c));
+			return o === '*' ? x * y : o === 'div' ? x / y : x % y;
+		});
+	const plus = both([['+', 'o'], ['-', 'o']], times, (o, a, b) => c => o
+		=== '+' ? xpNumber(a(c)) + xpNumber(b(c)) : xpNumber(a(c)) -
+		xpNumber(b(c)));
+	const than = both([['<', 'o'], ['>', 'o'], ['<=', 'o'], ['>=', 'o']],
+		plus, (o, a, b) => c => xpSame(o, a(c), b(c)));
+	const equals = both([['=', 'o'], ['!=', 'o']], than, (o, a, b) => c =>
+		xpSame(o, a(c), b(c)));
+	const and = both([['and', 'x']], equals, (o, a, b) => c => xpBool(a(c))
+		&& xpBool(b(c)));
+	const or = both([['or', 'x']], and, (o, a, b) => c => xpBool(a(c)) ||
+		xpBool(b(c)));
+	const f = or();
+	if (i < all.length)
+		wrong();
+	return f;
+}
+class XPathResult {
+	#v; #i = 0;
+	constructor(v, type) {
+		if (type === undefined)
+			throw new TypeError('Illegal constructor');
+		const natural = isArray(v) ? 4 : typeof v === 'number' ? 1 :
+			typeof v === 'string' ? 2 : 3;
+		this.resultType = type || natural;
+		if (this.resultType > 3 && !isArray(v))
+			throw new TypeError(
+				"The result can't be made into nodes.");
+		this.#v = v;
+	}
+	#only(ok) {
+		if (!ok)
+			throw new TypeError('The result is of another type.');
+		return this.#v;
+	}
+	get numberValue() { return xpNumber(this.#only(this.resultType === 1)); }
+	get stringValue() { return xpString(this.#only(this.resultType === 2)); }
+	get booleanValue() { return xpBool(this.#only(this.resultType === 3)); }
+	get singleNodeValue() { return this.#only(this.resultType > 7)[0] ??
+		null; }
+	get snapshotLength() { return this.#only(this.resultType === 6 || this
+		.resultType === 7).length; }
+	get invalidIteratorState() { return false; }
+	snapshotItem(i) { return this.#only(this.resultType === 6 || this
+		.resultType === 7)[i] ?? null; }
+	iterateNext() { return this.#only(this.resultType === 4 || this
+		.resultType === 5)[this.#i++] ?? null; }
+}
+['ANY', 'NUMBER', 'STRING', 'BOOLEAN', 'UNORDERED_NODE_ITERATOR',
+	'ORDERED_NODE_ITERATOR', 'UNORDERED_NODE_SNAPSHOT',
+	'ORDERED_NODE_SNAPSHOT', 'ANY_UNORDERED_NODE', 'FIRST_ORDERED_NODE']
+	.forEach((k, i) => {
+		for (const o of [XPathResult, XPathResult.prototype])
+			defineProperty(o, k + '_TYPE', { value: i, enumerable:
+				true });
+	});
+class XPathExpression {
+	#f;
+	constructor(f) { this.#f = f; }
+	evaluate(n, type = 0) {
+		return new XPathResult(this.#f({ n, at: 1, size: 1 }), type);
+	}
+}
+class XPathEvaluator {
+	createExpression(s) { return new XPathExpression(xpRead(text(s))); }
+	createNSResolver(n) { return n; }
+	evaluate(s, n, names, type) {
+		return this.createExpression(s).evaluate(n, type);
+	}
+}
+give(XPathResult, XPathExpression, XPathEvaluator);
+for (const k of ['createExpression', 'createNSResolver', 'evaluate'])
+	Document.prototype[k] = XPathEvaluator.prototype[k];
 
 // ---- Watching for changes ----
 

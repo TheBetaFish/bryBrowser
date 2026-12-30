@@ -1371,7 +1371,7 @@ page_flush(struct page *p, bool layout)
 	if (p->doc == NULL || (!p->need_style && !p->need_layout && p->layout !=
 	    NULL))
 		return;
-	if (p->need_style || p->layout == NULL) {
+	if (p->need_style || (p->layout == NULL && !p->need_layout)) {
 		style(p);
 		p->need_style = false;
 		p->need_layout = p->stale = true;
@@ -1966,19 +1966,31 @@ page_field(struct page *p, struct node *n)
 	struct node *s = n->tag == TAG_textarea ? n : node_up(n, TAG_select),
 	    *o;
 	struct field *f;
+	bool there = false, several;
 
 	if (s == NULL || s->field == NULL)
 		return;
 	f = s->field;
+	several = node_attr(s, "multiple") != NULL;
 	if (s->tag == TAG_textarea) {
 		if (!f->changed)
 			field_free(s);
 		return;
 	}
-	for (o = option_next(s, NULL); o != NULL && o != f->option; o =
-	    option_next(s, o))
-		;
-	if (o == NULL)
+	for (o = option_next(s, NULL); o != NULL; o = option_next(s, o)) {
+		there = there || o == f->option;
+		if (o->listed ? !o->picked || several : node_attr(o, "selected")
+		    == NULL) {
+			o->listed = true;
+			continue;
+		}
+		o->listed = there = true;
+		o->picked = false;
+		option_pick(s, o, true);
+	}
+	if (!there && several)
+		f->option = NULL;	/* it's only the first of them */
+	else if (!there)
 		field_free(s);
 	(void)p;
 }
@@ -2035,10 +2047,7 @@ page_attr(struct page *p, struct node *n, const char *name, const char *was)
 		s = node_up(n, TAG_select);
 		if (s != NULL && s->field != NULL && strcmp(name, "selected") ==
 		    0) {
-			if (v != NULL)
-				s->field->option = n;
-			else if (s->field->option == n)
-				field_free(s);
+			option_pick(s, n, v != NULL);
 		}
 		break;
 	default:

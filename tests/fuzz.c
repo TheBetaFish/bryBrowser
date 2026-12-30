@@ -7,6 +7,7 @@
 #include "../src/page.h"
 #include "../src/paint.h"
 #include "../src/picture.h"
+#include "../src/world.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -40,6 +41,16 @@ static const char *const bits[] = {
 	"&#x110000;", "&amp", "\xff\xfe", "\xe2\x80", "<use href='#a'>",
 	"<g id=a mask='url(#a)'>", "<details>", "<br>", "<li>", "<ol start=-9>",
 	"999999999999", "translate:50% 50%;", "white-space:pre;", "\0",
+	"transform:rotate(9deg);", "transform:scale(0);", "filter:blur(2px);",
+	"transform:perspective(1px) rotateY(80deg);", "scale:1e9;",
+	"clip-path:polygon(0 0,9px 9px);", "clip-path:circle();",
+	"filter:drop-shadow(1px 1px);", "animation:a 1s infinite;",
+	"animation:a 1ms,b 2s;", "transition:all 1s;", "@keyframes a{",
+	"from{left:0}", "to{width:9px;transform:rotate(1turn)}", ":hover{",
+	"backface-visibility:hidden;", "<script>", "</script>",
+	"document.body.innerHTML=''", ".remove()", ".append(document.body)",
+	"null", "[]", "()=>", "new Map", ".parentNode", "arguments",
+	".getBoundingClientRect()", ".cloneNode(true)", "gc()",
 };
 
 static char *
@@ -106,7 +117,7 @@ as_page(const char *data, size_t n)
 	struct page *p = page_new();
 	struct request r = { 0 };
 	struct image im = { 0 };
-	int64_t t;
+	int64_t now;
 	int i;
 
 	(void)styles;
@@ -120,14 +131,25 @@ as_page(const char *data, size_t n)
 	p->loading = &r;
 	page_got(&r, &p, 1);
 	for (i = 0; i < 3; i++) {
-		t = now_ms() + 100000 * i;
-		page_ready(p, t);
+		now = now_ms() + 100000 * i;
+		page_ready(p, now);
 	}
 	im.w = im.stride = 320;
 	im.h = 400;
 	im.px = calloc((size_t)im.w * (size_t)im.h, 4);
 	page_draw(p, &im, true, true);
 	page_scroll(p, 0, (float)roll(3000));
+	for (i = 0; i < 5; i++) {
+		struct sight s = { .l = p->layout, .x = p->x, .y = p->y };
+		struct item *t = p->layout != NULL ? paint_at(&s, (float)roll(
+		    300), (float)roll(400)) : NULL;
+		struct node *n = t != NULL ? t->box->node : NULL;
+
+		page_over(p, n);
+		if (roll(2) == 0)
+			page_press(p, n);
+		page_ready(p, now_ms() + 1000 * i);
+	}
 	page_find(p, "a");
 	page_draw(p, &im, true, true);
 	free(im.px);
@@ -145,6 +167,7 @@ main(int argc, char **argv)
 	state = strtoull(argv[1], NULL, 10) * 7919 + 1;
 	rounds = atol(argv[2]);
 	about.accent = 0xff3b76d6;
+	world_base(__builtin_frame_address(0));
 	for (i = 0; i < rounds; i++)
 		for (k = 3; k < argc; k++) {
 			FILE *f = fopen(argv[k], "rb");

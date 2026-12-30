@@ -32,6 +32,8 @@ struct parser {
 	int nformat;
 	struct node *form;
 	bool in_head;		/* nothing of the body has come yet */
+	enum { AT_START, AT_HTML, AT_HEAD, AT_NECK, AT_BODY, AT_FEET, AT_END }
+	    where;		/* for comments and spaces */
 	bool part;		/* it's for the inside of an element */
 	bool skip_newline;
 };
@@ -361,6 +363,7 @@ body_begin(struct parser *s)
 	struct doc *d = s->d;
 
 	s->in_head = false;
+	s->where = AT_BODY;
 	if (d->body == NULL) {
 		d->body = element(s, TAG_body, tag_words[TAG_body]);
 		append(d->html, d->body);
@@ -556,6 +559,19 @@ text_add(struct parser *s, const char *p, const char *end, bool raw)
 	}
 	for (q = p; q < end && blank; q++)
 		blank = is_space(*q);
+	if (p < end && blank && s->in_head && s->d->scripts && now(s) ==
+	    s->d->html && (s->where == AT_HEAD || s->where == AT_NECK)) {
+		struct node *in = s->where == AT_HEAD ? s->d->head :
+		    s->d->html;
+
+		n = node_new(s->d, NODE_TEXT);
+		n->text = arena_text(&s->d->arena, p, n->text_len = (size_t)
+		    (end - p));
+		append(in, n);
+		return;
+	}
+	if (!blank && s->where > AT_BODY)
+		s->where = AT_BODY;
 	if (p == end || (blank && (s->in_head || now(s) == s->d->html)) ||
 	    (blank && between_cells(s)))
 		return;
@@ -727,8 +743,13 @@ end_tag(struct parser *s, enum tag t, const char *name)
 
 	switch (t) {
 	case TAG_html: case TAG_body:
-		return;		/* there may be more after it anyway */
+		/* There may be more after it anyway. */
+		if (s->where >= AT_BODY)
+			s->where = t == TAG_html ? AT_END : AT_FEET;
+		return;
 	case TAG_head:
+		if (s->where < AT_NECK)
+			s->where = AT_NECK;
 		return;
 	case TAG_p:
 		if (in_scope(s, TAG_p) < 0) {
@@ -923,10 +944,18 @@ start_tag(struct parser *s, struct node *n, bool closed)
 		return;
 	if (t == TAG_html) {
 		merge(s, s->d->html, n);
+		if (s->where == AT_START)
+			s->where = AT_HTML;
 		return;
 	}
-	if (t == TAG_head)
+	if (s->where < AT_HEAD)
+		s->where = AT_HEAD;
+	else if (s->where > AT_BODY)
+		s->where = AT_BODY;
+	if (t == TAG_head) {
+		merge(s, s->d->head, n);
 		return;
+	}
 	if (t == TAG_body) {
 		if (s->in_head)
 			body_begin(s);
@@ -1221,6 +1250,22 @@ finish(struct parser *s)
 }
 
 static void
+comment_add(struct parser *s, struct node *n)
+{
+	struct doc *d = s->d;
+
+	if (s->part || now(s) != (s->in_head ? d->html : d->body))
+		append(now(s), n);
+	else if (s->where == AT_START)
+		insert_before(d->html, n);
+	else if (s->where == AT_HTML)
+		insert_before(d->head, n);
+	else
+		append(s->where == AT_HEAD ? d->head : s->where == AT_BODY ?
+		    now(s) : s->where == AT_END ? d->root : d->html, n);
+}
+
+static void
 parse(struct parser *s, const char *p, const char *end)
 {
 	struct doc *d = s->d;
@@ -1256,14 +1301,14 @@ parse(struct parser *s, const char *p, const char *end)
 				    '-') || (p[-1] == '!' && p[-2] == '-' &&
 				    p[-3] == '-')))
 					break;
-			if (d->scripts && !s->in_head) {
+			if (d->scripts) {
 				n = node_new(d, NODE_COMMENT);
 				q = p < end ? p - (p[-1] == '!' ? 3 : 2) : p;
 				n->text_len = q > from ? (size_t)(q - from) :
 				    0;
 				n->text = arena_text(&d->arena, from,
 				    n->text_len);
-				append(now(s), n);
+				comment_add(s, n);
 			}
 			p++;
 			continue;
