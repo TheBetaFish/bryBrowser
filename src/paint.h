@@ -53,6 +53,7 @@ struct sight {
 	struct places *places;	/* out, or NULL: no holes */
 	struct holes *holes;	/* those of the part that's drawn now */
 	bool clear;		/* without white below it */
+	bool bare;		/* no backgrounds, and dark letters: for paper */
 };
 
 void paint(struct image *im, struct sight *s);

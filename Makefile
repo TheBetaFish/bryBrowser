@@ -20,13 +20,13 @@ OBJS	= src/base.o src/url.o src/inflate.o src/net.o src/shelf.o src/h2.o src/soc
 	  src/layout.o src/lines.o src/flex.o src/grid.o src/table.o src/font.o \
 	  src/edit.o src/paint.o src/page.o src/choose.o src/jsdom.o src/world.o src/motion.o src/canvas.o \
 	  src/keeper.o src/wire.o src/cell.o src/cookies.o src/fetch.o \
-	  src/recall.o src/ads.o src/logins.o src/own.o src/view.o src/tab.o src/kin.o src/vault.o src/inner.o $(JS)
+	  src/recall.o src/ads.o src/logins.o src/pack.o src/pdf.o src/print.o src/own.o src/view.o src/tab.o src/kin.o src/vault.o src/inner.o $(JS)
 HDRS	= src/base.h src/cert.h src/colors.h src/crypto.h src/css.h src/cssint.h \
 	  src/curves.h src/dom.h src/edit.h src/entities.h src/font.h src/keeper.h src/letters.h src/typeface.h src/layout.h src/layoutint.h \
 	  src/net.h src/shelf.h src/h2.h src/page.h src/paint.h src/picture.h src/roots.h src/shape.h \
 	  src/js.h src/jsint.h src/tls.h src/unicode.h src/usual.h src/webptab.h \
 	  src/canvas.h src/choose.h src/jsdom.h src/motion.h src/web.h src/world.h src/wire.h src/cell.h src/zone.h \
-	  src/cookies.h src/fetch.h src/recall.h src/ads.h src/logins.h src/own.h src/tab.h src/view.h \
+	  src/cookies.h src/fetch.h src/recall.h src/ads.h src/logins.h src/pack.h src/pdf.h src/print.h src/own.h src/tab.h src/view.h \
 	  src/kin.h src/vault.h src/inner.h src/netint.h src/sock.h
 
 all: bryBrowser
@@ -49,10 +49,12 @@ src/web.h: src/web.js
 
 # Python 3 and the openssl program are only needed for the tests.
 check: bryBrowser tests/try tests/js tests/lock tests/keep tests/shelf \
-	    tests/ads
+	    tests/ads tests/pack
 	tests/lock
 	tests/keep
 	tests/ads
+	tests/pack
+	tests/print.py ./bryBrowser
 	tests/js tests/engine.js
 	sh tests/pages.sh ./bryBrowser
 	sh tests/scripts.sh ./bryBrowser
@@ -76,6 +78,9 @@ tests/keep: tests/keep.c $(OBJS)
 
 tests/ads: tests/ads.c $(OBJS)
 	$(CC) $(FLAGS) -o $@ tests/ads.c $(OBJS) $(LIBS)
+
+tests/pack: tests/pack.c $(OBJS)
+	$(CC) $(FLAGS) -o $@ tests/pack.c $(OBJS) $(LIBS)
 
 tests/shelf: tests/shelf.c $(OBJS)
 	$(CC) $(FLAGS) -o $@ tests/shelf.c $(OBJS) $(LIBS)

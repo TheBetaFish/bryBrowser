@@ -7,6 +7,7 @@
 #include "../src/layout.h"
 #include "../src/page.h"
 #include "../src/paint.h"
+#include "../src/print.h"
 #include "../src/picture.h"
 #include "../src/typeface.h"
 #include "../src/world.h"
@@ -138,6 +139,12 @@ any(const struct node *n)
 }
 
 static void
+no_paper(const void *data, size_t n)
+{
+	(void)data, (void)n;
+}
+
+static void
 as_page(const char *data, size_t n)
 {
 	static struct places places = { .there = any };
@@ -180,6 +187,17 @@ as_page(const char *data, size_t n)
 	}
 	page_find(p, "a");
 	page_draw(p, &im, true, true, &places);
+	if (roll(6) == 0 && p->doc != NULL) {
+		struct paper paper = { 200 + (float)roll(300), 200 + (float)
+		    roll(300), roll(2) == 0 };
+
+		print_begin(p, &paper);
+		page_ready(p, now_ms());
+		if (p->layout == NULL || p->layout->h < 10 * p->h)
+			print_do(p, &paper, no_paper);
+		print_end(p);
+		page_draw(p, &im, true, true, &places);
+	}
 	wire_empty(&to);
 	free(im.px);
 	page_free(p);

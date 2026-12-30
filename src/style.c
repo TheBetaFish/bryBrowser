@@ -566,7 +566,7 @@ css_length_in(const struct style *st, const struct surround *around,
 	return true;
 }
 
-static struct surround last_around = { 1000, 800, 1, false };
+static struct surround last_around = { 1000, 800, 1, false, false };
 
 bool
 css_length(const struct style *st, struct span s, struct len *l)
@@ -658,7 +658,7 @@ color_numbers(struct span in, float *v, bool *pct)
 			continue;
 		}
 		if (is_alpha(*p)) {
-			struct surround one = { 100, 100, 1, false };
+			struct surround one = { 100, 100, 1, false, false };
 			struct style st = { .font_size = 16 };
 			struct value x;
 			const char *q = css_scan(p, end, " ,/");
@@ -926,7 +926,7 @@ css_gradient(const struct style *st, struct span s, struct gradient *g)
 		if (!span_next(&rest, &one, ' '))
 			continue;
 		if (first) {
-			struct surround a = { 100, 100, 1, false };
+			struct surround a = { 100, 100, 1, false, false };
 			struct value v;
 
 			first = false;
@@ -2389,6 +2389,16 @@ static const struct prop props[] = {
 	    "upper-latin lower-roman upper-roman"),
 	WORD("list-style-position", list_place, true, "inside outside"),
 	PARTS("list-style", call_list, "list-style-position list-style-type"),
+	WORD("break-before", break_before, false, "auto avoid avoid-page always "
+	    "all page left right recto verso"),
+	WORD("page-break-before", break_before, false, "auto avoid always left "
+	    "right"),
+	WORD("break-after", break_after, false, "auto avoid avoid-page always "
+	    "all page left right recto verso"),
+	WORD("page-break-after", break_after, false, "auto avoid always left "
+	    "right"),
+	WORD("break-inside", break_inside, false, "auto avoid avoid-page"),
+	WORD("page-break-inside", break_inside, false, "auto avoid"),
 	WORD("box-sizing", box_sizing, false, "content-box border-box"),
 	WORD("flex-direction", flex_direction, false,
 	    "row row-reverse column column-reverse"),
@@ -2927,7 +2937,7 @@ set(struct ctx *c, int prop, struct span v)
 bool
 css_font(const char *text, struct style *to)
 {
-	struct surround around = { 1000, 800, 1, false };
+	struct surround around = { 1000, 800, 1, false, false };
 	struct arena a = { 0 };
 	struct ctx c = { .around = &around, .a = &a, .st = to, .parent =
 	    &first_style, .root_size = 16 };
@@ -2949,7 +2959,7 @@ css_font(const char *text, struct style *to)
 bool
 css_knows(const char *name, struct span value)
 {
-	struct surround around = { 1000, 800, 1, false };
+	struct surround around = { 1000, 800, 1, false, false };
 	struct arena a = { 0 };
 	struct style st;
 	struct ctx c = { .around = &around, .a = &a, .st = &st, .parent =
@@ -3609,7 +3619,8 @@ all_new(struct kept *k, const struct doc *d, struct sheet *const *sheets, int n,
 
 	all = k->usual == NULL || k->around.width != around->width ||
 	    k->around.height != around->height || k->around.zoom !=
-	    around->zoom || k->around.dark != around->dark || k->d != d ||
+	    around->zoom || k->around.dark != around->dark ||
+	    k->around.print != around->print || k->d != d ||
 	    k->dark != dark || strcmp(k->base, d->base) != 0 || k->a.total >
 	    k->size * 3 + (1 << 20);
 	/* There may be new ones between the others, as long as those are still

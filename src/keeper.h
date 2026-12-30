@@ -36,6 +36,9 @@ bool keeper_visit(char **url, struct buf *data);
 
 /* Write a new file in ~/Downloads. Returns the name that it got, or NULL and
  * errno. The caller frees it. */
+/* The first of these is only true if there's something that can print. */
+bool keeper_prints(void);
+bool keeper_print(const char *title, const void *data, size_t n);
 char *keeper_download(const char *name, const void *data, size_t n);
 /* A name that can't do any harm: no folders, no dots in front */
 char *keeper_name(const char *name);

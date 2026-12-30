@@ -283,6 +283,7 @@ help_page(struct buf *b)
 		    "as it was" },
 		{ "Ctrl+D", "Add a bookmark, or remove it" },
 		{ "Ctrl+S, Ctrl+U", "Save the page, show its source" },
+		{ "Ctrl+P", "Print it, or make a PDF file" },
 		{ "Tab, Enter", "Go to the next link or field, use "
 		    "it" },
 	};
@@ -297,8 +298,8 @@ help_page(struct buf *b)
 	    "stay signed in. It's all on this computer, and <a "
 	    "href=about:forget>you can make it forget</a>. The tabs only open "
 	    "again if that's checked in the menu.<h2>What it can't do yet</h2>"
-	    "<p>There's no video or sound, and there are no frames, 3D "
-	    "graphics or AVIF pictures. Pages that need a lot of JavaScript "
+	    "<p>There's no video or sound, and there are no 3D graphics "
+	    "or AVIF pictures. Pages that need a lot of JavaScript "
 	    "are slow.<h2>About</h2><p>This is bryBrowser " VERSION ", a "
 	    "browser for the bryairBSD desktop, written from scratch.");
 }

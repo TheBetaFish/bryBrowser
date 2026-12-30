@@ -1493,6 +1493,12 @@ hear(struct tab *t, struct msg *m)
 		tabs.notice(text);
 		free(text);
 		break;
+	case FROM_PRINT:
+		/* It's busy, but not stuck. */
+		if (t->pinged != 0)
+			t->pinged = now_ms();
+		/* FALLTHROUGH */
+	case FROM_PAPER:
 	case FROM_LOGIN:		/* It can be a while after the click. */
 		if (tabs.dump < 0)
 			tabs.hear(t, m->what, r);

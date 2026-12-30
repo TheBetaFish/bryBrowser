@@ -41,7 +41,7 @@ enum command {
 	CMD_QUIT, CMD_LINK_TAB, CMD_LINK_PRIVATE, CMD_LINK_COPY, CMD_LINK_SAVE, CMD_PIC_TAB,
 	CMD_PIC_SAVE, CMD_COPY, CMD_PASTE, CMD_CUT, CMD_ALL, CMD_SEARCH,
 	CMD_SCRIPTS, CMD_COMPAT, CMD_FRESH, CMD_PRIVATE, CMD_ADS, CMD_PASSWORDS,
-	CMD_FILL,
+	CMD_FILL, CMD_PRINT,
 	/* From here on they're about the page that the menu was for. */
 	CMD_MORE,
 	CMD_OPTION = 1000,		/* and those of the page's <select> */
@@ -72,13 +72,20 @@ static struct {
 /* A small one over the page, that asks something about signing in. It takes
  * nothing away from what the user was about to do. */
 static struct {
-	enum { CARD_NONE, CARD_SAVE, CARD_FILL, CARD_SHUT } kind;
+	enum { CARD_NONE, CARD_SAVE, CARD_FILL, CARD_SHUT,
+	    CARD_PRINT } kind;
 	int tab, cell;
 	int64_t since;
 	char *origin, *name, *word;
 	int who[5], n;			/* logins to choose from */
 	unsigned turn;			/* they're still the same */
 } card;
+static struct {
+	bool sideways, busy, to_printer;
+	int cell;
+	char *title;
+	struct buf file;
+} paper;
 enum { CARD_W = 330, CARD_ROW = 34, CARD_LONG = 120000 };
 
 /* alert(), confirm() or prompt(), in a window of its own */
@@ -546,7 +553,8 @@ card_place(void)
 	int w = CARD_W < v.w - 40 ? CARD_W : v.w - 40;
 
 	return (struct area){ v.w - w - 22, v.y + 10, w, card.kind ==
-	    CARD_FILL ? 40 + card.n * CARD_ROW + 6 : 100 };
+	    CARD_FILL ? 40 + card.n * CARD_ROW + 6 : card.kind == CARD_PRINT ?
+	    40 + 4 * CARD_ROW + 10 : 100 };
 }
 
 /* Its buttons; the last one is the X in the corner. False: there's none */
@@ -559,6 +567,31 @@ card_button(int i, struct area *a, const char **text)
 	int n = card.kind == CARD_SAVE ? 3 : card.kind == CARD_SHUT ? 2 :
 	    card.n, w = (c.w - 24 - 8 * (n - 1)) / (n > 0 ? n : 1);
 
+	if (card.kind == CARD_PRINT) {
+		static char row[3][40];
+		bool both = keeper_prints();
+
+		n = both ? 5 : 4;
+		snprintf(row[0], sizeof(row[0]), "Paper: %s", settings.letter ?
+		    "Letter" : "A4");
+		snprintf(row[1], sizeof(row[1]), "Sideways: %s", paper.sideways
+		    ? "yes" : "no");
+		snprintf(row[2], sizeof(row[2]), "Backgrounds: %s",
+		    settings.backs ? "yes" : "no");
+		if (i < 3) {
+			*a = (struct area){ c.x + 12, c.y + 38 + i * CARD_ROW,
+			    c.w - 24, CARD_ROW - 6 };
+			*text = row[i];
+			return true;
+		}
+		w = both ? (c.w - 32) / 2 : c.w - 24;
+		if (i < n) {
+			*a = (struct area){ c.x + 12 + (i - 3) * (w + 8), c.y +
+			    44 + 3 * CARD_ROW, w, 30 };
+			*text = i == 3 ? "Save as PDF" : "Print";
+			return true;
+		}
+	}
 	if (i > n || card.kind == CARD_NONE)
 		return false;
 	*text = "";
@@ -586,7 +619,8 @@ draw_card(struct image *im)
 {
 	const struct bde_look *l = &ui.look;
 	struct area c = card_place(), a;
-	const char *text, *host = strstr(card.origin, "//");
+	const char *text, *host = card.origin != NULL ? strstr(card.origin,
+	    "//") : NULL;
 	struct style bold = bar_style;
 	char *line;
 	int i;
@@ -597,13 +631,14 @@ draw_card(struct image *im)
 	bde_round(bde(im), c.x, c.y, c.w, c.h, corner(8), l->paper, l->paper);
 	bde_outline(bde(im), c.x, c.y, c.w, c.h, corner(8), 1, l->line);
 	bold.bold = true;
-	line = card.kind == CARD_FILL ? xprintf("Sign in to %s as", host) :
+	line = card.kind == CARD_PRINT ? xstrdup("Print this page") : card.kind
+	    == CARD_FILL ? xprintf("Sign in to %s as", host) :
 	    xstrdup(card.kind == CARD_SHUT ? "Your passwords are locked" :
 	    login_find(card.origin, card.name) >= 0 ? "Change the saved "
 	    "password?" : "Save this password?");
 	label(im, c.x + 14, c.y + 24, c.w - 50, line, &bold, l->ink);
 	free(line);
-	if (card.kind != CARD_FILL) {
+	if (card.kind != CARD_FILL && card.kind != CARD_PRINT) {
 		line = card.kind == CARD_SHUT ? xprintf("for %s", host) :
 		    *card.name != '\0' ? xprintf("%s at %s", card.name, host) :
 		    xprintf("at %s", host);
@@ -624,8 +659,8 @@ draw_card(struct image *im)
 			}
 			bde_button(bde(im), l, a.x, a.y, a.w, a.h, more != NULL
 			    ? more : *text != '\0' ? text : "(no name)",
-			    ui.hot == HOT_CARD + 1 + i, i == 0 && card.kind !=
-			    CARD_FILL);
+			    ui.hot == HOT_CARD + 1 + i, card.kind == CARD_PRINT ?
+			    i == 3 : i == 0 && card.kind != CARD_FILL);
 			free(more);
 			continue;
 		}
@@ -722,6 +757,88 @@ card_hear(struct tab *t, int what, struct reader *r)
 		card_drop();
 }
 
+/* The card for printing. The cell is the page's, or a frame's that asked. */
+static void
+card_print(int cell)
+{
+	if (paper.busy)
+		return;
+	card_drop();
+	card.kind = CARD_PRINT;
+	card.tab = tab()->id;
+	card.cell = cell;
+	card.since = now_ms();
+}
+
+static void
+print_start(struct tab *t, bool to_printer)
+{
+	const char *title = tab_top(t)->title;
+	int w = settings.letter ? 612 : 595, h = settings.letter ? 792 : 842;
+	struct buf *b;
+
+	if (!t->live || paper.busy)
+		return;
+	b = wire_begin(&t->to, TO_PRINT);
+	put_int(b, paper.sideways ? h : w);
+	put_int(b, paper.sideways ? w : h);
+	put_int(b, settings.backs);
+	wire_end(&t->to);
+	paper.busy = true;
+	paper.to_printer = to_printer;
+	paper.cell = t->cell;
+	free(paper.title);
+	paper.title = xstrdup(title != NULL && *title != '\0' ? title : "page");
+	notice("Making the pages...");
+}
+
+static void
+print_stop(const char *why)
+{
+	paper.busy = false;
+	buf_free(&paper.file);
+	if (why != NULL)
+		notice(why);
+}
+
+/* A part of the file */
+static void
+print_hear(struct tab *t, struct reader *r)
+{
+	const char *p;
+	char *name, *got, *say;
+	size_t n;
+
+	get_int(r);
+	p = get_bytes(r, &n);
+	if (!paper.busy || t->cell != paper.cell || r->bad)
+		return;
+	if (n > 0) {
+		buf_add(&paper.file, p, n);
+		if (paper.file.n > (size_t)500 << 20)
+			print_stop("That's too much to print.");
+		return;
+	}
+	if (paper.file.n == 0) {
+		print_stop("The page changed meanwhile. Please try it again.");
+		return;
+	}
+	if (paper.to_printer)
+		say = keeper_print(paper.title, paper.file.p, paper.file.n) ?
+		    xstrdup("It's on its way to the printer.") :
+		    xprintf("It can't be printed: %s", strerror(errno));
+	else {
+		name = xprintf("%s.pdf", paper.title);
+		got = keeper_download(name, paper.file.p, paper.file.n);
+		say = got != NULL ? xprintf("Saved in Downloads: %s", got) :
+		    xprintf("It can't be saved: %s", strerror(errno));
+		free(got);
+		free(name);
+	}
+	print_stop(say);
+	free(say);
+}
+
 static void
 card_use(int i)
 {
@@ -737,6 +854,21 @@ card_use(int i)
 		return;
 	}
 	switch (card.kind) {
+	case CARD_PRINT:
+		if (i < 3) {
+			if (i == 0)
+				settings.letter = !settings.letter;
+			else if (i == 1)
+				paper.sideways = !paper.sideways;
+			else
+				settings.backs = !settings.backs;
+			settings_changed();
+			ui.draw = true;
+			return;
+		}
+		if (t != NULL)
+			print_start(t, i == 4);
+		break;
 	case CARD_SAVE:
 		if (i == 0 && logins_shut()) {
 			/* It's still here when they're unlocked. */
@@ -781,6 +913,8 @@ card_check(void)
 {
 	int i;
 
+	if (paper.busy && tab_of_cell(paper.cell) == NULL)
+		print_stop("The page is gone, so it can't be printed.");
 	if (card.kind == CARD_NONE)
 		return;
 	for (i = 0; i < tabs.n && tabs.tab[i]->id != card.tab; i++)
@@ -1019,7 +1153,13 @@ command(int c)
 	case CMD_PASSWORDS:
 		tab_new("about:passwords", true, NULL);
 		return;
+	case CMD_PRINT:
+		card_print(in->cell);
+		return;
 	case CMD_FILL:
+		in = tab_of_cell(ui.menu_tab);
+		if (in == NULL || tab_top(in) != t)
+			return;
 		tabs.acted = now_ms();
 		tab_do(in, DO_LOGIN);
 		return;
@@ -1123,15 +1263,13 @@ main_menu(void)
 		    settings.private, false },
 		{ "History", "Ctrl+H", CMD_HISTORY, settings.private, false },
 		{ "Sites and sign-ins", NULL, CMD_SITES, false, false },
-		{ "Fill in the password", NULL, CMD_FILL, !web || nlogins == 0,
-		    false },
 		{ "Passwords", NULL, CMD_PASSWORDS, settings.private, false },
 		{ NULL, NULL, 0, false, false },
+		{ "Print...", "Ctrl+P", CMD_PRINT, false, false },
 		{ "Find on this page", "Ctrl+F", CMD_FIND, false, false },
 		{ "Bigger", "Ctrl++", CMD_BIGGER, false, false },
 		{ "Smaller", "Ctrl+-", CMD_SMALLER, false, false },
 		{ "Normal size", "Ctrl+0", CMD_NORMAL, false, false },
-		{ NULL, NULL, 0, false, false },
 		{ "Save page", "Ctrl+S", CMD_SAVE, !web, false },
 		{ "Show source", "Ctrl+U", CMD_SOURCE, false, false },
 		{ "Run scripts", NULL, CMD_SCRIPTS, false, !settings.no_scripts },
@@ -1139,7 +1277,6 @@ main_menu(void)
 		    tab()->url) },
 		{ "Compatibility mode", NULL, CMD_COMPAT, !starts(tab()->url,
 		    "http"), compat_for(tab()->url) },
-		{ NULL, NULL, 0, false, false },
 		{ "Open the last tabs at start", NULL, CMD_FRESH,
 		    settings.private,
 		    !settings.fresh },
@@ -1152,6 +1289,8 @@ main_menu(void)
 		snprintf(ads, sizeof(ads), "Block ads (%d here)", tab()->ads);
 	else
 		strcpy(ads, "Block ads");
+	/* The desktop takes no more than that. */
+	_Static_assert(COUNT(m) <= 24, "too much for a menu");
 	bde_menu(ui.win, m, COUNT(m));
 }
 
@@ -1160,7 +1299,7 @@ page_menu(struct tab *t, struct reader *r)
 {
 	bool text = get_num(r, 0, 1) != 0, chosen = get_num(r, 0, 1) != 0;
 	const char *link = get_text(r), *pic = get_text(r);
-	struct bde_item m[16];
+	struct bde_item m[20];
 	int k = 0;
 
 	if (r->bad)
@@ -1192,6 +1331,8 @@ page_menu(struct tab *t, struct reader *r)
 			ADD("Paste", "Ctrl+V", CMD_PASTE, false);
 		else
 			ADD("Search the web for it", NULL, CMD_SEARCH, false);
+		if (text && (nlogins > 0 || logins_shut()))
+			ADD("Fill in the password", NULL, CMD_FILL, false);
 		ADD(NULL, NULL, 0, false);
 	}
 	ADD("Back", "Alt+Left", CMD_BACK, tab()->at == 0);
@@ -1239,6 +1380,13 @@ hear(struct tab *t, int what, struct reader *r)
 	const char *s;
 
 	switch (what) {
+	case FROM_PAPER:
+		if (tab_in_use(t))
+			card_print(t->cell);
+		break;
+	case FROM_PRINT:
+		print_hear(t, r);
+		break;
 	case FROM_LOGIN:
 	case FROM_LOGINS:
 		card_hear(t, what, r);
@@ -1418,6 +1566,8 @@ keys_for_window(const struct bde_event *e)
 			tabs_show((tabs.cur + tabs.n - 1) % tabs.n);
 			return true;
 		case 'p':
+			command(shift ? CMD_PRIVATE : CMD_PRINT);
+			return true;
 		case 'n':
 			if (!shift)
 				break;
@@ -1545,6 +1695,11 @@ key(const struct bde_event *e)
 	if (keys_for_window(e))
 		return;
 	f = typing(&w);
+	if (card_seen() && f == NULL && card.kind == CARD_PRINT && e->key ==
+	    '\r') {
+		card_use(3);
+		return;
+	}
 	if (card_seen() && f == NULL && (e->key == 27 || card.kind !=
 	    CARD_SAVE)) {
 		card_drop();
@@ -2032,6 +2187,7 @@ usage(void)
 	    "       bryBrowser -s file.ppm [-g WxH] [-z zoom] [-a] [-d] address\n"
 	    "                                   draw it: -a all of it, "
 	    "-d dark\n"
+	    "       bryBrowser -s file.pdf address     the same on paper\n"
 	    "       bryBrowser -p [address]     a private window\n"
 	    "       -j: without scripts, -c: print what they say, -w ms: wait "
 	    "for them\n");
@@ -2095,6 +2251,9 @@ main(int argc, char **argv)
 		default:
 			usage();
 		}
+	if (dump == DUMP_VIEW && strlen(out) > 4 && strcmp(out + strlen(out) -
+	    4, ".pdf") == 0)
+		dump = DUMP_PDF;
 	url = optind < argc ? argv[optind] : NULL;
 	if (settings.private && url == NULL && (url = getenv(KEEPER_URL)) !=
 	    NULL && !starts(url, "http:") && !starts(url, "https:"))

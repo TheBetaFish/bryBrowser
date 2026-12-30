@@ -34,7 +34,7 @@ struct ask {
 	char what;		/* 'd' a download; 'r' read, 'w' write, 'n'
 				 * write without an answer, 'a' add to the end
 				 * without one, 'x' remove, 'p' a private
-				 * window. On the shelf: 'o' open, 'n' the
+				 * window, 'l' print. On the shelf: 'o' open, 'n' the
 				 * same, 'f' forget */
 	char name[NAME_MOST + 1];
 	uint32_t n;		/* how many bytes follow */
@@ -304,6 +304,56 @@ private_start(const char *url)
 		;
 }
 
+/* CUPS has this, and bryairBSD gets it from a package. */
+static const char *
+printer(void)
+{
+	static const char *const all[] = { "/usr/bin/lp", "/usr/local/bin/lp",
+	    "/bin/lp" };
+	int i;
+
+	for (i = 0; i < COUNT(all); i++)
+		if (access(all[i], X_OK) == 0)
+			return all[i];
+	return NULL;
+}
+
+bool
+keeper_prints(void)
+{
+	return printer() != NULL;
+}
+
+static void
+print(const char *title, const char *data, size_t n)
+{
+	const char *with = printer();
+	int fd[2];
+	pid_t pid = with != NULL ? fork() : -1;
+
+	if (pid == 0) {
+		if (fork() != 0)
+			_exit(0);
+		signal(SIGPIPE, SIG_DFL);
+		quiet();
+		if (pipe(fd) != 0)
+			_exit(1);
+		if (fork() == 0) {
+			dup2(fd[0], 0);
+			if (fd[0] != 0)
+				close(fd[0]);
+			close(fd[1]);
+			execl(with, "lp", "-t", title, "-", (char *)NULL);
+			_exit(1);
+		}
+		close(fd[0]);
+		write_all(fd[1], data, n);
+		_exit(0);
+	}
+	while (pid > 0 && waitpid(pid, NULL, 0) < 0 && errno == EINTR)
+		;
+}
+
 /* The browser was started once more, and has this to say. It's passed on. */
 static void
 visitor(int listener, int to)
@@ -373,6 +423,18 @@ keep(int fd, int listener, int visits, const char *folder,
 				_exit(0);
 			private_start(url);
 			free(url);
+			continue;
+		}
+		if (q.what == 'l') {
+			char *data;
+
+			if (q.n > FILE_MOST)
+				_exit(1);
+			data = xmalloc((size_t)q.n + 1);
+			if (!read_all(fd, data, q.n))
+				_exit(0);
+			print(q.name, data, q.n);
+			free(data);
 			continue;
 		}
 		if (!known(q.name) || q.n > FILE_MOST || (secret && !(q.what ==
@@ -828,12 +890,13 @@ file_ask(char what, const char *name, const void *data, size_t n,
 	q.what = what;
 	snprintf(q.name, sizeof(q.name), "%s", name);
 	q.n = (uint32_t)n;
-	if (n > FILE_MOST || (secret && what != 'p' && !(what == 'r' &&
-	    shared(name)))) {
-		errno = secret ? EROFS : EFBIG;
+	if (n > FILE_MOST || (secret && what != 'p' && what != 'l' &&
+	    !(what == 'r' && shared(name)))) {
+		errno = n <= FILE_MOST ? EROFS : EFBIG;
 		return false;
 	}
-	if (what == 'n' || what == 'a' || what == 'x' || what == 'p')
+	if (what == 'n' || what == 'a' || what == 'x' || what == 'p' ||
+	    what == 'l')
 		return link_fd >= 0 && write_all(link_fd, &q, sizeof(q)) &&
 		    write_all(link_fd, data, n);
 	return ask(&link_fd, &q, data, n, a, &file);
@@ -888,6 +951,16 @@ void
 keeper_private(const char *url)
 {
 	file_ask('p', "", url, strlen(url), NULL);
+}
+
+bool
+keeper_print(const char *title, const void *data, size_t n)
+{
+	char *name = keeper_name(title);
+	bool ok = file_ask('l', name, data, n, NULL);
+
+	free(name);
+	return ok;
 }
 
 char *

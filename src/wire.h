@@ -50,6 +50,7 @@ enum {
 	TO_KEPT,		/* id, one of KEPT_..., a number, a list of
 				 * (there, bytes): see vault.h */
 	TO_LOGIN,		/* name, password: the user has picked it */
+	TO_PRINT,		/* width, height, backgrounds */
 };
 
 /* From a page to the window */
@@ -97,6 +98,8 @@ enum {
 	FROM_KEEP,		/* for IndexedDB: see vault.h */
 	FROM_LOGIN,		/* name, password or NULL: that was sent */
 	FROM_LOGINS,		/* the user could sign in here */
+	FROM_PAPER,		/* print() */
+	FROM_PRINT,		/* pages, bytes of a PDF file; none: the end */
 };
 
 /* For TO_SHOW. Awake: it isn't seen, but has things to do. */

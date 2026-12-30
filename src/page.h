@@ -51,7 +51,7 @@ struct waiting {
 struct wish {
 	struct wish *next;
 	enum { WISH_GO, WISH_TAB, WISH_FORM, WISH_STEP, WISH_RELOAD,
-	    WISH_SHUT, WISH_USE } what;
+	    WISH_SHUT, WISH_USE, WISH_PRINT } what;
 	char *url, *body, *type;
 	size_t len;
 	int by;
@@ -150,6 +150,7 @@ struct about {			/* what's around the page */
 	bool no_scripts;		/* the user doesn't want any */
 	bool compat;			/* it's to be like Firefox */
 	bool no_ads;
+	bool print;			/* the page is made ready for paper */
 	/* It needs a file. The request belongs to that one then. */
 	void (*want)(struct request *r);
 	void (*unwant)(struct request *r);

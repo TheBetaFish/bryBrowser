@@ -715,7 +715,7 @@ background(struct image *im, struct sight *s, const struct style *st,
 {
 	int i;
 
-	if (st->bg_clip == W_text)
+	if (st->bg_clip == W_text || s->bare)
 		return;
 	fill_round(im, r, fainter(st->bg, opacity));
 	for (i = st->nback - 1; i >= 0; i--)
@@ -1369,6 +1369,18 @@ glow(struct image *im, const struct item *t, float x, float base, const char *p)
 	}
 }
 
+/* Letters that would be hard to see on white get darker. */
+static uint32_t
+readable(uint32_t c)
+{
+	uint32_t light = ((c >> 16 & 255) * 54 + (c >> 8 & 255) * 183 + (c &
+	    255) * 19) / 256;
+
+	return light < 150 ? c : (c & 0xff000000) | ((c >> 16 & 255) * 100 /
+	    light) << 16 | ((c >> 8 & 255) * 100 / light) << 8 | (c & 255) *
+	    100 / light;
+}
+
 static void
 text(struct image *im, struct sight *s, const struct item *t, float ox,
     float oy)
@@ -1382,6 +1394,8 @@ text(struct image *im, struct sight *s, const struct item *t, float ox,
 	    t->opacity);
 	int i, from, to;
 
+	if (s->bare)
+		c = readable(c);
 	for (i = 0; i < s->nranges; i++)
 		if (part_of(&s->range[i], t, &from, &to))
 			fill(im, x + font_width(p, from, st), base - up,

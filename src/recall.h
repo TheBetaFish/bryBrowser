@@ -14,6 +14,8 @@ void tabs_changed(void);
 char *recall_tabs_were(size_t *n);		/* the caller frees it */
 
 extern struct settings {
+	bool letter;			/* paper is that, and not A4 */
+	bool backs;			/* backgrounds are printed */
 	bool no_scripts;		/* the user doesn't want any */
 	bool fresh;			/* don't open the last tabs again */
 	bool private;			/* nothing stays: it's all forgotten

@@ -1178,7 +1178,8 @@ style(struct page *p)
 	motions_time(p->moves, now_ms());
 	sheets_sort(p);
 	sheets_in_order(p, -1, s, &k);
-	p->around = (struct surround){ p->wide, p->h, p->zoom, about.dark };
+	p->around = (struct surround){ p->wide, p->h, p->zoom, about.dark,
+	    about.print };
 	if (p->letters == NULL)
 		p->letters = typecase_new();
 	typecase_use(p->letters);

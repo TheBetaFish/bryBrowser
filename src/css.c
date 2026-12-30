@@ -1070,7 +1070,8 @@ condition(const char *p, const char *end, const struct surround *a,
 				p = q;
 				continue;
 			}
-			v = same_n(p, (size_t)(q - p), "screen") ||
+			v = same_n(p, (size_t)(q - p), a->print ? "print" :
+			    "screen") ||
 			    same_n(p, (size_t)(q - p), "all");
 			if (q < end && *q == '(') {	/* selector(...) */
 				v = same_n(p, (size_t)(q - p), "selector");
@@ -1427,7 +1428,7 @@ at_rule(struct sheet *s, const char *name, const char *p, const char *q,
     const char *block, const char *close, const struct media *media, int layer,
     const char *parent)
 {
-	struct surround nothing = { 1000, 800, 1, false };
+	struct surround nothing = { 1000, 800, 1, false, false };
 	struct media *m;
 
 	if (block == NULL) {

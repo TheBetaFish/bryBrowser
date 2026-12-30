@@ -1,0 +1,21 @@
+<!doctype html><title>On paper – é</title>
+<style>body{font:16px sans-serif;margin:0}
+header{position:fixed;top:0;left:0;right:0;background:#223;color:#fff}
+main{padding:60px 20px}.new{break-before:page}.old{page-break-before:always}
+.keep{break-inside:avoid;height:300px}
+@media print{.screen{display:none}}@media screen{.paper{display:none}}
+</style><header>Header</header><main>
+<p class=screen>Notonpaper<p class=paper>Onlyonpaper
+<script>
+addEventListener('beforeprint', () => { a.textContent = 'Before'; });
+for (let i = 1; i < 60; i++)
+	document.write(`<p>Paragraph${i} with <a href="/link(${i})">a link</a> ` +
+		'and words that go on for more than one line of it. '.repeat(3) +
+		(i % 7 == 0 ? `<h2>Heading${i}</h2>` : ''));
+</script>
+<p id=a>No event
+<div class=keep>Top<div style="height:260px"></div>Bottom</div>
+<h1 class=new>Newpage</h1><p style="color:#eee">Größe “ok” 漢字 😀</p>
+<h1 class=old>Another</h1>
+<div style="width:200px;height:200px;background:#c00"></div>
+</main>

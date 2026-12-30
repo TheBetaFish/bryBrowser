@@ -3849,6 +3849,7 @@ const CSS = {
 
 // ---- The document ----
 
+const endsParagraph = /^(address|article|aside|blockquote|center|details|dialog|dir|div|dl|fieldset|figcaption|figure|footer|form|h[1-6]|header|hgroup|hr|main|menu|nav|ol|p|pre|search|section|table|ul)$/;
 const headOnly = /^(script|style|link|meta|title|base|noscript|template)$/;
 class Document extends Node {
 	constructor() {
@@ -4018,6 +4019,29 @@ class Document extends Node {
 					.firstChild);
 				at2.last = last;
 			}
+		}
+		const p = s?.closest('p');
+		if (p) {
+			// A paragraph ends where another one or a box begins.
+			const at = kept(s, 'broke', () => ({ last: null }));
+			let n = f.firstChild;
+			while (n && !(n.nodeType === 1 && endsParagraph.test(
+				n.localName)))
+				n = n.nextSibling;
+			if (n) {
+				const rest = this.createDocumentFragment();
+				while (n) {
+					const next = n.nextSibling;
+					rest.appendChild(n);
+					n = next;
+				}
+				const last = rest.lastChild;
+				(at.last ?? p).after(rest);
+				if (at.last)
+					at.last.append(f);
+				at.last = last;
+			} else if (at.last)
+				at.last.append(f);
 		}
 		if (s?.parentNode) {
 			const after = kept(s, 'written', () => ({ last: s }));
@@ -10764,7 +10788,7 @@ const functions = {
 	alert(s = '') { $.ask(0, text(s), ''); },
 	confirm(s = '') { return $.ask(1, text(s), '') !== null; },
 	prompt(s = '', v = '') { return $.ask(2, text(s), text(v)); },
-	print() {},
+	print() { $.paper(); },
 	open: openWindow,
 	close() { $.shut(); }, stop() {},
 	focus() {}, blur() {}, moveTo() {}, moveBy() {}, resizeTo() {},
@@ -11431,6 +11455,8 @@ function fire(type, target, other, x, y, button, buttons, detail, m, key, code,
 			dispatch(viewport, new Event(type), true);
 		}
 		return true;
+	case 'beforeprint': case 'afterprint':
+		return dispatch(window, new Event(type), true, true);
 	case 'resize':
 		dispatch(viewport, new Event(type), true);
 		return dispatch(window, new UIEvent(type, { view: window }),

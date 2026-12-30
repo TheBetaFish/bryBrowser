@@ -22,6 +22,8 @@ It isn't built on WebKit, Chromium or Firefox. All of this is its own code:
 - pictures: PNG, JPEG, GIF, WebP and SVG, moving ones too
 - forms, tabs, bookmarks, history, downloads, search on the page, zoom, dark
   pages, selecting and copying
+- saved passwords, private windows, blocking ads, and printing, also into PDF
+  files
 - encryption: TLS 1.3 and 1.2, certificates, and all the calculating for them
 
 What isn't: the usual letters and the windows come from BDE's library, which is 0BSD too.
@@ -41,6 +43,7 @@ It also works without a window:
 
     ./bryBrowser -t bryairbsd.org               print a page's text
     ./bryBrowser -s page.ppm -a bryairbsd.org   draw all of it into a picture
+    ./bryBrowser -s page.pdf bryairbsd.org      the same as pages of paper
     ./bryBrowser -c -t page.html                also print what its scripts say
 
 `-w 2000` gives scripts two seconds before that, and `-j` leaves them out. In the
@@ -48,6 +51,15 @@ app's menu, scripts can be turned off too.
 
 Some sites turn away browsers they don't know. *Compatibility mode* in the menu
 tells the site you're at that this is Firefox, until you uncheck it there.
+
+Ads and what follows people around are blocked, by a list of our own in
+`src/ads.c`: the browser doesn't even ask for them. Where that breaks a site,
+or where you'd rather see them, uncheck *Block ads* in the menu while you're
+there. `about:ads` shows those sites, and takes more hosts to block.
+
+*Print* in the menu, or Ctrl+P, makes a PDF file in `~/Downloads`, and if CUPS'
+`lp` is installed, it also prints. The pages are pictures with 300 dots per inch,
+but with their text over it, so that it can be searched and copied.
 
 `make check` runs the tests, and `make fuzz` builds a program that gives broken
 pages and pictures to it. `make fuzztls` does the same for certificates and
@@ -83,6 +95,19 @@ called back early isn't looked up.
 It's new code that nobody else has checked, encryption included, so don't use it
 for your bank.
 
+## Passwords
+
+When you sign in somewhere, the browser asks whether it should save the password.
+The next time, click in the field for your name and pick yourself. Only then does
+the page get it, and only a page from the very same address, that came encrypted.
+*Passwords* in the menu shows them all.
+
+They're in `~/.config/bryBrowser/passwords`. Only you can read that file, but any
+program that you run can, too. So give them a password of their own there: then
+the file is encrypted with it (ChaCha20-Poly1305, and 600000 rounds of PBKDF2),
+and you're asked for it once each time that the browser was started. If you forget
+that one, they're lost.
+
 ## What it remembers
 
 Bookmarks, where you were, the tabs that were open, cookies, and what sites keep
@@ -106,6 +131,10 @@ everything. If the last tabs shouldn't open again, uncheck that in the menu;
 cookies that are only meant to last until the browser is closed then do just
 that.
 
+A private window (Ctrl+Shift+P) is a browser of its own, that knows your bookmarks
+but not your cookies, and writes nothing down but what you download. It's all
+gone when you close it. The sites and your network still see that you were there.
+
 ## What's missing
 
 - Some fonts: those with PostScript outlines (most `.otf` files), and the few
@@ -120,5 +149,5 @@ that.
   ones take their time.
 - CSS: turning in 3D, blend modes, round corners for what's in a box that cuts
   things off, and right-to-left text
-- Private windows
+- Frames aren't printed, and neither is what has to be scrolled inside of a page
 - In what pages let you edit: input methods for other scripts, and dragging text

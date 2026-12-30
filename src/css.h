@@ -56,6 +56,8 @@
 	W(dense, "dense") W(min_content, "min-content") \
 	W(max_content, "max-content") W(fit_content, "fit-content") \
 	W(all, "all") W(stroke, "stroke") W(painted, "painted") \
+	W(avoid, "avoid") W(avoid_page, "avoid-page") W(always, "always") \
+	W(page, "page") W(recto, "recto") W(verso, "verso") \
 	W(visiblepainted, "visiblepainted") W(length, "\1")
 
 enum word {
@@ -105,6 +107,7 @@ struct style {
 	uint8_t collapse, object_fit, table_layout, caption_side;
 	uint8_t word_break, overflow_wrap, text_overflow;
 	uint8_t valign, border_style[4], grid_flow;
+	uint8_t break_before, break_after, break_inside;	/* on paper */
 	uint8_t deco, deco_all;
 	bool bold, italic, mono, icons, z_auto, ruby;
 	bool inline_level;	/* before float and position had their say */
@@ -168,6 +171,7 @@ struct surround {
 	float width, height;	/* of the page's part of the window, in pixels */
 	float zoom;		/* a CSS pixel is this many real ones */
 	bool dark;
+	bool print;		/* it's for paper */
 };
 
 /* The text is copied. Imports are added to the list, as addresses. */

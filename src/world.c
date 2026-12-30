@@ -1181,6 +1181,13 @@ FN(fn_shut)
 	return JS_UNDEF;
 }
 
+FN(fn_paper)
+{
+	(void)self, (void)n, (void)a;
+	page_wish(world_of(J)->p, WISH_PRINT, NULL);
+	return JS_UNDEF;
+}
+
 /* push(address, state as text, replace) */
 FN(fn_push)
 {
@@ -1356,7 +1363,7 @@ FN(fn_media)
 
 	(void)self;
 	w->p->around = (struct surround){ w->p->wide, w->p->h, w->p->zoom,
-	    about.dark };
+	    about.dark, about.print };
 	return js_bool(css_media(js_utf8(J, js_to_str(J, ARG(0)), NULL),
 	    &w->p->around));
 }
@@ -1511,7 +1518,7 @@ begin(js *J, void *with)
 		{ "lib", fn_lib, 6, 0, 0 }, { "now", fn_now, 0, 0, 0 },
 		{ "wake", fn_wake, 1, 0, 0 }, { "log", fn_log, 2, 0, 0 },
 		{ "go", fn_go, 3, 0, 0 }, { "step", fn_step, 1, 0, 0 },
-		{ "shut", fn_shut, 0, 0, 0 }, { "push", fn_push, 3, 0, 0 },
+		{ "shut", fn_shut, 0, 0, 0 }, { "paper", fn_paper, 0, 0, 0 }, { "push", fn_push, 3, 0, 0 },
 		{ "past", fn_past, 0, 0, 0 }, { "url", fn_url, 1, 0, 0 },
 		{ "join", fn_join, 2, 0, 0 }, { "fetch", fn_fetch, 6, 0, 0 },
 		{ "unfetch", fn_unfetch, 1, 0, 0 },

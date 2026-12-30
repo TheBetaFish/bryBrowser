@@ -765,6 +765,10 @@ settings_load(void)
 
 	if (all != NULL) {
 		settings.no_scripts = strstr(all, "scripts off\n") != NULL;
+		settings.backs = strstr(all, "backgrounds on\n") != NULL;
+		if (strstr(all, "paper ") != NULL)
+			settings.letter = strstr(all, "paper letter\n") !=
+			    NULL;
 		settings.fresh = strstr(all, "tabs new\n") != NULL;
 		names_load(&compat, all, "firefox");
 		names_load(&ads_let, all, "ads");
@@ -779,6 +783,8 @@ settings_save(void)
 {
 	struct buf b = { 0 };
 
+	buf_printf(&b, "paper %s\nbackgrounds %s\n", settings.letter ?
+	    "letter" : "a4", settings.backs ? "on" : "off");
 	buf_printf(&b, "scripts %s\ntabs %s\n", settings.no_scripts ? "off" :
 	    "on", settings.fresh ? "new" : "last");
 	names_save(&compat, &b, "firefox");

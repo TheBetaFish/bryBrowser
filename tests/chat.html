@@ -22,6 +22,7 @@ button.u { all: unset; color: inherit }
 <div class=h id=h1><span class=s id=s1></span><b id=b1 style="display:block;height:40px"></b></div>
 <div id=u>x <button class=u>B</button></div><div id=m></div>
 <pre id=out></pre>
+<div id=w><p>1<script>document.write('2<p>3'); document.write('4<h2>5</h2>')</script></div>
 <script>
 let n = 0;
 const lines = [];
@@ -125,6 +126,11 @@ const T = h => {
 	f.contentDocument.write('<body>written');
 	say(f.contentDocument.body.textContent);
 	f.remove();
+	const p = D.createElement('p'), li = D.createElement('li');
+	p.innerHTML = 'a<p>b<div>c</div>';
+	li.innerHTML = 'a<li>b';
+	say(p.innerHTML, li.innerHTML);
+	say(D.getElementById('w').innerHTML.replace(/<script.*?script>/s, ''));
 	document.getElementById('out').textContent = lines.join('\n');
 })().catch(e => {
 	document.getElementById('out').textContent = '1 wrong ' + e + e.stack;

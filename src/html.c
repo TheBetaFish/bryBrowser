@@ -1485,6 +1485,18 @@ html_part(struct doc *d, const struct node *in, const char *text, size_t len)
 		push(s, element(s, TAG_tbody, tag_words[TAG_tbody]));
 	if (in == NULL || in->type != NODE_ELEMENT)
 		t = TAG_template;
+	/* The element itself isn't open here, so nothing in it can close it,
+	 * like a <p> another one. */
+	switch (t) {
+	case TAG_a: case TAG_b: case TAG_button: case TAG_dd: case TAG_dt:
+	case TAG_em: case TAG_form: case TAG_h1: case TAG_h2: case TAG_h3:
+	case TAG_h4: case TAG_h5: case TAG_h6: case TAG_i: case TAG_li:
+	case TAG_p: case TAG_span: case TAG_strong:
+		t = TAG_div;
+		break;
+	default:
+		break;
+	}
 	to = element(s, t, tag_words[t]);
 	push(s, to);
 	for (n = (struct node *)in; n != NULL && s->form == NULL; n =

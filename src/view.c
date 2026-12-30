@@ -4,6 +4,7 @@
 #include "cell.h"
 #include "font.h"
 #include "inner.h"
+#include "print.h"
 #include "view.h"
 #include "wire.h"
 #include "zone.h"
@@ -74,10 +75,16 @@ static struct {
 	struct node *login_at;		/* the field it was in */
 	int64_t login_since;		/* or 0 */
 	struct node *login_asked;	/* a field that names were offered for */
+	/* It's laid out for paper, and waits for files since then. */
+	bool printing;
+	struct paper paper;
+	int64_t print_since;
+	bool print_whole;		/* as it was */
 	int login_doc, asked_doc;	/* the documents that these are in */
 } me = { .dump = -1, .zoom = 1 };
 
 static bool is_text(const struct node *n);
+static void paper_begin(void), paper_end(bool early);
 
 /* ---- What it says to the window ---- */
 
@@ -1991,6 +1998,10 @@ wish(struct page *p, struct wish *w)
 		wire_end(&me.to);
 		me.leaving = true;
 		break;
+	case WISH_PRINT:
+		if (me.dump < 0)
+			wire_say(&me.to, FROM_PAPER);
+		break;
 	case WISH_SHUT:
 		wire_say(&me.to, FROM_SHUT);
 		break;
@@ -2112,6 +2123,8 @@ hear(struct msg *m)
 		return false;
 	switch (m->what) {
 	case TO_LOOK:
+		if (me.printing)
+			paper_end(true);
 		about.dark = get_int(r) != 0;
 		about.accent = (uint32_t)get_int(r);
 		about.no_scripts = get_int(r) == 0;
@@ -2124,6 +2137,8 @@ hear(struct msg *m)
 		me.w = get_num(r, 1, 20000);
 		me.h = get_num(r, 1, 20000);
 		z = (float)get_real(r);
+		if (me.printing)
+			paper_end(true);
 		p->bar = about.kin.bare ? 0 : (float)get_num(r, 0, 100);
 		if (!r->bad)
 			page_size(p, (float)me.w, (float)me.h, z);
@@ -2245,6 +2260,13 @@ hear(struct msg *m)
 		me.leaving = false;
 		me.quiet = now_ms();
 		break;
+	case TO_PRINT:
+		me.paper.w = get_num(r, 200, 3000);
+		me.paper.h = get_num(r, 200, 3000);
+		me.paper.backs = get_int(r) != 0;
+		if (!r->bad)
+			paper_begin();
+		break;
 	case TO_LOGIN:
 		s = get_line(r);
 		t = get_line(r);
@@ -2265,6 +2287,71 @@ hear(struct msg *m)
 		break;
 	}
 	return false;
+}
+
+/* ---- On paper ---- */
+
+enum { PRINT_WAIT = 4000 };
+
+static void
+paper_begin(void)
+{
+	struct page *p = me.p;
+
+	if (p->doc == NULL || me.printing)
+		return;
+	tell("beforeprint", NULL, NULL);
+	me.print_whole = about.whole;
+	about.whole = true;
+	me.printing = true;
+	me.print_since = now_ms();
+	print_begin(p, &me.paper);
+}
+
+/* A part of the file, or with nothing in it the end of it */
+static void
+paper_say(const void *data, size_t n)
+{
+	size_t at = 0, k;
+	struct buf *b;
+
+	do {
+		k = n - at > 1 << 20 ? 1 << 20 : n - at;
+		b = wire_begin(&me.to, me.dump >= 0 ? FROM_DUMP : FROM_PRINT);
+		put_int(b, 1);
+		if (me.dump >= 0) {
+			put_int(b, 0);
+			put_int(b, 0);
+		}
+		put_bytes(b, (const char *)data + at, k);
+		wire_end(&me.to);
+		wire_flush(&me.to, true);
+		at += k;
+	} while (at < n);
+}
+
+static void
+paper_print(void)
+{
+	print_do(me.p, &me.paper, paper_say);
+	paper_say("", 0);
+	if (me.dump >= 0) {
+		me.dump = -1;
+		me.done = true;
+	}
+}
+
+/* Early: something else came up before it was done, and it's given up. */
+static void
+paper_end(bool early)
+{
+	me.printing = false;
+	about.whole = me.print_whole;
+	print_end(me.p);
+	if (early)
+		paper_say("", 0);
+	tell("afterprint", NULL, NULL);
+	me.dirty = true;
 }
 
 /* ---- Without a window: what the page came to ---- */
@@ -2378,6 +2465,12 @@ dump(void)
 	struct buf *o;
 	int h = me.dump_h, y;
 
+	if (me.dump == DUMP_PDF) {
+		me.paper = (struct paper){ 595, 842, true };
+		if (p->doc != NULL && !me.printing)
+			paper_begin();
+		return;
+	}
 	if (p->doc != NULL)
 		page_flush(p, true);
 	if (p->layout == NULL)
@@ -2591,13 +2684,22 @@ work(void)
 		p->next = 0;
 		me.dirty = true;
 	}
-	if (me.dump >= 0) {
+	if (me.dump >= 0 && !me.printing) {
 		if (settled())
 			dump();
 		else
 			when = sooner(when, now_ms() + 5);
-	} else if (me.dirty && me.shown)
+	} else if (me.dirty && me.shown && !me.printing)
 		draw();
+	if (me.printing) {
+		page_flush(p, true);
+		if ((!page_busy(p) && now_ms() - me.print_since > 100) ||
+		    now_ms() - me.print_since > PRINT_WAIT) {
+			paper_print();
+			paper_end(false);
+		} else
+			when = sooner(when, now_ms() + 20);
+	}
 	if (me.shown)
 		when = sooner(when, p->next);
 	if (me.focus_doc != p->doc_id)

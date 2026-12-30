@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: 0BSD */
 #include "canvas.h"
+#include "pack.h"
 #include "font.h"
 #include "page.h"
 #include "picture.h"
@@ -1825,16 +1826,13 @@ png_part(struct buf *b, const char *name, const uint8_t *data, size_t n)
 		buf_char(b, (char)(~c >> k & 255));
 }
 
-/* png(number): the bytes of a file, or null if it's not allowed. Nothing is
- * packed: it's quick, and only a little larger where it matters. */
+/* png(number): the bytes of a file, or null if it's not allowed */
 FN(fn_png)
 {
 	struct canvas *c = canvas_of(J, ARG(0));
 	struct buf raw = { 0 }, z = { 0 }, b = { 0 };
 	uint8_t head[13] = { 0 };
 	struct js_bytes *r;
-	uint32_t s1 = 1, s2 = 0;
-	size_t i, at;
 	int x, y;
 
 	(void)self;
@@ -1857,22 +1855,7 @@ FN(fn_png)
 			buf_char(&raw, (char)al);
 		}
 	}
-	buf_add(&z, "\x78\x01", 2);
-	for (at = 0; at < raw.n; at += i) {
-		i = raw.n - at > 65535 ? 65535 : raw.n - at;
-		buf_char(&z, at + i == raw.n);
-		buf_char(&z, (char)(i & 255));
-		buf_char(&z, (char)(i >> 8));
-		buf_char(&z, (char)(~i & 255));
-		buf_char(&z, (char)(~i >> 8 & 255));
-		buf_add(&z, raw.p + at, i);
-	}
-	for (i = 0; i < raw.n; i++) {
-		s1 = (s1 + (uint8_t)raw.p[i]) % 65521;
-		s2 = (s2 + s1) % 65521;
-	}
-	for (x = 24; x >= 0; x -= 8)
-		buf_char(&z, (char)((s2 << 16 | s1) >> x & 255));
+	pack((const uint8_t *)raw.p, raw.n, &z);
 	for (x = 0; x < 4; x++) {
 		head[x] = (uint8_t)(c->pic->w >> (24 - x * 8));
 		head[4 + x] = (uint8_t)(c->pic->h >> (24 - x * 8));
