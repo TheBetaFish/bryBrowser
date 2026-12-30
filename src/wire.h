@@ -9,7 +9,8 @@
 
 /* From the window to a page */
 enum {
-	TO_LOOK = 1,		/* dark, accent, scripts, talks, compat */
+	TO_LOOK = 1,		/* dark, accent, scripts, talks, compat,
+				 * without ads */
 	TO_SIZE,		/* w, h, zoom, width of a scroll bar */
 	TO_ROOM,		/* bytes for each of two pictures; and a file */
 	TO_FREE,		/* this picture can be drawn on again */
@@ -37,7 +38,8 @@ enum {
 				 * or bytes of FROM_ZONE */
 	TO_PING,
 	TO_DUMP,		/* what, w, h, after, now */
-	TO_LOADED,		/* id: all is there of what's inside */
+	TO_LOADED,		/* id, blocked: all is there of what's inside,
+				 * or it was an ad and won't come */
 	TO_FAILED,		/* id, text: of a worker */
 	TO_IN,			/* id: the user is in that frame now */
 	TO_POSTED,		/* who, id, origin, ports, what it is */
@@ -47,6 +49,7 @@ enum {
 	TO_SOCK,		/* id, one of SOCK_..., bytes, code, clean */
 	TO_KEPT,		/* id, one of KEPT_..., a number, a list of
 				 * (there, bytes): see vault.h */
+	TO_LOGIN,		/* name, password: the user has picked it */
 };
 
 /* From a page to the window */
@@ -92,6 +95,8 @@ enum {
 	FROM_CLOSE,		/* who, id: that window */
 	FROM_SOCK,		/* id, one of LIVE_..., and what it needs */
 	FROM_KEEP,		/* for IndexedDB: see vault.h */
+	FROM_LOGIN,		/* name, password or NULL: that was sent */
+	FROM_LOGINS,		/* the user could sign in here */
 };
 
 /* For TO_SHOW. Awake: it isn't seen, but has things to do. */

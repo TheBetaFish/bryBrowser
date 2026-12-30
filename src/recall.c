@@ -1,8 +1,10 @@
 /* SPDX-License-Identifier: 0BSD */
 #include "recall.h"
+#include "ads.h"
 #include "cookies.h"
 #include "crypto.h"
 #include "keeper.h"
+#include "logins.h"
 #include "net.h"
 #include "vault.h"
 
@@ -162,7 +164,7 @@ been_add(const char *url, const char *title, const char *from)
 {
 	int i;
 
-	if (strlen(url) > 4000)
+	if (strlen(url) > 4000 || settings.private)
 		return;
 	for (i = 0; i < nbeen; i++)
 		if (strcmp(been[i].url, url) == 0) {
@@ -510,63 +512,221 @@ sites_all(char ***hosts)
 	return h.n;
 }
 
-/* ---- Compatibility mode ---- */
+/* ---- Lists of sites ----
+ * Threads of the network look at them, too. */
 
-static pthread_mutex_t compat_lock = PTHREAD_MUTEX_INITIALIZER;
-static char *compat;			/* "\nsite\nsite\n", or NULL */
+struct names {
+	char *all;			/* "\nsite\nsite\n", or NULL */
+};
+static pthread_mutex_t names_lock = PTHREAD_MUTEX_INITIALIZER;
+static struct names compat, ads_let, ads_more, never;
 
 static bool
-compat_has(const char *site)
+names_have(const struct names *l, const char *site)
 {
 	char *line = xprintf("\n%s\n", site);
 	bool has;
 
-	pthread_mutex_lock(&compat_lock);
-	has = compat != NULL && strstr(compat, line) != NULL;
-	pthread_mutex_unlock(&compat_lock);
+	pthread_mutex_lock(&names_lock);
+	has = l->all != NULL && strstr(l->all, line) != NULL;
+	pthread_mutex_unlock(&names_lock);
 	free(line);
 	return has;
 }
 
-/* With NULL, no site has it any more. */
+/* With NULL, no site is in it any more. */
 static void
-compat_set(const char *site, bool on)
+names_set(struct names *l, const char *site, bool on)
 {
-	char *line = site != NULL ? xprintf("\n%s\n", site) : NULL, *p, *all;
+	char *line, *p, *all;
 
-	pthread_mutex_lock(&compat_lock);
+	if (site != NULL && names_have(l, site) == on)
+		return;
+	line = site != NULL ? xprintf("\n%s\n", site) : NULL;
+	pthread_mutex_lock(&names_lock);
 	if (site == NULL) {
-		free(compat);
-		compat = NULL;
+		free(l->all);
+		l->all = NULL;
 	} else if (on) {
-		all = xprintf("%s%s", compat != NULL ? compat : "", compat !=
+		all = xprintf("%s%s", l->all != NULL ? l->all : "", l->all !=
 		    NULL ? line + 1 : line);
-		free(compat);
-		compat = all;
-	} else if (compat != NULL && (p = strstr(compat, line)) != NULL)
+		free(l->all);
+		l->all = all;
+	} else if (l->all != NULL && (p = strstr(l->all, line)) != NULL)
 		memmove(p + 1, p + strlen(line), strlen(p + strlen(line)) + 1);
-	pthread_mutex_unlock(&compat_lock);
+	pthread_mutex_unlock(&names_lock);
 	free(line);
 }
 
+/* The next one after this, or the first after NULL. For the window's thread,
+ * which is the only one that changes them. The caller frees it. */
+static char *
+names_next(const struct names *l, const char **at)
+{
+	const char *p = *at == NULL ? l->all != NULL ? l->all + 1 : "" : *at;
+	size_t n = strcspn(p, "\n");
+
+	if (*p == '\0')
+		return NULL;
+	*at = p + n + 1;
+	return xstrndup(p, n);
+}
+
+static void
+names_load(struct names *l, const char *all, const char *word)
+{
+	size_t n = strlen(word);
+	const char *p;
+
+	for (p = all; *p != '\0'; p += strcspn(p, "\n"), p += *p == '\n')
+		if (strncmp(p, word, n) == 0 && p[n] == ' ' && p[n + 1] !=
+		    '\n' && p[n + 1] != '\0') {
+			char *site = xstrndup(p + n + 1, strcspn(p + n + 1,
+			    "\n"));
+
+			names_set(l, site, true);
+			free(site);
+		}
+}
+
+static void
+names_save(const struct names *l, struct buf *b, const char *word)
+{
+	const char *at = NULL;
+	char *site;
+
+	while ((site = names_next(l, &at)) != NULL) {
+		buf_printf(b, "%s %s\n", word, site);
+		free(site);
+	}
+}
+
+static const char *
+site_at(const char *url, struct url *u)
+{
+	return url != NULL && url_split(url, u) && u->host[0] != '\0' ?
+	    site_of(u->host) : NULL;
+}
+
+/* Compatibility mode */
 bool
 compat_for(const char *url)
 {
 	struct url u;
+	const char *site = site_at(url, &u);
 
-	return url != NULL && url_split(url, &u) && u.host[0] != '\0' &&
-	    compat_has(site_of(u.host));
+	return site != NULL && names_have(&compat, site);
 }
 
 void
 compat_toggle(const char *url)
 {
 	struct url u;
+	const char *site = site_at(url, &u);
 
-	if (!url_split(url, &u) || u.host[0] == '\0')
+	if (site == NULL)
 		return;
-	compat_set(site_of(u.host), !compat_for(url));
+	names_set(&compat, site, !names_have(&compat, site));
 	CHANGED(settings_file, 0);
+}
+
+/* ---- Ads ---- */
+
+bool
+ads_off(const char *page)
+{
+	struct url u;
+	const char *site = site_at(page, &u);
+
+	return site == NULL || !names_have(&ads_let, site);
+}
+
+void
+ads_toggle(const char *page)
+{
+	struct url u;
+	const char *site = site_at(page, &u);
+
+	if (site != NULL)
+		ads_let_set(site, ads_off(page));
+}
+
+void
+ads_let_set(const char *site, bool on)
+{
+	names_set(&ads_let, site, on);
+	CHANGED(settings_file, 0);
+}
+
+char *
+ads_let_next(const char **at)
+{
+	return names_next(&ads_let, at);
+}
+
+bool
+ads_more_set(const char *host, bool on)
+{
+	struct url u;
+	char *url = strstr(host, "//") != NULL ? xstrdup(host) : xprintf(
+	    "https://%s", host);
+	bool fine = url_split(url, &u) && strchr(u.host, '.') != NULL &&
+	    u.host[strcspn(u.host, " \t\r\n")] == '\0';
+
+	if (fine) {
+		names_set(&ads_more, u.host, on);
+		CHANGED(settings_file, 0);
+	}
+	free(url);
+	return fine;
+}
+
+char *
+ads_more_next(const char **at)
+{
+	return names_next(&ads_more, at);
+}
+
+bool
+ads_blocked(const char *page, const char *url)
+{
+	const char *at = NULL;
+	struct url u;
+	char *host;
+	bool hit = false;
+
+	if (!starts(page, "http") || !(starts(url, "http") || starts(url,
+	    "ws")) || !ads_off(page))
+		return false;
+	if (ads_known(page, url))
+		return true;
+	if (ads_more.all == NULL || site_same(page, url) || !url_split(url,
+	    &u))
+		return false;
+	while (!hit && (host = names_next(&ads_more, &at)) != NULL) {
+		hit = ads_host_in(u.host, host);
+		free(host);
+	}
+	return hit;
+}
+
+bool
+login_never(const char *origin)
+{
+	return names_have(&never, origin);
+}
+
+void
+login_never_set(const char *origin, bool on)
+{
+	names_set(&never, origin, on);
+	CHANGED(settings_file, 0);
+}
+
+char *
+login_never_next(const char **at)
+{
+	return names_next(&never, at);
 }
 
 void
@@ -575,8 +735,8 @@ sites_forget(const char *host)
 	struct url u;
 	int i;
 
-	if (host == NULL || compat_has(site_of(host))) {
-		compat_set(host != NULL ? site_of(host) : NULL, false);
+	if (host == NULL || names_have(&compat, site_of(host))) {
+		names_set(&compat, host != NULL ? site_of(host) : NULL, false);
 		CHANGED(settings_file, 0);
 	}
 	cookies_forget(host);
@@ -601,18 +761,15 @@ static void
 settings_load(void)
 {
 	size_t n;
-	char *all = keeper_read("settings", &n), *p, *site;
+	char *all = keeper_read("settings", &n);
 
 	if (all != NULL) {
 		settings.no_scripts = strstr(all, "scripts off\n") != NULL;
 		settings.fresh = strstr(all, "tabs new\n") != NULL;
-		for (p = all; (p = strstr(p, "firefox ")) != NULL;) {
-			p += 8;
-			site = xstrndup(p, strcspn(p, "\n"));
-			if (*site != '\0' && !compat_has(site))
-				compat_set(site, true);
-			free(site);
-		}
+		names_load(&compat, all, "firefox");
+		names_load(&ads_let, all, "ads");
+		names_load(&ads_more, all, "block");
+		names_load(&never, all, "nopassword");
 	}
 	free(all);
 }
@@ -621,15 +778,13 @@ static void
 settings_save(void)
 {
 	struct buf b = { 0 };
-	const char *p;
 
 	buf_printf(&b, "scripts %s\ntabs %s\n", settings.no_scripts ? "off" :
 	    "on", settings.fresh ? "new" : "last");
-	pthread_mutex_lock(&compat_lock);
-	for (p = compat != NULL ? compat + 1 : ""; *p != '\0'; p += strcspn(p,
-	    "\n") + 1)
-		buf_printf(&b, "firefox %.*s\n", (int)strcspn(p, "\n"), p);
-	pthread_mutex_unlock(&compat_lock);
+	names_save(&compat, &b, "firefox");
+	names_save(&ads_let, &b, "ads");
+	names_save(&ads_more, &b, "block");
+	names_save(&never, &b, "nopassword");
 	write_file("settings", &b);
 }
 
@@ -641,7 +796,10 @@ recall_load(void)
 
 	settings_load();
 	marks_load();
+	if (settings.private)
+		return;
 	been_load();
+	logins_load();
 	sites_load();
 	vault_load();
 	if (open_file("cookies", &all, &r)) {

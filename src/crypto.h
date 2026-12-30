@@ -40,6 +40,11 @@ void hkdf_extract(int size, const void *salt, size_t salt_n, const void *key,
 void hkdf_expand(int size, const uint8_t *key, const void *info, size_t info_n,
     uint8_t *out, size_t n);
 
+/* A key from a password that somebody thought of: PBKDF2 with HMAC-SHA-256 of
+ * RFC 8018. The rounds make it slow, so that guessing is, too. */
+void key_from_word(const char *word, const uint8_t *salt, size_t salt_n, int rounds,
+    uint8_t key[32]);
+
 /* ---- Ciphers that notice changes ---- */
 
 enum cipher { AES_128_GCM, AES_256_GCM, CHACHA20_POLY1305 };

@@ -9,14 +9,19 @@
 #include "base.h"
 
 /* Before there are threads. False if the browser runs already: that one was
- * told to open the address, with what's in the file if it's one. */
-bool keeper_start(const char *url, const void *data, size_t n);
+ * told to open the address, with what's in the file if it's one. A private one
+ * is on its own: it can read the bookmarks and settings, and write nothing but
+ * downloads. */
+bool keeper_start(const char *url, const void *data, size_t n, bool private);
+/* Another window, a private one. It finds the address in this variable. */
+#define KEEPER_URL "BRYBROWSER_OPEN"
+void keeper_private(const char *url);
 /* Stop being root. */
 void keeper_nobody(void);
 
 /* The browser's files: bookmarks, cookies, history, tabs, settings, sites, data,
- * and "site-" or "data-" with 32 digits of 0-9a-f. The caller frees what was read; NULL if
- * there's no such file. */
+ * passwords, and "site-" or "data-" with 32 digits of 0-9a-f. The caller frees
+ * what was read; NULL if there's no such file. */
 char *keeper_read(const char *name, size_t *n);
 bool keeper_write(const char *name, const void *data, size_t n);
 /* The same without waiting for how it went */

@@ -20,7 +20,7 @@ main(int argc, char **argv)
 	int i;
 
 	tabs.dump = -1;
-	if (!keeper_start("", "", 0))
+	if (!keeper_start("", "", 0, false))
 		return 1;
 	net_start();
 	for (i = 1; i < argc; i++) {

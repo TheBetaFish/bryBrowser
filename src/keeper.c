@@ -1,6 +1,10 @@
 /* SPDX-License-Identifier: 0BSD */
 #include "keeper.h"
 
+#ifdef __FreeBSD__
+#include <sys/types.h>
+#include <sys/sysctl.h>
+#endif
 #include <sys/file.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
@@ -29,8 +33,9 @@ enum { FILE_MOST = 200 * 1024 * 1024, NAME_MOST = 200, URL_MOST = 1 << 20,
 struct ask {
 	char what;		/* 'd' a download; 'r' read, 'w' write, 'n'
 				 * write without an answer, 'a' add to the end
-				 * without one, 'x' remove. On the shelf: 'o'
-				 * open, 'n' the same, 'f' forget */
+				 * without one, 'x' remove, 'p' a private
+				 * window. On the shelf: 'o' open, 'n' the
+				 * same, 'f' forget */
 	char name[NAME_MOST + 1];
 	uint32_t n;		/* how many bytes follow */
 };
@@ -42,6 +47,8 @@ struct answer {
 };
 
 static int link_fd = -1, visit_fd = -1, shelf_fd = -1;
+static bool secret;		/* it's a private window's */
+static char self[4096];		/* the browser's own file, or "" */
 
 char *
 keeper_name(const char *name)
@@ -165,7 +172,7 @@ static bool
 known(const char *name)
 {
 	static const char *const names[] = { "bookmarks", "cookies", "history",
-	    "tabs", "settings", "sites", "data" };
+	    "tabs", "settings", "sites", "data", "passwords" };
 	int i;
 
 	for (i = 0; i < COUNT(names); i++)
@@ -174,6 +181,14 @@ known(const char *name)
 	return (strncmp(name, "site-", 5) == 0 || strncmp(name, "data-", 5) ==
 	    0) && strlen(name) == 37 &&
 	    strspn(name + 5, "0123456789abcdef") == 32;
+}
+
+/* Those that a private window may read, and it can't write any. */
+static bool
+shared(const char *name)
+{
+	return strcmp(name, "bookmarks") == 0 || strcmp(name, "settings") ==
+	    0;
 }
 
 /* The old file is there until the new one is complete. */
@@ -229,6 +244,64 @@ file_read(const char *path, struct buf *b)
 		e = errno;
 	close(fd);
 	return e;
+}
+
+/* Where this program is. Asked early, as it can be replaced while it runs */
+static void
+self_find(void)
+{
+#ifdef __FreeBSD__
+	int what[] = { CTL_KERN, KERN_PROC, KERN_PROC_PATHNAME, -1 };
+	size_t n = sizeof(self);
+
+	if (sysctl(what, 4, self, &n, NULL, 0) != 0)
+		self[0] = '\0';
+#else
+	ssize_t n = readlink("/proc/self/exe", self, sizeof(self) - 1);
+
+	self[n > 0 ? n : 0] = '\0';
+#endif
+}
+
+/* The two that a program of its own needs: nothing to read, nowhere to write */
+static void
+quiet(void)
+{
+	int fd = open("/dev/null", O_RDWR);
+
+	if (fd >= 0) {
+		dup2(fd, 0);
+		dup2(fd, 1);
+		if (fd > 1)
+			close(fd);
+	}
+	signal(SIGINT, SIG_DFL);
+	signal(SIGTERM, SIG_DFL);
+	signal(SIGHUP, SIG_DFL);
+	signal(SIGPIPE, SIG_DFL);
+}
+
+/* Another browser, that keeps nothing. The address isn't an argument, as
+ * everybody can see those. */
+static void
+private_start(const char *url)
+{
+	pid_t pid;
+
+	if (self[0] == '\0' || (*url != '\0' && !starts(url, "http:") &&
+	    !starts(url, "https:")))
+		return;
+	pid = fork();
+	if (pid == 0) {
+		if (fork() != 0)	/* so that nobody has to wait for it */
+			_exit(0);
+		quiet();
+		setenv(KEEPER_URL, url, 1);
+		execl(self, "bryBrowser", "-p", (char *)NULL);
+		_exit(1);
+	}
+	while (pid > 0 && waitpid(pid, NULL, 0) < 0 && errno == EINTR)
+		;
 }
 
 /* The browser was started once more, and has this to say. It's passed on. */
@@ -290,7 +363,20 @@ keep(int fd, int listener, int visits, const char *folder,
 				close(file);
 			continue;
 		}
-		if (!known(q.name) || q.n > FILE_MOST)
+		if (q.what == 'p') {
+			char *url;
+
+			if (q.n > URL_MOST)
+				_exit(1);
+			url = xcalloc((size_t)q.n + 1, 1);
+			if (!read_all(fd, url, q.n))
+				_exit(0);
+			private_start(url);
+			free(url);
+			continue;
+		}
+		if (!known(q.name) || q.n > FILE_MOST || (secret && !(q.what ==
+		    'r' && shared(q.name))))
 			_exit(1);
 		path = xprintf("%s/%s", folder, q.name);
 		if (q.what == 'r') {
@@ -582,14 +668,14 @@ greet(const char *folder, const char *url, const void *data, size_t n)
 }
 
 bool
-keeper_start(const char *url, const void *data, size_t n)
+keeper_start(const char *url, const void *data, size_t n, bool private)
 {
 	const char *home = getenv("HOME"), *config = getenv("XDG_CONFIG_HOME");
 	const struct passwd *pw;
 	struct rlimit none = { 0, 0 };
 	char *folder, *path, *downloads;
 	int fd[2], visits[2] = { -1, -1 }, lock, listener = -1, tries;
-	bool alone = true;
+	bool alone = !private;
 	pid_t pid;
 
 	if (home == NULL || *home != '/')
@@ -603,9 +689,11 @@ keeper_start(const char *url, const void *data, size_t n)
 	folder = path;
 	mkdir(folder, 0700);
 	signal(SIGPIPE, SIG_IGN);
+	self_find();
+	secret = private;
 	/* Two that write the same files would undo each other's work. */
 	path = xprintf("%s/lock", folder);
-	lock = open(path, O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+	lock = private ? -1 : open(path, O_RDWR | O_CREAT | O_CLOEXEC, 0600);
 	free(path);
 	/* One that has just been closed may still be writing. */
 	for (tries = 0; lock >= 0 && flock(lock, LOCK_EX | LOCK_NB) != 0 &&
@@ -641,7 +729,7 @@ keeper_start(const char *url, const void *data, size_t n)
 			signal(SIGINT, SIG_IGN);
 			signal(SIGTERM, SIG_IGN);	/* with the browser */
 			signal(SIGHUP, SIG_IGN);
-			keep(fd[1], listener, visits[1], alone ? folder :
+			keep(fd[1], listener, visits[1], alone || private ? folder :
 			    "/nonexistent", downloads);
 		}
 		close(fd[1]);
@@ -740,11 +828,12 @@ file_ask(char what, const char *name, const void *data, size_t n,
 	q.what = what;
 	snprintf(q.name, sizeof(q.name), "%s", name);
 	q.n = (uint32_t)n;
-	if (n > FILE_MOST) {
-		errno = EFBIG;
+	if (n > FILE_MOST || (secret && what != 'p' && !(what == 'r' &&
+	    shared(name)))) {
+		errno = secret ? EROFS : EFBIG;
 		return false;
 	}
-	if (what == 'n' || what == 'a' || what == 'x')
+	if (what == 'n' || what == 'a' || what == 'x' || what == 'p')
 		return link_fd >= 0 && write_all(link_fd, &q, sizeof(q)) &&
 		    write_all(link_fd, data, n);
 	return ask(&link_fd, &q, data, n, a, &file);
@@ -793,6 +882,12 @@ void
 keeper_remove(const char *name)
 {
 	file_ask('x', name, "", 0, NULL);
+}
+
+void
+keeper_private(const char *url)
+{
+	file_ask('p', "", url, strlen(url), NULL);
 }
 
 char *

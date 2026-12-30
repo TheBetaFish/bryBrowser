@@ -407,6 +407,12 @@ inner_hear(struct page *p, int what, struct reader *r)
 		if (in != NULL && !in->wanted) {
 			in->loaded = true;
 			in->fire = true;
+			/* No empty box where an ad would be: see ads_css. */
+			if (get_int(r) != 0 && in->node != NULL) {
+				node_set(p->doc, in->node, intern(
+				    "bry-blocked", 11), "");
+				p->need_style = true;
+			}
 		}
 		return true;
 	case TO_IN:

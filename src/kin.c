@@ -330,12 +330,16 @@ kin_refused(const struct tab *t, const struct request *r)
 void
 kin_loaded(struct tab *t)
 {
+	struct buf *b;
+
 	if (t->loaded)
 		return;
 	t->loaded = true;
 	if (t->up == NULL || !t->up->live)
 		return;
-	put_int(wire_begin(&t->up->to, TO_LOADED), t->inner);
+	b = wire_begin(&t->up->to, TO_LOADED);
+	put_int(b, t->inner);
+	put_int(b, false);
 	wire_end(&t->up->to);
 }
 
@@ -360,7 +364,7 @@ kin_inner(struct tab *t, struct reader *r)
 	const char *url = get_line(r), *text, *name, *rights = kin_rights(t);
 	size_t n = 0;
 	unsigned box;
-	bool bare, has, alone, fine;
+	bool bare, has, alone, fine, ad;
 	struct tab *k, *u;
 
 	has = get_num(r, 0, 1) != 0;
@@ -389,14 +393,19 @@ kin_inner(struct tab *t, struct reader *r)
 	/* Scripts of other sites don't get this one's rights. */
 	if (kind != KIN_FRAME && !has)
 		fine = fine && url_same_origin(rights, url);
-	if (!fine) {
-		if (kind != KIN_FRAME) {
-			struct buf *b = wire_begin(&t->to, TO_FAILED);
+	ad = kind == KIN_FRAME && !has && ads_blocked(tab_top(t)->url, url);
+	if (!fine || ad) {
+		struct buf *b = wire_begin(&t->to, kind != KIN_FRAME ?
+		    TO_FAILED : TO_LOADED);
 
-			put_int(b, id);
+		put_int(b, id);
+		if (kind != KIN_FRAME)
 			put_text(b, "The worker can't be started.");
-		} else
-			put_int(wire_begin(&t->to, TO_LOADED), id);
+		else
+			put_int(b, ad);
+		if (ad && k != NULL)
+			drop(k);
+		tab_top(t)->ads += ad;
 		wire_end(&t->to);
 		return;
 	}
@@ -1067,7 +1076,10 @@ hear_sock(struct tab *t, struct reader *r)
 			    compat_for(at) ? NET_COMPAT : NET_AGENT, t->within,
 			    !site_same(rights, to) };
 
-			k = sock_open(&w, t, id);
+			if (ads_blocked(tab_top(t)->url, to))
+				tab_top(t)->ads++;
+			else
+				k = sock_open(&w, t, id);
 			free(to);
 		}
 		if (k == NULL) {

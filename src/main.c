@@ -1,9 +1,12 @@
 /* SPDX-License-Identifier: 0BSD */
 /* A web browser for bryairBSD's desktop: the window, and what's around pages */
 #include "cell.h"
+#include "crypto.h"
 #include "edit.h"
 #include "font.h"
 #include "keeper.h"
+#include "kin.h"
+#include "logins.h"
 #include "page.h"
 #include "recall.h"
 #include "tab.h"
@@ -27,7 +30,7 @@ enum {
 enum hot {
 	HOT_NONE, HOT_BACK, HOT_NEXT, HOT_RELOAD, HOT_HOME, HOT_FIELD, HOT_STAR,
 	HOT_MENU, HOT_PLUS, HOT_FIND_FIELD, HOT_FIND_UP, HOT_FIND_DOWN,
-	HOT_FIND_SHUT, HOT_SCROLL, HOT_PAGE, HOT_NOTE, HOT_TAB = 1000,
+	HOT_FIND_SHUT, HOT_SCROLL, HOT_PAGE, HOT_NOTE, HOT_CARD = 500, HOT_TAB = 1000,
 	HOT_SHUT = 2000,
 };
 
@@ -35,9 +38,12 @@ enum command {
 	CMD_NONE, CMD_BACK, CMD_NEXT, CMD_RELOAD, CMD_NEW_TAB, CMD_SHUT_TAB,
 	CMD_REOPEN, CMD_FIND, CMD_BIGGER, CMD_SMALLER, CMD_NORMAL, CMD_SOURCE,
 	CMD_SAVE, CMD_MARK, CMD_HOME, CMD_HISTORY, CMD_SITES, CMD_HELP,
-	CMD_QUIT, CMD_LINK_TAB, CMD_LINK_COPY, CMD_LINK_SAVE, CMD_PIC_TAB,
+	CMD_QUIT, CMD_LINK_TAB, CMD_LINK_PRIVATE, CMD_LINK_COPY, CMD_LINK_SAVE, CMD_PIC_TAB,
 	CMD_PIC_SAVE, CMD_COPY, CMD_PASTE, CMD_CUT, CMD_ALL, CMD_SEARCH,
-	CMD_SCRIPTS, CMD_COMPAT, CMD_FRESH, CMD_MORE,
+	CMD_SCRIPTS, CMD_COMPAT, CMD_FRESH, CMD_PRIVATE, CMD_ADS, CMD_PASSWORDS,
+	CMD_FILL,
+	/* From here on they're about the page that the menu was for. */
+	CMD_MORE,
 	CMD_OPTION = 1000,		/* and those of the page's <select> */
 };
 
@@ -58,8 +64,22 @@ static struct {
 	int64_t blink;			/* when it was last typed */
 	int menu_tab;			/* the page that a menu is about */
 	char *menu_link, *menu_pic;
+	char *last_name, *last_origin;	/* typed on a page before the one for
+					 * the password */
 	bool quit;
 } ui;
+
+/* A small one over the page, that asks something about signing in. It takes
+ * nothing away from what the user was about to do. */
+static struct {
+	enum { CARD_NONE, CARD_SAVE, CARD_FILL, CARD_SHUT } kind;
+	int tab, cell;
+	int64_t since;
+	char *origin, *name, *word;
+	int who[5], n;			/* logins to choose from */
+	unsigned turn;			/* they're still the same */
+} card;
+enum { CARD_W = 330, CARD_ROW = 34, CARD_LONG = 120000 };
 
 /* alert(), confirm() or prompt(), in a window of its own */
 static struct {
@@ -233,13 +253,20 @@ icon(struct image *im, int x, int y, int size, const char *path,
 	shape_free(&t);
 }
 
+/* A radius, but no rounder than what's on the desktop */
+static int
+corner(int r)
+{
+	return r < (int)ui.look.round ? r : (int)ui.look.round;
+}
+
 static void
 tool(struct image *im, int x, enum hot id, const char *path, bool on)
 {
 	const struct bde_look *l = &ui.look;
 
 	if (ui.hot == (int)id && on)
-		bde_round(bde(im), x, TABS_H + 5, 30, 30, 6, l->hover,
+		bde_round(bde(im), x, TABS_H + 5, 30, 30, corner(6), l->hover,
 		    l->hover);
 	icon(im, x + 6, TABS_H + 11, 18, path, on ? l->ink : (l->soft &
 	    0xffffff) | 0x60000000);
@@ -248,7 +275,7 @@ tool(struct image *im, int x, enum hot id, const char *path, bool on)
 static int
 tab_width(void)
 {
-	int w = (ui.w - 44) / (tabs.n > 0 ? tabs.n : 1);
+	int w = (ui.w - 44 - (settings.private ? 66 : 0)) / (tabs.n > 0 ? tabs.n : 1);
 
 	return w > 230 ? 230 : w;
 }
@@ -263,9 +290,19 @@ field(void)
 static void
 draw_tabs(struct image *im)
 {
-	const struct bde_look *l = &ui.look;
+	struct bde_look mine = ui.look;
+	const struct bde_look *l = &mine;
 	int w = tab_width(), i;
 
+	/* A private window can't be mistaken for another. */
+	if (settings.private) {
+		mine.soft = 0xffc3b5e8;
+		mine.ink = 0xffffffff;
+		mine.hover = 0x30ffffff;
+		mine.line = 0x50ffffff;
+		mine.panel_top = 0xff6a4fa8;
+		mine.panel_bottom = 0xff3b2a66;
+	}
 	bde_shade(bde(im), 0, 0, ui.w, TABS_H, l->panel_bottom,
 	    l->panel_bottom);
 	for (i = 0; i < tabs.n; i++) {
@@ -278,10 +315,10 @@ draw_tabs(struct image *im)
 		struct image part = *im;
 
 		if (on)
-			bde_round(bde(im), x, 4, w - 2, TABS_H + 6, 7,
+			bde_round(bde(im), x, 4, w - 2, TABS_H + 6, corner(7),
 			    l->panel_top, l->panel_top);
 		else if (hot)
-			bde_round(bde(im), x, 4, w - 2, TABS_H - 8, 7,
+			bde_round(bde(im), x, 4, w - 2, TABS_H - 8, corner(7),
 			    l->hover, l->hover);
 		else if (i + 1 != tabs.cur && i + 1 < tabs.n)
 			bde_fill(bde(im), x + w - 2, 11, 1, 14, l->line);
@@ -293,7 +330,7 @@ draw_tabs(struct image *im)
 		    &small_style, on ? l->ink : l->soft);
 		if (shut) {
 			if (ui.hot == HOT_SHUT + i)
-				bde_round(bde(im), x + w - 25, 10, 18, 18, 5,
+				bde_round(bde(im), x + w - 25, 10, 18, 18, corner(5),
 				    l->line, l->line);
 			icon(im, x + w - 23, 12, 14, "M6 6L18 18M18 6L6 18",
 			    l->ink);
@@ -301,8 +338,11 @@ draw_tabs(struct image *im)
 	}
 	i = 4 + tabs.n * w;
 	if (ui.hot == HOT_PLUS)
-		bde_round(bde(im), i + 3, 6, 24, 24, 6, l->hover, l->hover);
+		bde_round(bde(im), i + 3, 6, 24, 24, corner(6),
+		    l->hover, l->hover);
 	icon(im, i + 7, 10, 16, "M12 4V20M4 12H20", l->ink);
+	if (settings.private && ui.w - i > 110)
+		label(im, ui.w - 62, 22, 60, "Private", &small_style, l->soft);
 }
 
 static void
@@ -323,8 +363,8 @@ draw_bar(struct image *im)
 	tool(im, 74, HOT_RELOAD, tab_busy(p) ? "M6 6L18 18M18 6L6 18" :
 	    "M20 5V10H15M19.5 10A8 8 0 1 0 20 13.5", true);
 	tool(im, 108, HOT_HOME, "M4 11L12 4 20 11M6 10V20H18V10", true);
-	bde_round(bde(im), f.x, f.y, f.w, f.h, 7, l->field, l->field);
-	bde_outline(bde(im), f.x, f.y, f.w, f.h, 7, ui.in_bar ? 2 : 1,
+	bde_round(bde(im), f.x, f.y, f.w, f.h, corner(7), l->field, l->field);
+	bde_outline(bde(im), f.x, f.y, f.w, f.h, corner(7), ui.in_bar ? 2 : 1,
 	    ui.in_bar ? l->accent : l->line);
 	/* The lock says how it came, not how good it is. */
 	if (!ui.in_bar && web) {
@@ -348,7 +388,7 @@ draw_bar(struct image *im)
 		    "17.7 20.5 12 17 6.3 20.5 7.9 14 3 9.7 9.4 9.2Z";
 
 		if (ui.hot == HOT_STAR)
-			bde_round(bde(im), f.x + f.w - 28, f.y + 3, 24, 24, 5,
+			bde_round(bde(im), f.x + f.w - 28, f.y + 3, 24, 24, corner(5),
 			    l->hover, l->hover);
 		icon(im, f.x + f.w - 25, f.y + 6, 18, star, marked ?
 		    0xffe8a917 : l->soft);
@@ -382,8 +422,8 @@ draw_find(struct image *im)
 
 	bde_shade(bde(im), 0, y, ui.w, FIND_H, l->panel_top, l->panel_bottom);
 	bde_fill(bde(im), 0, y, ui.w, 1, l->line);
-	bde_round(bde(im), 8, y + 5, 280, 28, 6, l->field, l->field);
-	bde_outline(bde(im), 8, y + 5, 280, 28, 6, ui.in_find ? 2 : 1,
+	bde_round(bde(im), 8, y + 5, 280, 28, corner(6), l->field, l->field);
+	bde_outline(bde(im), 8, y + 5, 280, 28, corner(6), ui.in_find ? 2 : 1,
 	    ui.in_find ? l->accent : l->line);
 	edit_draw(im, &ui.find, 18, (float)(y + 5), 260, 28, &bar_style,
 	    l->ink, (l->accent & 0xffffff) | 0x60000000, ui.in_find &&
@@ -393,7 +433,7 @@ draw_find(struct image *im)
 		int x = i == 2 ? ui.w - 36 : 296 + i * 32;
 
 		if (ui.hot == HOT_FIND_UP + i)
-			bde_round(bde(im), x, y + 5, 28, 28, 6, l->hover,
+			bde_round(bde(im), x, y + 5, 28, 28, corner(6), l->hover,
 			    l->hover);
 		icon(im, x + 6, y + 11, 16, path[i], l->ink);
 	}
@@ -460,8 +500,8 @@ draw_page(struct image *im)
 		bde_fill(bde(im), v.w - SCROLL_W, v.y, SCROLL_W, v.h,
 		    l->panel_bottom);
 		scroll_place(&at, &high);
-		bde_round(bde(im), v.w - SCROLL_W + 3, at + 2, SCROLL_W - 6, high - 4, 3,
-		    c, c);
+		bde_round(bde(im), v.w - SCROLL_W + 3, at + 2, SCROLL_W - 6, high - 4,
+		    corner(3),		    c, c);
 	}
 	if (text != NULL) {
 		uint32_t ink = l->dark ? 0xffffe9a8 : 0xff5c4a00;
@@ -479,9 +519,120 @@ draw_page(struct image *im)
 		if (w > v.w * 3 / 4)
 			w = v.w * 3 / 4;
 		at = v.y + v.h - 24;
-		bde_round(bde(im), -6, at, w + 6, 30, 6, l->paper, l->paper);
-		bde_outline(bde(im), -6, at, w + 6, 30, 6, 1, l->line);
+		bde_round(bde(im), -6, at, w + 6, 30, corner(6), l->paper, l->paper);
+		bde_outline(bde(im), -6, at, w + 6, 30, corner(6), 1, l->line);
 		label(im, 8, at + 17, w - 16, over, &small_style, l->ink);
+	}
+}
+
+/* ---- The card about signing in ---- */
+
+static void
+card_drop(void)
+{
+	free(card.origin);
+	free(card.name);
+	if (card.word != NULL)
+		wipe(card.word, strlen(card.word));
+	free(card.word);
+	memset(&card, 0, sizeof(card));
+	ui.draw = true;
+}
+
+static struct area
+card_place(void)
+{
+	struct area v = view();
+	int w = CARD_W < v.w - 40 ? CARD_W : v.w - 40;
+
+	return (struct area){ v.w - w - 22, v.y + 10, w, card.kind ==
+	    CARD_FILL ? 40 + card.n * CARD_ROW + 6 : 100 };
+}
+
+/* Its buttons; the last one is the X in the corner. False: there's none */
+static bool
+card_button(int i, struct area *a, const char **text)
+{
+	static const char *const save[] = { "Save", "Never here", "Not now" },
+	    *const shut[] = { "Unlock", "Not now" };
+	struct area c = card_place();
+	int n = card.kind == CARD_SAVE ? 3 : card.kind == CARD_SHUT ? 2 :
+	    card.n, w = (c.w - 24 - 8 * (n - 1)) / (n > 0 ? n : 1);
+
+	if (i > n || card.kind == CARD_NONE)
+		return false;
+	*text = "";
+	if (i == n)
+		*a = (struct area){ c.x + c.w - 30, c.y + 8, 22, 22 };
+	else if (card.kind == CARD_FILL) {
+		*a = (struct area){ c.x + 12, c.y + 38 + i * CARD_ROW, c.w - 24,
+		    CARD_ROW - 6 };
+		*text = logins[card.who[i]].name;
+	} else {
+		*a = (struct area){ c.x + 12 + i * (w + 8), c.y + 60, w, 28 };
+		*text = card.kind == CARD_SAVE ? save[i] : shut[i];
+	}
+	return true;
+}
+
+static bool
+card_seen(void)
+{
+	return card.kind != CARD_NONE && card.tab == tab()->id;
+}
+
+static void
+draw_card(struct image *im)
+{
+	const struct bde_look *l = &ui.look;
+	struct area c = card_place(), a;
+	const char *text, *host = strstr(card.origin, "//");
+	struct style bold = bar_style;
+	char *line;
+	int i;
+
+	host = host != NULL ? host + 2 : card.origin;
+	bde_round(bde(im), c.x - 1, c.y + 2, c.w + 2, c.h, corner(9),
+	    0x40000000, 0x40000000);
+	bde_round(bde(im), c.x, c.y, c.w, c.h, corner(8), l->paper, l->paper);
+	bde_outline(bde(im), c.x, c.y, c.w, c.h, corner(8), 1, l->line);
+	bold.bold = true;
+	line = card.kind == CARD_FILL ? xprintf("Sign in to %s as", host) :
+	    xstrdup(card.kind == CARD_SHUT ? "Your passwords are locked" :
+	    login_find(card.origin, card.name) >= 0 ? "Change the saved "
+	    "password?" : "Save this password?");
+	label(im, c.x + 14, c.y + 24, c.w - 50, line, &bold, l->ink);
+	free(line);
+	if (card.kind != CARD_FILL) {
+		line = card.kind == CARD_SHUT ? xprintf("for %s", host) :
+		    *card.name != '\0' ? xprintf("%s at %s", card.name, host) :
+		    xprintf("at %s", host);
+		label(im, c.x + 14, c.y + 46, c.w - 28, line, &small_style,
+		    l->soft);
+		free(line);
+	}
+	for (i = 0; card_button(i, &a, &text); i++) {
+		if (*text != '\0' || a.w > 22) {
+			char *more = NULL;
+
+			if (font_width(text, (int)strlen(text), &bar_style) >
+			    (float)(a.w - 16)) {
+				int n = font_at(text, (int)strlen(text),
+				    &bar_style, (float)(a.w - 36));
+
+				more = xprintf("%.*s\xe2\x80\xa6", n, text);
+			}
+			bde_button(bde(im), l, a.x, a.y, a.w, a.h, more != NULL
+			    ? more : *text != '\0' ? text : "(no name)",
+			    ui.hot == HOT_CARD + 1 + i, i == 0 && card.kind !=
+			    CARD_FILL);
+			free(more);
+			continue;
+		}
+		if (ui.hot == HOT_CARD + 1 + i)
+			bde_round(bde(im), a.x, a.y, a.w, a.h, corner(5),
+			    l->hover, l->hover);
+		icon(im, a.x + 4, a.y + 4, 14, "M6 6L18 18M18 6L6 18", l->ink);
 	}
 }
 
@@ -491,10 +642,153 @@ draw(struct image *im)
 	ui.w = im->w;
 	ui.h = im->h;
 	draw_page(im);
+	if (card_seen())
+		draw_card(im);
 	draw_tabs(im);
 	draw_bar(im);
 	if (ui.find_open)
 		draw_find(im);
+}
+
+/* What a page sent to sign in, or that there's a place for it */
+static void
+card_hear(struct tab *t, int what, struct reader *r)
+{
+	char *origin = login_origin(kin_rights(t));
+	const char *name, *word;
+	bool not[256] = { false };
+	int i;
+
+	/* Not for a part of the page that's from others */
+	if (origin == NULL || settings.private || !url_same_origin(origin,
+	    kin_rights(tab_top(t)))) {
+		free(origin);
+		return;
+	}
+	if (what == FROM_LOGIN) {
+		name = get_line(r);
+		word = get_text(r);
+		if (r->bad || strlen(name) > 300 || login_never(origin)) {
+			free(origin);
+			return;
+		}
+		/* Some ask who it is on one page, and for the rest on another. */
+		if (word == NULL) {
+			free(ui.last_name);
+			free(ui.last_origin);
+			ui.last_name = xstrdup(name);
+			ui.last_origin = origin;
+			return;
+		}
+		if (*name == '\0' && ui.last_origin != NULL && strcmp(
+		    ui.last_origin, origin) == 0)
+			name = ui.last_name;
+		if (*word == '\0' || strlen(word) > 1000) {
+			free(origin);
+			return;
+		}
+		i = logins_shut() ? -1 : login_find(origin, name);
+		if (i >= 0 && strcmp(logins[i].word, word) == 0) {
+			login_used(i);
+			free(origin);
+			return;
+		}
+		card_drop();
+		card.kind = CARD_SAVE;
+		card.name = xstrdup(name);
+		card.word = xstrdup(word);
+	} else {
+		if (card.kind == CARD_SAVE && card.tab == tab_top(t)->id) {
+			free(origin);
+			return;
+		}
+		card_drop();
+		if (logins_shut())
+			card.kind = CARD_SHUT;
+		while (!logins_shut() && card.n < COUNT(card.who) && nlogins <=
+		    COUNT(not) && (i = login_next(origin, not)) >= 0) {
+			not[i] = true;
+			card.who[card.n++] = i;
+			card.kind = CARD_FILL;
+		}
+		card.turn = logins_turn;
+	}
+	card.origin = origin;
+	card.tab = tab_top(t)->id;
+	card.cell = t->cell;
+	card.since = now_ms();
+	ui.draw = true;
+	if (card.kind == CARD_NONE)
+		card_drop();
+}
+
+static void
+card_use(int i)
+{
+	struct tab *t = tab_of_cell(card.cell);
+	struct area a;
+	const char *text;
+	struct buf *b;
+	char *origin;
+
+	/* The X */
+	if (!card_button(i, &a, &text) || a.w <= 22) {
+		card_drop();
+		return;
+	}
+	switch (card.kind) {
+	case CARD_SAVE:
+		if (i == 0 && logins_shut()) {
+			/* It's still here when they're unlocked. */
+			tab_new("about:passwords", true, NULL);
+			return;
+		}
+		if (i == 0 && !login_keep(card.origin, card.name, card.word)) {
+			char *why = xprintf("The password can't be saved: %s",
+			    strerror(errno));
+
+			notice(why);
+			free(why);
+		} else if (i == 1)
+			login_never_set(card.origin, true);
+		break;
+	case CARD_FILL:
+		/* The page may have become another one meanwhile. */
+		origin = t != NULL && t->live ? login_origin(kin_rights(t)) :
+		    NULL;
+		if (origin != NULL && strcmp(origin, card.origin) == 0) {
+			b = wire_begin(&t->to, TO_LOGIN);
+			put_text(b, logins[card.who[i]].name);
+			put_text(b, logins[card.who[i]].word);
+			wire_end(&t->to);
+			login_used(card.who[i]);
+		}
+		free(origin);
+		break;
+	case CARD_SHUT:
+		if (i == 0)
+			tab_new("about:passwords", true, NULL);
+		break;
+	default:
+		break;
+	}
+	card_drop();
+}
+
+/* It goes with what it's about. */
+static void
+card_check(void)
+{
+	int i;
+
+	if (card.kind == CARD_NONE)
+		return;
+	for (i = 0; i < tabs.n && tabs.tab[i]->id != card.tab; i++)
+		;
+	if (i == tabs.n || now_ms() - card.since > CARD_LONG ||
+	    (card.kind != CARD_SAVE && tab_of_cell(card.cell) == NULL) ||
+	    (card.kind == CARD_FILL && card.turn != logins_turn))
+		card_drop();
 }
 
 static int
@@ -531,6 +825,17 @@ hot_at(int x, int y)
 		    328 && x < 360 ? HOT_FIND_DOWN : HOT_NONE;
 	if (note() != NULL && y < TABS_H + BAR_H + NOTE_H)
 		return HOT_NOTE;
+	if (card_seen()) {
+		struct area c = card_place();
+		const char *text;
+
+		for (i = 0; card_button(i, &f, &text); i++)
+			if (x >= f.x && x < f.x + f.w && y >= f.y && y < f.y +
+			    f.h)
+				return HOT_CARD + 1 + i;
+		if (x >= c.x && x < c.x + c.w && y >= c.y && y < c.y + c.h)
+			return HOT_CARD;
+	}
 	return x >= ui.w - SCROLL_W && tab()->high > (float)view().h + 1 ?
 	    HOT_SCROLL : HOT_PAGE;
 }
@@ -689,8 +994,17 @@ command(int c)
 			tab_save(t, starts(t->url, "view-source:") ? t->url +
 			    12 : t->url);
 		return;
+	case CMD_PRIVATE:
+		keeper_private("");
+		return;
+	case CMD_LINK_PRIVATE:
+		if (ui.menu_link != NULL)
+			keeper_private(ui.menu_link);
+		return;
 	case CMD_MARK:
-		if (!starts(t->url, "about:"))
+		if (settings.private)
+			notice("A private window can't change the bookmarks.");
+		else if (!starts(t->url, "about:"))
 			mark();
 		return;
 	case CMD_HOME:
@@ -701,6 +1015,13 @@ command(int c)
 		return;
 	case CMD_SITES:
 		tab_new("about:sites", true, NULL);
+		return;
+	case CMD_PASSWORDS:
+		tab_new("about:passwords", true, NULL);
+		return;
+	case CMD_FILL:
+		tabs.acted = now_ms();
+		tab_do(in, DO_LOGIN);
 		return;
 	case CMD_HELP:
 		tab_new("about:help", true, NULL);
@@ -764,6 +1085,10 @@ command(int c)
 		compat_toggle(t->url);
 		tab_reload(t);
 		break;
+	case CMD_ADS:
+		ads_toggle(t->url);
+		tab_reload(t);
+		break;
 	case CMD_FRESH:
 		settings.fresh = !settings.fresh;
 		settings_changed();
@@ -785,15 +1110,22 @@ static void
 main_menu(void)
 {
 	bool web = !starts(tab()->url, "about:");
+	char ads[60];
 	struct bde_item m[] = {
 		{ "New tab", "Ctrl+T", CMD_NEW_TAB, false, false },
+		{ "New private window", "Ctrl+Shift+P", CMD_PRIVATE, false,
+		    false },
 		{ "Reopen closed tab", "Ctrl+Shift+T", CMD_REOPEN, tabs.nclosed
 		    == 0, false },
 		{ NULL, NULL, 0, false, false },
 		{ mark_find(tab()->url) >= 0 ? "Remove bookmark" :
-		    "Add bookmark", "Ctrl+D", CMD_MARK, !web, false },
-		{ "History", "Ctrl+H", CMD_HISTORY, false, false },
+		    "Add bookmark", "Ctrl+D", CMD_MARK, !web ||
+		    settings.private, false },
+		{ "History", "Ctrl+H", CMD_HISTORY, settings.private, false },
 		{ "Sites and sign-ins", NULL, CMD_SITES, false, false },
+		{ "Fill in the password", NULL, CMD_FILL, !web || nlogins == 0,
+		    false },
+		{ "Passwords", NULL, CMD_PASSWORDS, settings.private, false },
 		{ NULL, NULL, 0, false, false },
 		{ "Find on this page", "Ctrl+F", CMD_FIND, false, false },
 		{ "Bigger", "Ctrl++", CMD_BIGGER, false, false },
@@ -803,16 +1135,23 @@ main_menu(void)
 		{ "Save page", "Ctrl+S", CMD_SAVE, !web, false },
 		{ "Show source", "Ctrl+U", CMD_SOURCE, false, false },
 		{ "Run scripts", NULL, CMD_SCRIPTS, false, !settings.no_scripts },
+		{ ads, NULL, CMD_ADS, !starts(tab()->url, "http"), ads_off(
+		    tab()->url) },
 		{ "Compatibility mode", NULL, CMD_COMPAT, !starts(tab()->url,
 		    "http"), compat_for(tab()->url) },
 		{ NULL, NULL, 0, false, false },
-		{ "Open the last tabs at start", NULL, CMD_FRESH, false,
+		{ "Open the last tabs at start", NULL, CMD_FRESH,
+		    settings.private,
 		    !settings.fresh },
 		{ NULL, NULL, 0, false, false },
 		{ "Help", "F1", CMD_HELP, false, false },
 		{ "Quit", "Ctrl+Q", CMD_QUIT, false, false },
 	};
 
+	if (tab()->ads > 0)
+		snprintf(ads, sizeof(ads), "Block ads (%d here)", tab()->ads);
+	else
+		strcpy(ads, "Block ads");
 	bde_menu(ui.win, m, COUNT(m));
 }
 
@@ -834,6 +1173,8 @@ page_menu(struct tab *t, struct reader *r)
 #define ADD(l, h, c, o) m[k++] = (struct bde_item){ l, h, c, o, false }
 	if (link != NULL) {
 		ADD("Open in new tab", NULL, CMD_LINK_TAB, false);
+		ADD("Open in private window", NULL, CMD_LINK_PRIVATE,
+		    !starts(link, "http"));
 		ADD("Copy address", NULL, CMD_LINK_COPY, false);
 		ADD("Save link", NULL, CMD_LINK_SAVE, !starts(link, "http"));
 		ADD(NULL, NULL, 0, false);
@@ -898,6 +1239,10 @@ hear(struct tab *t, int what, struct reader *r)
 	const char *s;
 
 	switch (what) {
+	case FROM_LOGIN:
+	case FROM_LOGINS:
+		card_hear(t, what, r);
+		break;
 	case FROM_COPY:
 		s = get_text(r);
 		if (s != NULL)
@@ -1072,6 +1417,12 @@ keys_for_window(const struct bde_event *e)
 		case BDE_PAGE_UP:
 			tabs_show((tabs.cur + tabs.n - 1) % tabs.n);
 			return true;
+		case 'p':
+		case 'n':
+			if (!shift)
+				break;
+			command(CMD_PRIVATE);
+			return true;
 		case 'l':
 			bar_focus(true);
 			return true;
@@ -1194,6 +1545,12 @@ key(const struct bde_event *e)
 	if (keys_for_window(e))
 		return;
 	f = typing(&w);
+	if (card_seen() && f == NULL && (e->key == 27 || card.kind !=
+	    CARD_SAVE)) {
+		card_drop();
+		if (e->key == 27)
+			return;
+	}
 	if (e->key == 27) {
 		if (ui.in_bar)
 			bar_focus(false);
@@ -1260,6 +1617,11 @@ press(const struct bde_event *e)
 	}
 	if (hot != HOT_PAGE && e->button != 1)
 		return;
+	if (hot >= HOT_CARD && hot < HOT_TAB) {
+		if (hot > HOT_CARD)
+			card_use(hot - HOT_CARD - 1);
+		return;
+	}
 	if (hot >= HOT_TAB) {
 		if (hot - HOT_TAB != tabs.cur)
 			tabs_show(hot - HOT_TAB);
@@ -1289,7 +1651,7 @@ press(const struct bde_event *e)
 		command(CMD_HOME);
 		break;
 	case HOT_STAR:
-		mark();
+		command(CMD_MARK);
 		break;
 	case HOT_MENU:
 		main_menu();
@@ -1339,6 +1701,8 @@ press(const struct bde_event *e)
 			    (float)v.h * 0.9f);
 		break;
 	case HOT_PAGE:
+		if (card_seen() && card.kind != CARD_SAVE)
+			card_drop();
 		tabs.acted = now_ms();
 		ui.in_page = true;
 		place();
@@ -1559,6 +1923,7 @@ run(const char *url)
 		if (tabs.n == 0)
 			return;
 		say_check();
+		card_check();
 		if (tabs.changed) {
 			tabs.changed = false;
 			bar_fill();
@@ -1572,7 +1937,7 @@ run(const char *url)
 			if (want != pointer)
 				bde_pointer(ui.win, pointer = want);
 		}
-		name = tab_title(tab());
+		name = settings.private ? "Private window" : tab_title(tab());
 		if (title == NULL || strcmp(title, name) != 0) {
 			free(title);
 			title = xstrdup(name);
@@ -1667,6 +2032,7 @@ usage(void)
 	    "       bryBrowser -s file.ppm [-g WxH] [-z zoom] [-a] [-d] address\n"
 	    "                                   draw it: -a all of it, "
 	    "-d dark\n"
+	    "       bryBrowser -p [address]     a private window\n"
 	    "       -j: without scripts, -c: print what they say, -w ms: wait "
 	    "for them\n");
 	exit(2);
@@ -1681,7 +2047,7 @@ main(int argc, char **argv)
 	float zoom = 1;
 
 	tabs.after = 300;
-	while ((c = getopt(argc, argv, "bts:g:z:adjcw:v")) != -1)
+	while ((c = getopt(argc, argv, "bts:g:z:adjcw:vp")) != -1)
 		switch (c) {
 		case 'b':		/* for tests */
 			dump = DUMP_BOXES;
@@ -1711,6 +2077,9 @@ main(int argc, char **argv)
 		case 'd':
 			tabs.dark = true;
 			break;
+		case 'p':
+			settings.private = true;
+			break;
 		case 'j':
 			settings.no_scripts = true;
 			break;
@@ -1727,6 +2096,9 @@ main(int argc, char **argv)
 			usage();
 		}
 	url = optind < argc ? argv[optind] : NULL;
+	if (settings.private && url == NULL && (url = getenv(KEEPER_URL)) !=
+	    NULL && !starts(url, "http:") && !starts(url, "https:"))
+		url = NULL;
 	if (url == NULL && out != NULL)
 		usage();
 	if (dump == DUMP_ALL && (out == NULL || strcmp(out, "-") == 0))
@@ -1760,7 +2132,8 @@ main(int argc, char **argv)
 		return 1;
 	}
 	if (!keeper_start(typed_url, tabs.given != NULL ? tabs.given->data.p :
-	    "", tabs.given != NULL ? tabs.given->data.n : 0))
+	    "", tabs.given != NULL ? tabs.given->data.n : 0,
+	    settings.private))
 		return 0;		/* the one that runs has it */
 	recall_load();
 	net_start();

@@ -238,6 +238,7 @@ look_tell(struct tab *t)
 	put_int(b, !settings.no_scripts);
 	put_int(b, tabs.talks);
 	put_int(b, compat_for(tab_top(t)->url));
+	put_int(b, ads_off(tab_top(t)->url));
 	wire_end(&t->to);
 }
 
@@ -393,6 +394,7 @@ page_show_past(struct tab *t, bool back, const char *error, int status)
 	t->x = back ? q->x : 0;
 	t->y = back ? q->y : 0;
 	t->high = 0;
+	t->ads = 0;
 	t->asleep = false;
 	tabs.changed = true;
 	tabs_changed();
@@ -620,6 +622,12 @@ tab_load(struct tab *t, const char *url, const char *body, size_t len,
 {
 	struct request *r;
 
+	if (t->up != NULL && ads_blocked(tab_top(t)->url, url)) {
+		tab_top(t)->ads++;
+		tab_text(t, "about:blank", "text/html", "", 0, kin_nobody,
+		    NULL);
+		return;
+	}
 	t->going = xstrdup(url);
 	if (starts(url, "view-source:"))
 		url += 12;
@@ -1046,6 +1054,13 @@ hear_want(struct tab *t, struct reader *m, bool script)
 		net_free(r);
 		r = given_copy();
 		answer(t, id, NULL, r, false);
+		net_free(r);
+		return;
+	}
+	if (ads_blocked(tab_top(t)->url, r->url)) {
+		tab_top(t)->ads++;
+		answer(t, id, "Blocked: it's for ads.", NULL, false);
+		fetch_free(f);
 		net_free(r);
 		return;
 	}
@@ -1477,6 +1492,10 @@ hear(struct tab *t, struct msg *m)
 		    "link: %.60s", s) : xprintf("%.200s", s);
 		tabs.notice(text);
 		free(text);
+		break;
+	case FROM_LOGIN:		/* It can be a while after the click. */
+		if (tabs.dump < 0)
+			tabs.hear(t, m->what, r);
 		break;
 	case FROM_PONG:
 		t->pinged = 0;

@@ -16,12 +16,31 @@ char *recall_tabs_were(size_t *n);		/* the caller frees it */
 extern struct settings {
 	bool no_scripts;		/* the user doesn't want any */
 	bool fresh;			/* don't open the last tabs again */
+	bool private;			/* nothing stays: it's all forgotten
+					 * when this window is closed */
 } settings;
 void settings_changed(void);
 /* Compatibility mode: the browser tells this address's site that it's Firefox.
  * Any thread may ask. */
 bool compat_for(const char *url);
 void compat_toggle(const char *url);
+
+/* ---- Ads: see ads.h ----
+ * Should a page there not get this? For the window's thread. */
+bool ads_blocked(const char *page, const char *url);
+bool ads_off(const char *page);		/* they are, on that page's site */
+void ads_toggle(const char *page);
+/* Sites that may show them, and hosts that the user doesn't want. Each _next
+ * starts with NULL in *at, and what it returns has to be freed. */
+void ads_let_set(const char *site, bool on);
+char *ads_let_next(const char **at);
+bool ads_more_set(const char *host, bool on);	/* false: it's no host */
+char *ads_more_next(const char **at);
+
+/* Origins that passwords shouldn't be saved for: see logins.h */
+bool login_never(const char *origin);
+void login_never_set(const char *origin, bool on);
+char *login_never_next(const char **at);
 
 /* ---- Bookmarks ---- */
 struct mark { char *url, *title; };

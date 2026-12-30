@@ -10,6 +10,7 @@
 #include "crypto.h"
 #include "keeper.h"
 #include "kin.h"
+#include "recall.h"
 
 enum {
 	LEVELS = 16,
@@ -419,7 +420,7 @@ lock_free(struct vault *v, struct lock *l)
 	free(l->names);
 	free(l->sizes);
 	free(l);
-	if (v->locks == NULL && tabs.dump < 0) {
+	if (v->locks == NULL && tabs.dump < 0 && !settings.private) {
 		/* Nobody needs it now. */
 		size_t file = v->file;
 

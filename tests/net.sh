@@ -44,6 +44,17 @@ case $got in
 "8"[0-9]" tried, 0 bad") ;;
 *) echo "not ok: frames and workers: $got"; bad=$((bad + 1));;
 esac
+# Nothing from hosts that only have ads
+got=$(http_proxy=http://127.0.0.1:$port "$prog" -w 600 -t \
+    "http://site.test/ads" 2>/dev/null)
+n=$((n + 1))
+for want in refused "site.test<cdn.test" no-fetch loaded:0,true; do
+	case $got in
+	*"an ad"*) echo "not ok: an ad is shown"; bad=$((bad + 1)); break;;
+	*"$want"*) ;;
+	*) echo "not ok: ads: no $want in $got"; bad=$((bad + 1)); break;;
+	esac
+done
 # So does this one, about answers that come bit by bit.
 got=$("$prog" -w 3500 -t "http://127.0.0.1:$port/flow/main.html" 2>/dev/null |
     grep -e "^not ok" -e " tried, ")

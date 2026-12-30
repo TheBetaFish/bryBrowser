@@ -259,3 +259,29 @@ hkdf_expand(int size, const uint8_t *key, const void *info, size_t info_n,
 	}
 	wipe(t, sizeof(t));
 }
+
+void
+key_from_word(const char *word, const uint8_t *salt, size_t salt_n, int rounds,
+    uint8_t key[32])
+{
+	struct hmac first, h;
+	uint8_t u[32];
+	int i, k;
+
+	hmac_start(&first, SHA256, word, strlen(word));
+	h = first;
+	hmac_add(&h, salt, salt_n);
+	hmac_add(&h, "\0\0\0\1", 4);	/* one block is all it takes */
+	hmac_end(&h, u);
+	memcpy(key, u, 32);
+	for (i = 1; i < rounds; i++) {
+		h = first;
+		hmac_add(&h, u, 32);
+		hmac_end(&h, u);
+		for (k = 0; k < 32; k++)
+			key[k] ^= u[k];
+	}
+	wipe(&first, sizeof(first));
+	wipe(&h, sizeof(h));
+	wipe(u, sizeof(u));
+}

@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: 0BSD */
 #include "choose.h"
+#include "crypto.h"
 #include "cell.h"
 #include "font.h"
 #include "inner.h"
@@ -63,10 +64,20 @@ static struct {
 	struct buf placed;		/* what the window knows of that */
 	struct msg *held, **held_end;	/* for a worker that isn't ready */
 	bool loaded;			/* the window knows that, too */
+	int focus_doc;			/* where autofocus has been seen to */
 	bool done;			/* it was written down: that's all */
 	bool on_bar;			/* the scroll bar of a frame is held */
 	float grab;			/* and where */
+
+	/* What was typed to sign in, until it's clear that it was sent */
+	char *login_name, *login_word;	/* the word can be NULL */
+	struct node *login_at;		/* the field it was in */
+	int64_t login_since;		/* or 0 */
+	struct node *login_asked;	/* a field that names were offered for */
+	int login_doc, asked_doc;	/* the documents that these are in */
 } me = { .dump = -1, .zoom = 1 };
+
+static bool is_text(const struct node *n);
 
 /* ---- What it says to the window ---- */
 
@@ -537,12 +548,267 @@ hover(int x, int y)
 
 /* ---- Doing things ---- */
 
+/* ---- Signing in ----
+ * What's typed is only told to the window when it was sent, and what the window
+ * knows only comes here when the user has picked it. */
+
+static bool
+is_word(const struct node *n)
+{
+	const char *type;
+
+	return n->tag == TAG_input && field_kind(n) == FIELD_TEXT && (type =
+	    node_attr(n, "type")) != NULL && same(type, "password");
+}
+
+static bool
+says(const struct node *n, const char *what)
+{
+	const char *v = node_attr(n, "autocomplete");
+
+	return v != NULL && find_in(v, what) != NULL;
+}
+
+/* A field for who it is: how sure that is, or 0 */
+static int
+is_name(const struct node *n)
+{
+	const char *type = node_attr(n, "type"), *name = node_attr(n, "name");
+
+	if (n->tag != TAG_input || field_kind(n) != FIELD_TEXT || is_word(n) ||
+	    says(n, "one-time-code") || says(n, "cc-") || (type != NULL && (
+	    same(type, "search") || same(type, "number") || same(type, "url"))))
+		return 0;
+	return says(n, "username") ? 4 : says(n, "email") || (type != NULL &&
+	    same(type, "email")) ? 3 : name != NULL && (find_in(name, "user") !=
+	    NULL || find_in(name, "login") != NULL || find_in(name, "mail") !=
+	    NULL) ? 2 : 1;
+}
+
+struct login_form {
+	struct node *name, *word[4];	/* or NULL */
+	int nwords;
+};
+
+/* What there is around this field or button: its form, or all of the page */
+static struct login_form
+login_form(struct node *n, bool typed)
+{
+	struct node *form = n->tag == TAG_form ? n : field_form(n), *k;
+	struct login_form f = { 0 };
+	int best = 0;
+
+	for (k = form != NULL ? form : me.p->doc->root; k != NULL; k =
+	    node_next(k, form)) {
+		bool full = k->field != NULL && k->field->edit.text.n > 0;
+		int sure;
+
+		if (k->type != NODE_ELEMENT || k->box == NULL || field_off(k) ||
+		    (typed && !full))
+			continue;
+		if (is_word(k) && !says(k, "one-time-code") && !says(k,
+		    "cc-")) {
+			if (f.nwords < COUNT(f.word))
+				f.word[f.nwords++] = k;
+			continue;
+		}
+		sure = is_name(k);
+		/* The last one in front of the password, unless one says that
+		 * it's for this */
+		if (sure > 0 && (f.nwords == 0 ? sure >= best || (sure > 1 &&
+		    best < 4) : sure > best)) {
+			f.name = k;
+			best = sure;
+		}
+	}
+	/* Without a password, any field could be for something else. */
+	if (f.nwords == 0 && best < 3)
+		f.name = NULL;
+	return f;
+}
+
+static void
+login_drop(void)
+{
+	free(me.login_name);
+	if (me.login_word != NULL)
+		wipe(me.login_word, strlen(me.login_word));
+	free(me.login_word);
+	me.login_name = me.login_word = NULL;
+	me.login_at = NULL;
+	me.login_since = 0;
+}
+
+/* A button was used, or Enter: this could be signing in. */
+static void
+login_note(struct node *n)
+{
+	struct login_form f;
+	struct node *word = NULL;
+	int i;
+
+	if (n == NULL || about.kin.kind > KIN_FRAME || !starts(page_from(me.p),
+	    "http"))
+		return;
+	f = login_form(n, true);
+	if (f.nwords == 0 && f.name == NULL)
+		return;
+	/* A new password is typed twice, and mostly after the old one. */
+	for (i = 0; i < f.nwords; i++)
+		if (word == NULL || says(f.word[i], "new-password") || (i > 1 &&
+		    strcmp(f.word[i]->field->edit.text.p, f.word[i -
+		    1]->field->edit.text.p) == 0))
+			word = f.word[i];
+	login_drop();
+	me.login_name = xstrdup(f.name != NULL ? f.name->field->edit.text.p :
+	    "");
+	me.login_word = word != NULL ? xstrdup(word->field->edit.text.p) :
+	    NULL;
+	me.login_at = word != NULL ? word : f.name;
+	me.login_since = now_ms();
+	me.login_doc = me.p->doc_id;
+}
+
+static void
+login_sent(void)
+{
+	struct buf *b;
+
+	if (me.login_since == 0)
+		return;
+	b = wire_begin(&me.to, FROM_LOGIN);
+	put_text(b, me.login_name);
+	put_text(b, me.login_word);
+	wire_end(&me.to);
+	login_drop();
+}
+
+/* Pages that do it all by scripts take the field away when it's done. Returns
+ * when to look again, or 0. */
+static int64_t
+login_look(int64_t now)
+{
+	struct node *n = me.login_at, *k;
+
+	if (me.login_since == 0)
+		return 0;
+	if (me.login_doc != me.p->doc_id) {
+		login_sent();
+		return 0;
+	}
+	for (k = n; k->parent != NULL || k->host != NULL; k = k->parent != NULL
+	    ? k->parent : k->host)
+		;
+	if (k != me.p->doc->root || (n->box == NULL && !me.p->need_style &&
+	    !me.p->need_layout && me.p->layout != NULL)) {
+		login_sent();
+		return 0;
+	}
+	if (now - me.login_since > 15000) {
+		login_drop();
+		return 0;
+	}
+	return now + 300;
+}
+
+/* The user went to a field where a name or a password goes. */
+static void
+login_offer(struct node *n, bool wanted)
+{
+	struct login_form f;
+
+	if (n == NULL || !is_text(n) || (!wanted &&
+	    field_get(n)->edit.text.n > 0) || about.kin.kind > KIN_FRAME)
+		return;
+	f = login_form(n, false);
+	if (n != f.name && !is_word(n) && !wanted)
+		return;
+	if (f.name == NULL && f.nwords == 0)
+		return;
+	me.login_asked = n;
+	me.asked_doc = me.p->doc_id;
+	wire_say(&me.to, FROM_LOGINS);
+}
+
+/* A page can say where typing should go at first, unless the user was faster. */
+static void
+autofocus(void)
+{
+	struct page *p = me.p;
+	struct node *n;
+
+	if (p->doc == NULL || p->layout == NULL || p->need_style ||
+	    p->need_layout)
+		return;
+	if (p->focus != NULL || about.kin.kind != KIN_TAB) {
+		me.focus_doc = p->doc_id;
+		return;
+	}
+	for (n = p->doc->root; n != NULL; n = node_next(n, NULL))
+		if (n->type == NODE_ELEMENT && n->box != NULL && node_attr(n,
+		    "autofocus") != NULL && field_kind(n) != FIELD_NONE &&
+		    !field_off(n))
+			break;
+	if (n == NULL && !me.loaded)
+		return;			/* It may still come. */
+	me.focus_doc = p->doc_id;
+	if (n != NULL)
+		page_focus(p, n);
+	me.blink = now_ms();
+}
+
+static void
+login_type(struct node *n, const char *text)
+{
+	int id = me.p->doc_id;
+
+	if (strcmp(field_get(n)->edit.text.p != NULL ?
+	    field_get(n)->edit.text.p : "", text) == 0)
+		return;
+	page_focus(me.p, n);
+	if (me.p->doc_id != id || me.p->focus != n || !ask_typed(text,
+	    BY_PASTE))
+		return;
+	edit_set(&field_get(n)->edit, text);
+	me.p->need_draw = true;
+	tell_typed(n, text, BY_PASTE);
+	if (me.p->doc_id == id && field_get(n)->typed) {
+		field_get(n)->typed = false;
+		tell("change", n, NULL);
+	}
+}
+
+/* The user has picked who to be. */
+static void
+login_fill(const char *name, const char *word)
+{
+	struct login_form f;
+	int i;
+
+	if (me.login_asked == NULL || me.asked_doc != me.p->doc_id)
+		return;
+	f = login_form(me.login_asked, false);
+
+	if (f.name != NULL && *name != '\0')
+		login_type(f.name, name);
+	for (i = 0; i < f.nwords; i++)
+		if (!says(f.word[i], "new-password")) {
+			login_type(f.word[i], word);
+			break;
+		}
+	me.login_asked = NULL;
+}
+
+/* ---- Going somewhere ---- */
+
 static void
 leave(const char *url, const char *body, size_t len, const char *type,
     bool replace, int where, int id, bool show, bool refresh)
 {
-	struct buf *b = wire_begin(&me.to, FROM_GO);
+	struct buf *b;
 
+	login_sent();
+	b = wire_begin(&me.to, FROM_GO);
 	put_text(b, url);
 	put_int(b, body != NULL);
 	put_bytes(b, body, len);
@@ -620,6 +886,8 @@ send_form(struct node *form, struct node *button)
 	int where, id;
 	size_t len;
 
+	if (form != NULL && me.login_since == 0)
+		login_note(form);
 	if (form == NULL || !page_send(me.p, form, button, &url, &body, &len,
 	    &type)) {
 		if (form != NULL)
@@ -970,6 +1238,15 @@ command(int c)
 		if (me.menu_doc == p->doc && me.menu_node != NULL)
 			options(me.menu_node, me.menu_from);
 		break;
+	case DO_LOGIN:
+		if (p->focus != NULL && is_text(p->focus))
+			login_offer(p->focus, true);
+		else if (p->doc != NULL) {
+			struct login_form f = login_form(p->doc->root, false);
+
+			login_offer(f.nwords > 0 ? f.word[0] : f.name, true);
+		}
+		break;
 	case DO_LEAVE:			/* the note was read */
 		p->scripts = false;
 		break;
@@ -1060,7 +1337,22 @@ static void
 click(struct node *n, const struct bde_event *e, bool follow)
 {
 	struct page *p = me.p;
+	struct node *k;
+	const char *role;
 
+	for (k = n; k != NULL; k = k->parent) {
+		role = node_attr(k, "role");
+		if (field_kind(k) == FIELD_SUBMIT || field_kind(k) ==
+		    FIELD_BUTTON || field_kind(k) == FIELD_IMAGE || k->tag ==
+		    TAG_button || (role != NULL && same(role, "button"))) {
+			login_note(k);
+			break;
+		}
+		if (k->tag == TAG_a && node_attr(k, "href") != NULL) {
+			login_drop();
+			break;
+		}
+	}
 	if (p->world != NULL) {
 		struct bde_event at = *e;
 		float x, y;
@@ -1165,6 +1457,7 @@ key(const struct bde_event *e)
 		if (t != NULL && e->key == '\r') {
 			struct node *form = field_form(p->focus);
 
+			login_note(p->focus);
 			if (field_get(p->focus)->typed) {
 				field_get(p->focus)->typed = false;
 				tell("change", p->focus, NULL);
@@ -1415,7 +1708,8 @@ drag(int x, int y)
 static void
 release(const struct bde_event *e)
 {
-	bool still = me.down && !me.moved && !me.in_field;
+	bool still = me.down && !me.moved && !me.in_field, field = me.in_field
+	    && !me.moved;
 	struct page *p = me.p;
 	struct node *n, *k, *under = me.under;
 
@@ -1459,6 +1753,8 @@ release(const struct bde_event *e)
 			use(n, (e->mods & BDE_CTRL) != 0);
 	}
 	hover(e->x, e->y);
+	if (field && p->doc != NULL)
+		login_offer(p->focus, false);
 }
 
 /* Scroll the part that the mouse is over, or else the page. */
@@ -1690,6 +1986,7 @@ wish(struct page *p, struct wish *w)
 		wire_end(&me.to);
 		break;
 	case WISH_RELOAD:
+		login_sent();
 		put_int(wire_begin(&me.to, FROM_RELOAD), w->refresh);
 		wire_end(&me.to);
 		me.leaving = true;
@@ -1820,6 +2117,7 @@ hear(struct msg *m)
 		about.no_scripts = get_int(r) == 0;
 		world_talks = get_int(r) != 0;
 		about.compat = get_int(r) != 0;
+		about.no_ads = get_int(r) != 0;
 		p->need_style = p->lit = p->doc != NULL;
 		break;
 	case TO_SIZE:
@@ -1946,6 +2244,13 @@ hear(struct msg *m)
 	case TO_STAY:
 		me.leaving = false;
 		me.quiet = now_ms();
+		break;
+	case TO_LOGIN:
+		s = get_line(r);
+		t = get_line(r);
+		if (!r->bad)
+			login_fill(s, t);
+		wipe((void *)(uintptr_t)t, strlen(t));
 		break;
 	case TO_PING:
 		wire_say(&me.to, FROM_PONG);
@@ -2295,6 +2600,9 @@ work(void)
 		draw();
 	if (me.shown)
 		when = sooner(when, p->next);
+	if (me.focus_doc != p->doc_id)
+		autofocus();
+	when = sooner(when, login_look(now_ms()));
 	if (p->script == NULL)
 		state_tell();
 	return p->wish != NULL ? 1 : when;

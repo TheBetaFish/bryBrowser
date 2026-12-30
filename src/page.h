@@ -149,6 +149,7 @@ struct about {			/* what's around the page */
 	uint32_t accent;
 	bool no_scripts;		/* the user doesn't want any */
 	bool compat;			/* it's to be like Firefox */
+	bool no_ads;
 	/* It needs a file. The request belongs to that one then. */
 	void (*want)(struct request *r);
 	void (*unwant)(struct request *r);

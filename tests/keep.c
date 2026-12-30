@@ -2,7 +2,9 @@
 /* Is it all still there when the browser starts again, and gone when it was
  * told to forget? It makes a home of its own for that. */
 #include "../src/cookies.h"
+#include "../src/crypto.h"
 #include "../src/keeper.h"
+#include "../src/logins.h"
 #include "../src/recall.h"
 #include "../src/vault.h"
 
@@ -139,10 +141,66 @@ in_vault(const char *jar)
 	return all;
 }
 
+/* Can this be read in the file? */
+static bool
+in_file(const char *what)
+{
+	size_t n;
+	char *all = keeper_read("passwords", &n);
+	bool is = all != NULL && memmem(all, n, what, strlen(what)) != NULL;
+
+	free(all);
+	return is;
+}
+
+static bool
+login_is(const char *origin, const char *name, const char *word)
+{
+	int i = login_find(origin, name);
+
+	return i >= 0 && strcmp(logins[i].word, word) == 0;
+}
+
+static bool
+for_page(const char *url, const char *want)
+{
+	char *origin = login_origin(url);
+	bool same = want == NULL ? origin == NULL : origin != NULL && strcmp(
+	    origin, want) == 0;
+
+	free(origin);
+	return same;
+}
+
 static void
 first(void)
 {
+	/* A known answer: "password" and "salt", 4096 times */
+	static const uint8_t known[] = { 0xc5, 0xe4, 0x78, 0xd5, 0x92, 0x88,
+	    0xc8, 0x41, 0xaa, 0x53, 0x0d, 0xb6, 0x84, 0x5c, 0x4c, 0x8d };
 	const char *a = "https://a.test";
+	uint8_t key[32];
+
+	key_from_word("password", (const uint8_t *)"salt", 4, 4096, key);
+	is("PBKDF2", memcmp(key, known, sizeof(known)) == 0);
+	is("no passwords at first", nlogins == 0 && !logins_guarded());
+	is("passwords", login_keep(a, "bob", "hunter2") && login_keep(
+	    "https://b.test", "bob", "other") && login_keep(a, "ann",
+	    "first") && login_keep(a, "ann", "s\n\xc3\xa4"));
+	is("only for its own site", login_next("https://c.test", NULL) < 0 &&
+	    login_next("http://a.test", NULL) < 0 && login_next(
+	    "https://a.test:8", NULL) < 0);
+	is("they're in the file", in_file("hunter2"));
+	is("encrypted", logins_guard("open sesame") && !logins_shut());
+	is("the file doesn't say", !in_file("hunter2") && !in_file("bob") &&
+	    !in_file("a.test") && !in_file("sesame"));
+	is("one more", login_keep(a, "eve", "3") && !in_file("eve"));
+	is("which pages", for_page("https://a.test/x?y", a) && for_page(
+	    "http://a.test/", NULL) && for_page("http://localhost:80/x",
+	    "http://localhost") && for_page("about:start", NULL) && for_page(
+	    "file:///etc/passwd", NULL) && for_page("http://localhost.a.test/",
+	    NULL));
+	login_never_set("https://b.test", true);
 
 	ASK(a, KEEP_LOCK, 1, 0, 1, "x");
 	ASK(a, KEEP_PUT, 0, 1, 0, "b", "2", "a", "1", "c", "3");
@@ -199,6 +257,21 @@ second(void)
 	struct reader r = { (uint8_t *)were, (uint8_t *)were + len, false };
 	int i, k;
 
+	is("passwords are locked", logins_guarded() && logins_shut() &&
+	    nlogins == 0);
+	is("so none can be added", !login_keep("https://a.test", "x", "y"));
+	is("not with another one", !logins_open("open sesam") && !logins_open(
+	    "") && nlogins == 0 && logins_shut());
+	is("unlocked", logins_open("open sesame") && nlogins == 4 && login_is(
+	    "https://a.test", "bob", "hunter2") && login_is("https://a.test",
+	    "ann", "s\n\xc3\xa4") && login_is("https://b.test", "bob",
+	    "other") && login_is("https://a.test", "eve", "3"));
+	logins_close();
+	is("locked again", logins_shut() && nlogins == 0 && logins_open(
+	    "open sesame") && nlogins == 4);
+	is("no longer encrypted", logins_guard(NULL) && in_file("hunter2"));
+	is("where not to ask", login_never("https://b.test") && !login_never(
+	    "https://a.test"));
 	is("cookies", sent("https://a.test/", "Cookie: in=yes; more=1\r\n"));
 	is("cookies stay secure", sent("http://a.test/",
 	    "Cookie: more=1\r\n"));
@@ -233,6 +306,11 @@ second(void)
 static void
 third(void)
 {
+	is("passwords without a lock", !logins_guarded() && nlogins == 4);
+	is("one less", login_drop(login_find("https://a.test", "bob")) &&
+	    nlogins == 3 && !in_file("hunter2") && login_is(
+	    "https://a.test", "ann", "s\n\xc3\xa4"));
+	logins_forget();
 	is("a site was forgotten", sent("https://a.test/", "") && *kept(
 	    "https://a.test", "k2") == '\0');
 	is("the other one wasn't", sent("https://b.test/",
@@ -253,6 +331,7 @@ fourth(void)
 	char **host;
 
 	is("all sites were forgotten", sites_all(&host) == 0);
+	is("no passwords either", nlogins == 0 && !logins_guarded());
 }
 
 int
@@ -275,7 +354,7 @@ main(void)
 		pid_t pid = fork();
 
 		if (pid == 0) {
-			if (!keeper_start("", "", 0)) {
+			if (!keeper_start("", "", 0, false)) {
 				printf("not ok: another one is running\n");
 				fflush(stdout);
 				_exit(1);

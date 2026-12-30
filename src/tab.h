@@ -91,6 +91,7 @@ struct tab {
 	struct msg *said;	/* alert() and so on: it waits for the user */
 	int says;
 	bool hush;		/* the user doesn't want any more of them */
+	int ads;		/* that this page didn't get */
 
 	/* What it was told */
 	int w, h;

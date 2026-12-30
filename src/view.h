@@ -11,7 +11,7 @@ void view_run(int fd);
 
 /* For TO_DO. Those from DO_OPTION on are the options of a <select>. */
 enum {
-	DO_COPY = 1, DO_CUT, DO_ALL, DO_SEARCH, DO_MORE, DO_LEAVE,
+	DO_COPY = 1, DO_CUT, DO_ALL, DO_SEARCH, DO_MORE, DO_LOGIN, DO_LEAVE,
 	DO_OPTION = 1000,
 };
 /* For TO_MOUSE */

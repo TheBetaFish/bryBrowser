@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: 0BSD */
 #include "world.h"
+#include "ads.h"
 #include "choose.h"
 #include "inner.h"
 
@@ -1165,7 +1166,8 @@ background_want(struct page *p, const struct style *st)
 static void
 style(struct page *p)
 {
-	struct sheet **s = xmalloc(sizeof(*s) * (size_t)(p->nslots + 2));
+	struct sheet **s = xmalloc(sizeof(*s) * (size_t)(p->nslots + 3));
+	static struct sheet *no_ads;
 	struct node *n;
 	int k = 0;
 
@@ -1183,6 +1185,12 @@ style(struct page *p)
 	css_scripts = !about.no_scripts;
 	if (p->own_faces != NULL)
 		s[k++] = p->own_faces;
+	if (about.no_ads) {
+		if (no_ads == NULL)
+			no_ads = css_parse(ads_css, strlen(ads_css),
+			    "about:ads", NULL);
+		s[k++] = no_ads;
+	}
 	typecase_rules(p->letters, s, k, &p->around);
 	css_style(p->doc, s, k, &p->around, &p->styles, p->moves, page_was);
 	p->dark = css_dark(p->doc);

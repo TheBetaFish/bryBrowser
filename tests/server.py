@@ -136,6 +136,20 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.answer('<svg xmlns="http://www.w3.org/2000/svg" width="200" '
                         'height="100"><rect width="200" height="100"/></svg>',
                         'image/svg+xml')
+        elif p == '/ads':       # the server is a proxy for these hosts, too
+            self.answer('''<title>Ads</title><p id=a>own </p><ins
+class=adsbygoogle>an ad</ins><script>said = () =>
+a.textContent += 'loaded:' + f.offsetWidth + ',' + (g.offsetWidth > 0) + ' '
+</script><iframe id=f onload="setTimeout(said, 300)" src="http://x.doubleclick.net/f"
+></iframe><iframe id=g src="/two"></iframe><script
+src="http://x.doubleclick.net/ad.js" onerror="a.textContent+='refused '"
+></script><script src="http://cdn.test/ad.js"></script><script>
+fetch('http://www.google-analytics.com/collect').catch(e =>
+a.textContent += 'no-fetch ')</script>''')
+        elif p == '/ad.js':
+            self.answer('a.textContent += location.host + "<" + '
+                        '"%s" + " "' % self.headers.get('Host'),
+                        'text/javascript')
         elif p == '/fonts':     # one from here, and three from another site
             far = 'http://localhost:%d/font' % self.server.server_port
             self.answer('<title>F</title><style>' + ''.join(
