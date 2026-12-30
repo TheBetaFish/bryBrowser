@@ -18,12 +18,14 @@ OBJS	= src/base.o src/url.o src/inflate.o src/net.o src/tls.o src/cert.o \
 	  src/webp.o src/shape.o src/svg.o src/html.o src/css.o src/style.o src/boxes.o \
 	  src/layout.o src/lines.o src/flex.o src/grid.o src/table.o src/font.o \
 	  src/edit.o src/paint.o src/page.o src/jsdom.o src/world.o src/motion.o src/canvas.o \
-	  src/keeper.o $(JS)
+	  src/keeper.o src/wire.o src/cell.o src/cookies.o src/fetch.o \
+	  src/recall.o src/own.o src/view.o src/tab.o $(JS)
 HDRS	= src/base.h src/cert.h src/colors.h src/crypto.h src/css.h src/cssint.h \
 	  src/curves.h src/dom.h src/edit.h src/entities.h src/font.h src/keeper.h src/layout.h src/layoutint.h \
 	  src/net.h src/page.h src/paint.h src/picture.h src/roots.h src/shape.h \
 	  src/js.h src/jsint.h src/tls.h src/unicode.h src/usual.h src/webptab.h \
-	  src/canvas.h src/jsdom.h src/motion.h src/web.h src/world.h
+	  src/canvas.h src/jsdom.h src/motion.h src/web.h src/world.h src/wire.h src/cell.h \
+	  src/cookies.h src/fetch.h src/recall.h src/own.h src/tab.h src/view.h
 
 all: bryBrowser
 
@@ -44,7 +46,9 @@ src/web.h: src/web.js
 	    -e 's/^/"/' -e 's/$$/\\n"/' src/web.js; echo ';'; } > $@
 
 # Python 3 and the openssl program are only needed for the tests.
-check: bryBrowser tests/try tests/js
+check: bryBrowser tests/try tests/js tests/lock tests/keep
+	tests/lock
+	tests/keep
 	tests/js tests/engine.js
 	sh tests/pages.sh ./bryBrowser
 	sh tests/scripts.sh ./bryBrowser
@@ -58,10 +62,22 @@ tests/try: tests/crypto.c src/hash.o src/cipher.o src/public.o
 tests/js: tests/js.c $(JS) src/base.o
 	$(CC) $(FLAGS) -Isrc -o $@ tests/js.c $(JS) src/base.o -lm
 
+tests/lock: tests/lock.c src/cell.o src/wire.o src/keeper.o src/base.o src/url.o
+	$(CC) $(FLAGS) -o $@ tests/lock.c src/cell.o src/wire.o src/keeper.o \
+	    src/base.o src/url.o -lpthread
+
+tests/keep: tests/keep.c $(OBJS)
+	$(CC) $(FLAGS) -o $@ tests/keep.c $(OBJS) $(LIBS)
+
 # Gives it broken things, to find bytes used that shouldn't be. For a minute:
 # timeout 60 ./fuzz 1 1000000 tests/look.html data/*.svg data/*.png
 fuzz: tests/fuzz.c $(HDRS)
 	$(CC) $(FLAGS) -fsanitize=address,undefined -o $@ tests/fuzz.c \
+	    $(OBJS:.o=.c) $(LIBS)
+
+# Hostile processes against the window: ./fuzztab 1 60
+fuzztab: tests/fuzztab.c $(HDRS)
+	$(CC) $(FLAGS) -fsanitize=address,undefined -o $@ tests/fuzztab.c \
 	    $(OBJS:.o=.c) $(LIBS)
 
 # The same for encryption: ./fuzztls 1 100000 certificate.pem...

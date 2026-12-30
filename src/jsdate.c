@@ -737,25 +737,39 @@ FN(date_locale)
 }
 
 /* The name of the place whose clock it is, for Intl */
-FN(date_zone)
+/* The name of the time zone: read once, as pages can't open files */
+static char zone[300];
+
+void
+js_date_ready(void)
 {
 	const char *z = getenv("TZ");
-	char path[300];
+	time_t now = time(NULL);
+	struct tm tm;
 	ssize_t len;
 
-	(void)self, (void)n, (void)a;
+	tzset();
+	localtime_r(&now, &tm);
 	if (z != NULL && *z == ':')
 		z++;
-	if (z != NULL && strchr(z, '/') != NULL && *z != '/')
-		return js_text(J, z);
-	len = readlink("/etc/localtime", path, sizeof(path) - 1);
-	if (len > 0) {
-		path[len] = '\0';
-		z = strstr(path, "zoneinfo/");
-		if (z != NULL)
-			return js_text(J, z + 9);
+	if (z != NULL && strchr(z, '/') != NULL && *z != '/') {
+		snprintf(zone, sizeof(zone), "%s", z);
+		return;
 	}
-	return js_text(J, "UTC");
+	len = readlink("/etc/localtime", zone, sizeof(zone) - 1);
+	zone[len > 0 ? len : 0] = '\0';
+	if ((z = strstr(zone, "zoneinfo/")) != NULL)
+		memmove(zone, z + 9, strlen(z + 9) + 1);
+	else
+		strcpy(zone, "UTC");
+}
+
+FN(date_zone)
+{
+	(void)self, (void)n, (void)a;
+	if (zone[0] == '\0')
+		js_date_ready();
+	return js_text(J, zone);
 }
 
 void

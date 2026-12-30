@@ -12,15 +12,18 @@ struct picture;
 struct request {
 	/* What's wanted */
 	char *url;
-	char *referrer;
+	char *referrer;		/* the page that wants it, or NULL */
 	char *body;		/* for a POST, or NULL */
 	size_t body_len;
 	char *body_type;
-	bool picture;		/* decode it, too */
+	bool picture;		/* that's what it should be */
+	bool fresh;		/* not one that was there before */
 	/* For fetch() */
 	char *method;		/* or NULL: GET, or POST with a body */
 	char *headers;		/* whole lines, or NULL */
-	bool blind;		/* neither send nor take cookies */
+	bool blind;		/* neither send nor take cookies; from a page:
+				 * it knows that it won't see what comes */
+	enum { CRED_NONE, CRED_SAME, CRED_ALL } cred;	/* from a page */
 	void *who;		/* for the one who asked */
 	int what;
 	int64_t since;
@@ -37,6 +40,9 @@ struct request {
 	struct picture *pic;
 	char *error;		/* for the user, or NULL */
 	bool secure;
+	bool cors;		/* for scripts: it's from another site */
+	long keeps;		/* seconds that it's good for */
+	bool aged;		/* that was said */
 	/* For the network's threads */
 	_Atomic bool stop;
 	struct request *next;
@@ -50,8 +56,8 @@ int net_fd(void);			/* can be read when one is done */
 struct request *net_done(void);		/* or NULL */
 void net_stop(struct request *r);	/* still comes back, but sooner */
 void net_free(struct request *r);
-/* The cookies that scripts can see, as "a=1; b=2", and one that they set */
-char *net_cookies(const char *url);
-void net_cookie_set(const char *url, const char *line);
+void net_forget(void);			/* what was kept to use it again */
+/* data:..., which needs no network */
+void net_data(struct request *r);
 
 #endif

@@ -9,3 +9,6 @@
 /fuzztls
 /tests/js
 /src/web.h
+/tests/lock
+/fuzztab
+/tests/keep

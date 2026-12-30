@@ -8,7 +8,6 @@
 
 enum {
 	CACHE_MOST = 128 * 1024 * 1024,		/* of what isn't in use */
-	PAST_MOST = 32 * 1024 * 1024,		/* of text, for each tab */
 	CSS_WAIT = 4000,			/* ms until it's shown anyway */
 };
 
@@ -36,8 +35,8 @@ page_was(const char *url)
 	return s != NULL && strcmp(s, url) == 0;
 }
 
-static void
-visit(const char *url)
+void
+page_visited(const char *url)
 {
 	char **s = &been.url[hash(url) % COUNT(been.url)];
 
@@ -118,7 +117,10 @@ entry_use(struct page *p, const char *url, bool css)
 		r->picture = !css;
 		r->what = css ? WHAT_CSS : WHAT_PICTURE;
 		r->who = e;
-		net_ask(r);
+		if (about.want != NULL)
+			about.want(r);
+		else
+			net_free(r);		/* it never comes */
 	}
 	for (i = 0; i < p->nused; i++)
 		if (p->used[i] == e)
@@ -142,16 +144,16 @@ picture_for(const char *url)
 }
 
 /* Web pages have no business with files here, nor with this program. */
-static bool
-may(const char *from, const char *to)
+bool
+page_allowed(const char *from, const char *to)
 {
 	if (starts(to, "data:"))
 		return true;
 	if (starts(to, "file:"))
-		return from == NULL || starts(from, "file:");
+		return starts(from, "file:");
 	if (starts(to, "about:"))
-		return from == NULL || starts(from, "about:") || strcmp(to,
-		    "about:blank") == 0;
+		return starts(from, "about:") || strcmp(to, "about:blank") ==
+		    0;
 	return starts(to, "http:") || starts(to, "https:");
 }
 
@@ -283,7 +285,7 @@ slot_fill(struct page *p, int i, const char *text, size_t len,
 		struct entry *e;
 		int s;
 
-		if (url != NULL && may(p->url, url)) {
+		if (url != NULL && page_allowed(p->url, url)) {
 			e = entry_use(p, url, true);
 			s = slot_add(p, e, media, i);
 			if (e->text != NULL)
@@ -359,7 +361,7 @@ svg_other(struct page *p, struct node *n)
 		link = xstrndup(from, (size_t)(q - from));
 		url = url_join(p->doc->base, link);
 		free(link);
-		if (url != NULL && may(p->url, url)) {
+		if (url != NULL && page_allowed(p->url, url)) {
 			n->pic_other = arena_text(&p->doc->arena, url,
 			    strlen(url));
 			entry_use(p, url, true);
@@ -433,7 +435,7 @@ picture_want(struct page *p, struct node *n)
 	} else if (src != NULL && *src != '\0')
 		url = url_join(p->doc->base, src);
 	free(link);
-	if (url == NULL || !may(p->url, url)) {
+	if (url == NULL || !page_allowed(p->url, url)) {
 		free(url);
 		n->pic_failed = true;
 		return;
@@ -472,7 +474,7 @@ refresh_read(struct page *p, const char *v)
 	end = xstrndup(end, n);
 	url = *end != '\0' ? url_join(p->doc->base, end) : xstrdup(p->url);
 	free(end);
-	if (url == NULL || !may(p->url, url)) {
+	if (url == NULL || !page_allowed(p->url, url)) {
 		free(url);
 		return;
 	}
@@ -530,7 +532,7 @@ link_in(struct page *p, struct node *n)
 	if (v != NULL && node_attr(n, "onload") != NULL && same(v, "print") &&
 	    !p->world_on)
 		v = NULL;
-	if (url != NULL && may(p->url, url)) {
+	if (url != NULL && page_allowed(p->url, url)) {
 		e = entry_use(p, url, true);
 		s = slot_add(p, e, v, -1);
 		p->slot[s].node = n;
@@ -660,72 +662,6 @@ doc_set(struct page *p, char *text, size_t len, bool plain)
 		p->world = world_new(p);
 }
 
-/* ---- Where it's been ---- */
-
-static void
-past_free(struct past *q)
-{
-	free(q->url);
-	free(q->title);
-	free(q->text);
-	free(q->state);
-	memset(q, 0, sizeof(*q));
-}
-
-/* Remember the page as it is, before it's left. */
-static void
-past_leave(struct page *p)
-{
-	struct past *q;
-
-	if (p->npast == 0)
-		return;
-	q = &p->past[p->at];
-	q->x = p->x;
-	q->y = p->y;
-	free(q->title);
-	q->title = xstrdup(page_title(p));
-}
-
-static void
-past_add(struct page *p, const char *text, size_t len, bool plain,
-    bool posted)
-{
-	struct past *q;
-	size_t all = 0;
-	int i;
-
-	if (p->npast > 0)
-		for (i = p->at + 1; i < p->npast; i++)
-			past_free(&p->past[i]);
-	p->npast = p->npast > 0 ? p->at + 1 : 0;
-	if (p->npast >= 200) {
-		past_free(&p->past[0]);
-		memmove(p->past, p->past + 1, sizeof(*p->past) *
-		    (size_t)--p->npast);
-	}
-	p->past = xrealloc(p->past, sizeof(*p->past) *
-	    (size_t)(p->npast + 1));
-	p->at = p->npast++;
-	q = &p->past[p->at];
-	memset(q, 0, sizeof(*q));
-	q->url = xstrdup(p->url);
-	q->text = len < PAST_MOST / 4 ? xstrndup(text, len) : NULL;
-	q->len = len;
-	q->plain = plain;
-	q->posted = posted;
-	q->secure = p->secure;
-	q->doc_id = p->doc_id;
-	for (i = p->npast - 1; i >= 0; i--) {
-		if (p->past[i].text != NULL)
-			all += p->past[i].len;
-		if (all > PAST_MOST) {
-			free(p->past[i].text);
-			p->past[i].text = NULL;
-		}
-	}
-}
-
 struct page *
 page_new(void)
 {
@@ -741,21 +677,10 @@ page_new(void)
 void
 page_free(struct page *p)
 {
-	struct store *s;
-	int i;
-
-	page_stop(p);
 	doc_drop(p);
-	while ((s = p->session) != NULL) {
-		p->session = s->next;
-		free(s->origin);
-		free(s->key);
-		free(s->value);
-		free(s);
-	}
-	for (i = 0; i < p->npast; i++)
-		past_free(&p->past[i]);
-	free(p->past);
+	world_kept(p, false, NULL, NULL, false);
+	world_kept(p, true, NULL, NULL, false);
+	free(p->state);
 	free(p->used);
 	free(p->url);
 	free(p->want);
@@ -768,46 +693,24 @@ page_title(const struct page *p)
 	return p->title != NULL ? p->title : p->url;
 }
 
-/* Show this in the page. New: it's not a step back, nor a reload. */
+/* This becomes the page. */
 static void
-show(struct page *p, const char *url, char *text, size_t len, bool plain,
-    bool secure, bool posted, bool new)
+show(struct page *p, const char *url, char *text, size_t len, bool plain)
 {
 	const char *hash_at = strchr(url, '#');
 	char *copy = xstrdup(url);
 
-	if (new)
-		past_leave(p);
 	free(p->url);
 	p->url = copy;
-	p->secure = secure;
 	free(p->want);
 	p->want = hash_at != NULL ? xstrdup(copy + (hash_at - url) + 1) :
 	    NULL;
-	if (new || p->npast == 0)
-		past_add(p, text, len, plain, posted);
-	else {
-		struct past *q = &p->past[p->at];
-
-		if (q->text != text) {	/* it was reloaded */
-			free(q->text);
-			q->text = xstrndup(text, len);
-			q->len = len;
-			q->plain = plain;
-			q->secure = secure;
-		}
-	}
+	page_visited(copy);
 	doc_set(p, text, len, plain);
-	p->past[p->at].doc_id = p->doc_id;
-	if (!starts(p->url, "about:")) {
-		visit(p->url);
-		if (about.visited != NULL && !posted)
-			about.visited(p->url, page_title(p));
-	}
 }
 
 static void
-say_error(struct page *p, const char *url, const char *why, bool new)
+say_error(struct page *p, const char *url, const char *why)
 {
 	struct buf b = { 0 };
 	const char *s;
@@ -833,199 +736,72 @@ say_error(struct page *p, const char *url, const char *why, bool new)
 		else
 			buf_char(&b, *s);
 	buf_str(&b, "</code>");
-	show(p, url, b.p, b.n, false, false, false, new);
+	show(p, url, b.p, b.n, false);
 }
 
+/* What's still to come isn't waited for any more. */
 void
 page_stop(struct page *p)
 {
-	if (p->loading != NULL) {
-		p->loading->who = NULL;
-		net_stop(p->loading);
-		p->loading = NULL;
-	}
-	free(p->going);
-	p->going = NULL;
-	p->step = 0;
-	p->again = p->replace = false;
-	p->refresh_at = 0;
-}
-
-struct request *
-page_given(const char *url, const char *path)
-{
-	struct request *r = xcalloc(1, sizeof(*r));
-	const char *dot = strrchr(path, '.');
-	char part[8192];
-	FILE *f = fopen(path, "rb");
-	size_t n;
-
-	r->url = xstrdup(url);
-	r->status = 200;
-	r->type = xstrdup(dot == NULL ? "text/plain" : starts(dot, ".htm") ||
-	    same(dot, ".xhtml") ? "text/html" : same(dot, ".png") || same(dot,
-	    ".jpg") || same(dot, ".jpeg") || same(dot, ".gif") || same(dot,
-	    ".svg") || same(dot, ".webp") ? "image/any" : "text/plain");
-	while (f != NULL && r->data.n < 64 * 1024 * 1024 && (n = fread(part, 1,
-	    sizeof(part), f)) > 0)
-		buf_add(&r->data, part, n);
-	if (f != NULL)
-		fclose(f);
-	return r;
-}
-
-static void got_page(struct page *p, struct request *r);
-
-static void
-load(struct page *p, const char *url, char *body, size_t len,
-    const char *type, bool linked)
-{
-	struct request *r = xcalloc(1, sizeof(*r));
-
-	r->url = xstrdup(url);
-	if (linked && !starts(p->url, "about:"))
-		r->referrer = xstrdup(p->url);
-	r->body = body;
-	r->body_len = len;
-	r->body_type = type != NULL ? xstrdup(type) : NULL;
-	r->who = p;
-	p->loading = r;
-	p->going = xstrdup(url);
-	net_ask(r);
-}
-
-void
-page_go(struct page *p, const char *to, char *body, size_t len,
-    const char *type, bool linked)
-{
-	char *url = xstrdup(to), *text;	/* it may be the page's own */
-	const char *h;
-
-	if (linked && !may(p->url, url)) {
-		free(body);
-		free(url);
-		return;
-	}
-	h = strchr(url, '#');
-	if (body == NULL && h != NULL && linked && p->doc != NULL &&
-	    url_same_page(p->url, url)) {
-		/* Only another place on the same page */
-		char *t = p->text != NULL && p->npast > 0 && p->past[p->at].text
-		    != NULL ? xstrndup(p->past[p->at].text,
-		    p->past[p->at].len) : NULL;
-
-		past_leave(p);
-		free(p->url);
-		p->url = xstrdup(url);
-		if (t != NULL)
-			past_add(p, t, p->past[p->at].len, p->plain, false);
-		else
-			past_add(p, "", 0, p->plain, false);
-		if (t == NULL) {
-			free(p->past[p->at].text);
-			p->past[p->at].text = NULL;
-		}
-		free(t);
-		free(p->doc->url);
-		p->doc->url = xstrdup(p->url);
-		p->need_style = true;		/* :target */
-		page_to(p, h + 1);
-		visit(p->url);
-		if (p->world != NULL)
-			world_popped(p->world, NULL, NULL);
-		free(url);
-		return;
-	}
-	page_stop(p);
-	p->refreshed = 0;
-	if (starts(url, "about:")) {
-		free(body);
-		text = about.make != NULL ? about.make(url) : NULL;
-		if (text == NULL)
-			text = xstrdup("");
-		show(p, url, text, strlen(text), false, false, false, true);
-	} else if (about.given != NULL && !linked && strcmp(url,
-	    about.given->url) == 0 && !starts(about.given->type, "image/")) {
-		free(body);
-		got_page(p, about.given);
-	} else
-		load(p, url, body, len, type, linked);
-	free(url);
-}
-
-void
-page_step(struct page *p, int by)
-{
-	struct past *q;
-	int to = p->at + by;
-
-	if (to < 0 || to >= p->npast)
-		return;
-	page_stop(p);
-	past_leave(p);
-	q = &p->past[to];
-	if (q->doc_id == p->doc_id && p->doc != NULL && q->doc_id != 0) {
-		/* Another place in the same document */
-		char *was = p->url;
-
-		p->at = to;
-		p->url = xstrdup(q->url);
-		free(p->doc->url);
-		p->doc->url = xstrdup(q->url);
-		p->need_style = true;
-		if (p->world != NULL)
-			world_popped(p->world, q->state != NULL ? q->state :
-			    "", was);
-		page_scroll(p, p->past[p->at].x, p->past[p->at].y);
-		free(was);
-		return;
-	}
-	if (starts(q->url, "about:")) {
-		char *t = about.make != NULL ? about.make(q->url) : NULL;
-
-		p->at = to;
-		if (t == NULL)
-			t = xstrdup("");
-		show(p, q->url, t, strlen(t), false, false, false, false);
-	} else if (q->text != NULL) {
-		p->at = to;
-		show(p, q->url, xstrndup(q->text, q->len), q->len, q->plain,
-		    q->secure, q->posted, false);
-	} else {
-		p->step = by;
-		load(p, q->url, NULL, 0, NULL, false);
-		return;
-	}
-	free(p->want);			/* where it was is better */
-	p->want = NULL;
-	p->x = p->past[p->at].x;
-	p->y = p->past[p->at].y;
-}
-
-void
-page_reload(struct page *p)
-{
 	int i;
 
-	if (p->npast == 0)
-		return;
-	page_stop(p);
-	if (starts(p->url, "about:")) {
-		char *t = about.make != NULL ? about.make(p->url) : NULL;
-		char *url = xstrdup(p->url);
-
-		if (t == NULL)
-			t = xstrdup("");
-		show(p, url, t, strlen(t), false, false, false, false);
-		free(url);
-		return;
-	}
-	/* Pictures that failed get another chance. */
+	p->refresh_at = 0;
+	p->since = 0;
 	for (i = 0; i < p->nused; i++)
-		p->used[i]->failed = false;
-	p->again = true;
-	past_leave(p);
-	load(p, p->url, NULL, 0, NULL, false);
+		if (p->used[i]->loading)
+			p->used[i]->given_up = true;
+}
+
+/* A link to another place on the same page. False if it's another page. */
+bool
+page_jump(struct page *p, const char *url)
+{
+	const char *h = strchr(url, '#');
+	char *copy;
+	bool same;
+
+	if (h == NULL || p->doc == NULL || !url_same_page(p->url, url))
+		return false;
+	copy = xstrdup(url);		/* it may be the page's own */
+	h = copy + (h - url) + 1;
+	same = strcmp(p->url, copy) == 0;
+	free(p->url);
+	p->url = copy;
+	free(p->doc->url);
+	p->doc->url = xstrdup(copy);
+	if (!same) {
+		p->npast++;
+		free(p->state);
+		p->state = NULL;
+	}
+	if (about.moved != NULL)
+		about.moved(p, same);
+	p->need_style = true;			/* :target */
+	page_to(p, h);
+	page_visited(copy);
+	if (p->world != NULL)
+		world_popped(p->world, NULL, NULL);
+	return true;
+}
+
+/* Back or forward to a place that this same document has made */
+void
+page_pop(struct page *p, const char *url, const char *state, float x, float y)
+{
+	char *was = p->url;
+
+	if (p->doc == NULL)
+		return;
+	p->url = xstrdup(url);
+	free(p->doc->url);
+	p->doc->url = xstrdup(url);
+	free(p->state);
+	p->state = state != NULL ? xstrdup(state) : NULL;
+	p->need_style = true;
+	if (p->world != NULL)
+		world_popped(p->world, state != NULL ? state : "", was);
+	page_scroll(p, x, y);
+	free(was);
 }
 
 bool
@@ -1034,7 +810,7 @@ page_files(const struct page *p)
 	int i;
 
 	for (i = 0; i < p->nused; i++)
-		if (p->used[i]->loading)
+		if (p->used[i]->loading && !p->used[i]->given_up)
 			return true;
 	return false;
 }
@@ -1042,36 +818,21 @@ page_files(const struct page *p)
 bool
 page_busy(const struct page *p)
 {
-	if (p->loading != NULL || page_files(p))
+	if (page_files(p))
 		return true;
 	return p->world != NULL && world_loading(p->world);
 }
 
-/* The page itself came. */
-static void
-got_page(struct page *p, struct request *r)
+void
+page_open(struct page *p, struct request *r)
 {
-	bool new = p->step == 0 && !p->again && !p->replace;
 	const char *type = r->type != NULL ? r->type : "";
 	const char *url = r->final != NULL ? r->final : r->url;
-	float x = p->x, y = p->y;
-	bool again = p->again;
 	char *text;
 	size_t len;
 
-	p->loading = NULL;
-	free(p->going);
-	p->going = NULL;
-	if (p->step != 0) {
-		p->at += p->step;
-		x = p->past[p->at].x;
-		y = p->past[p->at].y;
-		again = true;
-		p->step = 0;
-	}
-	p->again = p->replace = false;
 	if (r->error != NULL && r->data.n == 0) {
-		say_error(p, url, r->error, new);
+		say_error(p, url, r->error);
 		return;
 	}
 	if (r->status >= 400 && r->data.n == 0) {
@@ -1079,12 +840,7 @@ got_page(struct page *p, struct request *r)
 
 		snprintf(why, sizeof(why), "The server answered with error %d "
 		    "and nothing else.", r->status);
-		say_error(p, url, why, new);
-		return;
-	}
-	if (r->save) {
-		if (about.save != NULL)
-			about.save(r);
+		say_error(p, url, why);
 		return;
 	}
 	if (starts(type, "image/")) {
@@ -1096,7 +852,7 @@ got_page(struct page *p, struct request *r)
 		    "body{margin:0;background:#222;text-align:center}img{"
 		    "max-width:100%%}</style><img src=\"%s\">", link.p);
 		buf_free(&link);
-		show(p, url, b.p, b.n, false, r->secure, false, new);
+		show(p, url, b.p, b.n, false);
 	} else {
 		bool plain = !(strstr(type, "html") != NULL || strstr(type,
 		    "xml") != NULL || (*type == '\0' && r->data.n > 0 &&
@@ -1104,21 +860,16 @@ got_page(struct page *p, struct request *r)
 
 		buf_add(&r->data, "", 0);
 		text = html_utf8(r->data.p, r->data.n, r->charset, &len);
-		show(p, url, text, len, plain, r->secure, r->body != NULL,
-		    new);
+		show(p, url, text, len, plain);
 		if (r->refresh != NULL)
 			refresh_read(p, r->refresh);
-	}
-	if (again) {
-		p->x = x;
-		p->y = y;
 	}
 }
 
 static void
-got_entry(struct entry *e, struct request *r, struct page *const *all, int n)
+got_entry(struct entry *e, struct request *r, struct page *p)
 {
-	int i, k;
+	int k;
 	bool ok = r->error == NULL && r->status < 400;
 
 	e->loading = false;
@@ -1139,8 +890,9 @@ got_entry(struct entry *e, struct request *r, struct page *const *all, int n)
 			e->failed = true;
 		}
 	} else {
-		e->pic = r->pic;
-		r->pic = NULL;
+		e->pic = ok && r->data.n > 0 && r->status >= 200 && r->status <
+		    300 ? picture_decode((const uint8_t *)r->data.p,
+		    r->data.n) : NULL;
 		e->base = xstrdup(r->final != NULL ? r->final : r->url);
 		e->failed = e->pic == NULL;
 		if (e->pic != NULL)
@@ -1149,15 +901,14 @@ got_entry(struct entry *e, struct request *r, struct page *const *all, int n)
 			    (size_t)e->pic->frames;
 	}
 	entries_size += e->size;
-	for (i = 0; i < n; i++) {
-		struct page *p = all[i];
+	{
 		struct node *d;
 		bool uses = false;
 
 		for (k = 0; k < p->nused; k++)
 			uses = uses || p->used[k] == e;
 		if (!uses || p->doc == NULL)
-			continue;
+			return;
 		if (e->css) {
 			int was = p->nslots;
 
@@ -1176,7 +927,7 @@ got_entry(struct entry *e, struct request *r, struct page *const *all, int n)
 					svg_colors(d);
 					p->need_draw = true;
 				}
-			continue;
+			return;
 		}
 		p->need_draw = true;
 		for (d = p->doc->root; d != NULL; d = node_next(d, NULL)) {
@@ -1201,16 +952,16 @@ got_entry(struct entry *e, struct request *r, struct page *const *all, int n)
 }
 
 void
-page_got(struct request *r, struct page *const *all, int n)
+page_got(struct request *r, struct page *p)
 {
 	if (r->who == NULL)
 		;				/* nobody waits any more */
 	else if (r->what == WHAT_ASK)
 		world_fetched(r);
 	else if (r->what == WHAT_PAGE)
-		got_page(r->who, r);
+		page_open(p, r);
 	else
-		got_entry(r->who, r, all, n);
+		got_entry(r->who, r, p);
 }
 
 /* ---- Style and layout ---- */
@@ -1267,7 +1018,7 @@ background_want(struct page *p, const struct style *st)
 		char *url = image != NULL ? css_url((struct span){ image,
 		    strlen(image) }) : NULL;
 
-		if (url != NULL && may(p->url, url))
+		if (url != NULL && page_allowed(p->url, url))
 			entry_use(p, url, false);
 		free(url);
 	}
@@ -1440,19 +1191,12 @@ page_ready(struct page *p, int64_t now)
 		world_work(p->world, now);
 	now = now_ms();
 	drawn = p->need_draw;
-	if (p->refresh_at != 0 && now >= p->refresh_at && p->loading ==
-	    NULL) {
-		char *url = p->refresh_url;
-		int times = p->refreshed + 1;
-
+	if (p->refresh_at != 0 && now >= p->refresh_at) {
 		p->refresh_at = 0;
-		p->refresh_url = NULL;
-		if (url_same_page(url, p->url))
-			page_reload(p);
+		if (url_same_page(p->refresh_url, p->url))
+			page_wish(p, WISH_RELOAD, NULL)->refresh = true;
 		else
-			page_go(p, url, NULL, 0, NULL, true);
-		p->refreshed = times;
-		free(url);
+			page_wish(p, WISH_GO, p->refresh_url)->refresh = true;
 	}
 	p->need_draw = false;
 	if (p->moves != NULL && !p->need_style) {
@@ -1767,7 +1511,7 @@ page_may(const struct page *p, const char *url)
 	/* Scripts from an open connection could be anybody's. */
 	if (starts(p->url, "https:") && starts(url, "http:"))
 		return false;
-	return may(p->url, url);
+	return page_allowed(p->url, url);
 }
 
 struct entry *
@@ -2138,31 +1882,18 @@ page_rushed(const struct page *p)
 void
 page_push(struct page *p, const char *url, const char *state, bool replace)
 {
-	struct past *q;
-
-	if (p->npast == 0)
-		return;
-	past_leave(p);
-	q = &p->past[p->at];
 	free(p->url);
 	p->url = xstrdup(url);
 	free(p->doc->url);
 	p->doc->url = xstrdup(url);
-	if (!replace) {
-		/* The same page's text again could be another page, going by
-		 * the address: ask for it if it's needed. */
-		past_add(p, "", 0, p->plain, false);
-		q = &p->past[p->at];
-		free(q->text);
-		q->text = NULL;
-	} else {
-		free(q->url);
-		q->url = xstrdup(url);
-	}
-	free(q->state);
-	q->state = xstrdup(state);
+	if (!replace)
+		p->npast++;
+	free(p->state);
+	p->state = xstrdup(state);
 	p->need_style = true;
-	visit(url);
+	page_visited(p->url);
+	if (about.moved != NULL)
+		about.moved(p, replace);
 }
 
 /* Make the styles again if there are rules for that. */

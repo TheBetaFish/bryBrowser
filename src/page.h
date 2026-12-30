@@ -17,6 +17,7 @@ struct entry {
 	size_t len;
 	char *base;		/* where the sheet came from in the end */
 	bool css, loading, failed;
+	bool given_up;		/* it can still come, but who knows */
 	int uses;
 	int64_t when;
 	size_t size;
@@ -42,18 +43,6 @@ struct waiting {
 	struct entry *entry;
 };
 
-/* What to go back to */
-struct past {
-	char *url, *title;
-	char *text;		/* the page itself, or NULL if it's too old */
-	size_t len;
-	bool plain;		/* it's only text */
-	bool secure, posted;
-	float x, y;
-	int doc_id;		/* the document that it's a place in */
-	char *state;		/* from history.pushState() */
-};
-
 /* What a script asked for, done when none is running */
 struct wish {
 	struct wish *next;
@@ -63,21 +52,23 @@ struct wish {
 	size_t len;
 	int by;
 	bool replace;
+	bool refresh;		/* <meta http-equiv=refresh> */
 	struct node *node, *button;
 };
+enum { STORE_MOST = 5 * 1024 * 1024 };
 struct store {			/* localStorage and sessionStorage */
 	struct store *next;
-	char *origin, *key, *value;
+	char *key, *value;
 };
 
 struct page {
-	struct past *past;
-	int npast, at;
+	int npast;		/* how many places its tab can go to */
+	char *state;		/* from history.pushState(), or NULL */
 
 	struct doc *doc;
 	char *text;		/* that the document is made of */
 	char *url, *title;
-	bool secure, plain;
+	bool plain;
 	struct slot *slot;
 	int nslots;
 	struct entry **used;
@@ -97,25 +88,18 @@ struct page {
 	bool told;		/* that the scripts were stopped */
 	struct motions *moves;		/* or NULL */
 	int cost;		/* ms, the last time */
-	int64_t turn;		/* of its scripts, while it isn't seen */
 	bool laid;		/* things may be elsewhere: for scripts */
 	bool scrolled;		/* and they weren't told yet */
 	struct node *scrolled_in;
 	struct waiting *waits;
 	int nwaits, waits_room;
 	struct wish *wish;	/* where a script wants to go */
-	struct store *session;	/* sessionStorage */
+	struct store *session, *local;	/* sessionStorage, localStorage */
 	int doc_id;		/* goes up with each new document */
 	int64_t since, later;	/* when it came; when to lay it out */
 	int64_t refresh_at;
 	char *refresh_url;
 	int refreshed;
-
-	struct request *loading;
-	char *going;		/* where to, while it's loading */
-	int step;		/* 0, or how far back or on it goes */
-	bool again;		/* a reload */
-	bool replace;		/* the page that's there won't be in the past */
 
 	float zoom, w, h, x, y;	/* the window's part, and where it's at */
 	char *want;		/* the #part to go to */
@@ -127,38 +111,37 @@ struct page {
 	int64_t next;		/* when a picture moves */
 };
 
-struct about {			/* for the browser's own pages */
-	/* The HTML of about:something, or NULL if there's no such page */
-	char *(*make)(const char *url);
-	/* A file came that isn't a page. */
-	void (*save)(struct request *r);
-	void (*visited)(const char *url, const char *title);
-	struct request *given;	/* the file that the browser was started with */
+struct about {			/* what's around the page */
 	bool dark;
 	uint32_t accent;
 	bool no_scripts;		/* the user doesn't want any */
+	/* It needs a file. The request belongs to that one then. */
+	void (*want)(struct request *r);
+	void (*unwant)(struct request *r);
 	/* alert(), confirm() and prompt(): what was typed, or NULL */
-	char *(*ask)(struct page *p, int kind, const char *text,
-	    const char *with);
+	char *(*ask)(int kind, const char *text, const char *with);
 	void (*copy)(const char *text);
 	/* The page has scripts, and they did or want something. */
 	void (*wish)(struct page *p, struct wish *w);
+	void (*moved)(struct page *p, bool replace);	/* its address did */
+	char *(*cookies)(void);
+	void (*cookie)(const char *line);
+	/* Something is kept, or not any more; or with NULL nothing is. */
+	void (*keep)(bool session, const char *key, const char *value);
 };
 extern struct about about;
-/* Read a file while that's still allowed. */
-struct request *page_given(const char *url, const char *path);
 
 struct page *page_new(void);
 void page_free(struct page *p);
-/* Follow a link. The body is for a POST and belongs to the page then. */
-void page_go(struct page *p, const char *url, char *body, size_t len,
-    const char *type, bool linked);
-void page_step(struct page *p, int by);		/* back is -1 */
-void page_reload(struct page *p);
+/* This came, and becomes the page. Once for each struct page */
+void page_open(struct page *p, struct request *r);
+bool page_jump(struct page *p, const char *url);	/* to a #part of it */
+void page_pop(struct page *p, const char *url, const char *state, float x,
+    float y);
 void page_stop(struct page *p);
 bool page_busy(const struct page *p);
 /* Something came from the network. */
-void page_got(struct request *r, struct page *const *all, int n);
+void page_got(struct request *r, struct page *p);
 /* Style and lay out what changed. True if it has to be drawn. */
 void page_moves(struct page *p, int64_t now);
 bool page_ready(struct page *p, int64_t now);
@@ -177,6 +160,9 @@ bool page_send(struct page *p, struct node *form, struct node *button,
 char *page_link(const struct page *p, const struct node *n);	/* or NULL */
 const char *page_title(const struct page *p);
 bool page_was(const char *url);			/* visited */
+void page_visited(const char *url);
+/* Can a page there load this, or have a link to it? */
+bool page_allowed(const char *from, const char *to);
 /* Put the focus there, or nowhere, and tell the scripts. */
 void page_focus(struct page *p, struct node *n);
 /* The mouse is over this one; it's pressed, or not. For :hover and :active */

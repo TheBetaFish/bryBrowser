@@ -10,7 +10,7 @@
 #define HOOKS(H) \
 	H(fire) H(tick) H(error) H(dom_error) H(rejected) H(mutated) \
 	H(connected) H(disconnected) H(attribute) H(create) H(fetched) \
-	H(popped) H(media) H(handler) H(slots) H(laid)
+	H(popped) H(media) H(handler) H(slots) H(laid) H(stored)
 enum hook {
 #define H(x) HOOK_##x,
 	HOOKS(H)
@@ -42,11 +42,7 @@ struct ask {				/* fetch() */
 	struct world *w;
 	int id;
 	struct request *r;		/* what's under way */
-	struct request *real;		/* waits until it's allowed */
-	char *origin;			/* of the page */
-	char *names;			/* of the headers that need a yes */
-	char *method;
-	bool cors, blind, with_cookies;
+	bool blind;			/* the page may not see it */
 };
 
 struct wait {				/* modules that are being loaded */
@@ -105,7 +101,6 @@ void dom_lib(struct world *w, int n, jsv *a);		/* and prototypes */
 jsv world_hook(struct world *w, enum hook h, int n, jsv *a);
 void world_script(struct world *w, struct node *n, bool parsed);
 /* Are they of the same site? */
-bool world_same(const char *url, const char *other);
 void world_install(struct world *w, struct js_obj *to);
 /* Call it and tell what went wrong; only for what's called by the browser */
 bool world_call(struct world *w, jsv (*f)(js *J, void *with), void *with,

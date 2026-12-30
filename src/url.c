@@ -82,6 +82,31 @@ url_split(const char *url, struct url *u)
 	return u->port == 0 || u->host[0] != '\0';
 }
 
+char *
+url_origin(const char *url)
+{
+	struct url u;
+
+	if (!(starts(url, "http:") || starts(url, "https:")) || !url_split(url,
+	    &u))
+		return xstrdup("null");
+	return u.port == usual_port(u.scheme) ? xprintf(strchr(u.host, ':') !=
+	    NULL ? "%s://[%s]" : "%s://%s", u.scheme, u.host) : xprintf(strchr(
+	    u.host, ':') != NULL ? "%s://[%s]:%d" : "%s://%s:%d", u.scheme,
+	    u.host, u.port);
+}
+
+bool
+url_same_origin(const char *a, const char *b)
+{
+	char *x = url_origin(a), *y = url_origin(b);
+	bool r = strcmp(x, y) == 0 && strcmp(x, "null") != 0;
+
+	free(x);
+	free(y);
+	return r;
+}
+
 void
 url_escape(struct buf *b, const char *s, size_t n, bool form)
 {

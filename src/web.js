@@ -371,7 +371,7 @@ const ProgressEvent = kind('ProgressEvent', Event, { lengthComputable: false,
 const SubmitEvent = kind('SubmitEvent', Event, { submitter: null });
 const CloseEvent = kind('CloseEvent', Event, { wasClean: false, code: 0,
 	reason: '' });
-kind('StorageEvent', Event, { key: null, oldValue: null, newValue: null,
+const StorageEvent = kind('StorageEvent', Event, { key: null, oldValue: null, newValue: null,
 	url: '', storageArea: null });
 const AnimationEvent = kind('AnimationEvent', Event, { animationName: '',
 	elapsedTime: 0, pseudoElement: '' });
@@ -7420,6 +7420,11 @@ return {
 			/#.*/s, '') && hash(was) !== hash(now)))
 			dispatch(window, new HashChangeEvent('hashchange', {
 				oldURL: was ?? now, newURL: now }), true, true);
+	},
+	stored(key, oldValue, newValue) {
+		dispatch(window, new StorageEvent('storage', { key, oldValue,
+			newValue, url: location.href, storageArea:
+			window.localStorage }), true);
 	},
 	media() {
 		for (let i = queries.length - 1; i >= 0; i--) {

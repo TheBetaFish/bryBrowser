@@ -1,0 +1,1884 @@
+/* SPDX-License-Identifier: 0BSD */
+#include "cell.h"
+#include "font.h"
+#include "view.h"
+#include "wire.h"
+#include "world.h"
+
+#include <sys/mman.h>
+
+#include <bde.h>
+#include <math.h>
+#include <poll.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+enum { BLINK = 530, OPTIONS = 20, OUT_OF_SIGHT = 1000 };
+
+static struct {
+	struct wire to;			/* the window */
+	struct msg *late, **late_end;	/* came while it waited for others */
+	struct page *p;
+	int w, h;
+	float zoom;
+
+	uint32_t *px;			/* two pictures, one after the other */
+	size_t room;			/* bytes in each of them */
+	int which;			/* that's the memory's number */
+	bool taken[2];			/* the window looks at it */
+	bool shown;			/* the tab can be seen */
+	bool sent;			/* there was a picture since then */
+	bool in_use, focused;		/* the window, and the page in it */
+	bool dirty;
+	int64_t blink, turn;
+
+	struct request *want;		/* what's asked for */
+	int last;
+	struct request *came, **came_end;	/* without the network */
+	bool leaving;			/* it has asked for another page */
+
+	int x, y, down_x, down_y;
+	bool down, selecting, in_field, moved;
+	unsigned buttons;
+	struct node *under;		/* where the button went down */
+	char *over;			/* the link under the mouse */
+	bool words;			/* there's text under it */
+	struct doc *menu_doc;		/* what a menu of options is about */
+	struct node *menu_node;
+	int menu_from;
+	bool told;			/* that the scripts were stopped */
+	struct buf state;		/* the last one that was sent */
+
+	int dump, dump_w, dump_h, after;	/* or -1 */
+	int64_t quiet;
+	bool now;
+	char *find;
+} me = { .dump = -1, .zoom = 1 };
+
+/* ---- What it says to the window ---- */
+
+static void
+notice(int which, const char *text)
+{
+	struct buf *b = wire_begin(&me.to, FROM_NOTICE);
+
+	put_int(b, which);
+	put_text(b, text);
+	wire_end(&me.to);
+}
+
+/* The window's answer. What else comes has to wait, in its order. */
+static char *
+answer_wait(void)
+{
+	struct msg *m;
+	const char *s;
+	char *r;
+
+	wire_flush(&me.to, true);
+	for (;;) {
+		while ((m = wire_next(&me.to)) != NULL) {
+			if (m->what == TO_ANSWER) {
+				s = get_text(&m->r);
+				r = s != NULL ? xstrdup(s) : NULL;
+				free(m);
+				return r;
+			}
+			*me.late_end = m;
+			me.late_end = &m->next;
+		}
+		if (me.to.dead)
+			_exit(0);
+		wire_read(&me.to, true);
+	}
+}
+
+static char *
+ask(int kind, const char *text, const char *with)
+{
+	struct buf *b = wire_begin(&me.to, FROM_SAY);
+	char *r;
+
+	put_int(b, kind);
+	put_text(b, text);
+	put_text(b, with);
+	wire_end(&me.to);
+	r = answer_wait();
+	/* The button is up by now, wherever that was. */
+	me.down = me.selecting = me.in_field = false;
+	me.buttons = 0;
+	return r;
+}
+
+static char *
+cookies(void)
+{
+	wire_say(&me.to, FROM_COOKIES);
+	return answer_wait();
+}
+
+static void
+say_text(int what, const char *text)
+{
+	put_text(wire_begin(&me.to, what), text);
+	wire_end(&me.to);
+}
+
+static void
+cookie(const char *line)
+{
+	say_text(FROM_COOKIE, line);
+}
+
+static void
+copy(const char *text)
+{
+	say_text(FROM_COPY, text);
+}
+
+static void
+keep(bool session, const char *key, const char *value)
+{
+	struct buf *b = wire_begin(&me.to, FROM_STORE);
+
+	put_int(b, session);
+	put_text(b, key);
+	put_text(b, value);
+	wire_end(&me.to);
+}
+
+static void
+moved(struct page *p, bool replace)
+{
+	struct buf *b = wire_begin(&me.to, FROM_MOVED);
+
+	put_text(b, p->url);
+	put_text(b, p->state);
+	put_int(b, replace);
+	wire_end(&me.to);
+}
+
+/* The request stays here until TO_GOT. Its number is in what isn't used. */
+static void
+want(struct request *r)
+{
+	struct buf *b;
+
+	if (starts(r->url, "data:")) {
+		net_data(r);
+		*me.came_end = r;
+		me.came_end = &r->next;
+		return;
+	}
+	r->status = ++me.last;
+	r->next = me.want;
+	me.want = r;
+	b = wire_begin(&me.to, r->what == WHAT_ASK ? FROM_FETCH : FROM_WANT);
+	put_int(b, r->status);
+	if (r->what != WHAT_ASK) {
+		put_int(b, r->what);
+		put_text(b, r->url);
+	} else {
+		put_text(b, r->method);
+		put_text(b, r->url);
+		put_text(b, r->headers != NULL ? r->headers : "");
+		put_int(b, r->body != NULL);
+		put_bytes(b, r->body, r->body_len);
+		put_int(b, r->blind);
+		put_int(b, r->cred);
+	}
+	wire_end(&me.to);
+}
+
+static void
+unwant(struct request *r)
+{
+	struct request **at;
+
+	for (at = &me.want; *at != NULL; at = &(*at)->next)
+		if (*at == r) {
+			*at = r->next;
+			put_int(wire_begin(&me.to, FROM_UNWANT), r->status);
+			wire_end(&me.to);
+			net_free(r);
+			return;
+		}
+	/* Otherwise it's among those that came. */
+}
+
+/* What the window shows of the page, when it's different */
+static void
+state_tell(void)
+{
+	const struct page *p = me.p;
+	struct buf b = { 0 };
+	int i, done = 0;
+
+	for (i = 0; i < p->nused; i++)
+		done += !p->used[i]->loading || p->used[i]->given_up;
+	put_text(&b, p->title);
+	put_int(&b, page_busy(p));
+	put_int(&b, done);
+	put_int(&b, p->nused);
+	put_int(&b, p->scripts);
+	put_real(&b, (double)p->x);
+	put_real(&b, (double)p->y);
+	put_real(&b, p->layout != NULL ? (double)p->layout->h : 0);
+	put_int(&b, p->nfound);
+	put_int(&b, p->found_at);
+	if (b.n != me.state.n || memcmp(b.p, me.state.p, b.n) != 0) {
+		buf_add(wire_begin(&me.to, FROM_STATE), b.p, b.n);
+		wire_end(&me.to);
+		buf_free(&me.state);
+		me.state = b;
+	} else
+		buf_free(&b);
+}
+
+static void
+over_tell(char *link, bool words)
+{
+	struct buf *b;
+
+	if (words == me.words && (link == NULL) == (me.over == NULL) &&
+	    (link == NULL || strcmp(link, me.over) == 0)) {
+		free(link);
+		return;
+	}
+	free(me.over);
+	me.over = link;
+	me.words = words;
+	b = wire_begin(&me.to, FROM_OVER);
+	put_text(b, link);
+	put_int(b, words);
+	wire_end(&me.to);
+}
+
+/* ---- What's under the mouse ---- */
+
+static struct item *
+item_at(int x, int y)
+{
+	struct sight s = page_sight(me.p);
+
+	if (x < 0 || y < 0 || x >= me.w || y >= me.h)
+		return NULL;
+	return paint_at(&s, (float)x, (float)y);
+}
+
+/* The element that something in the page is of */
+static struct node *
+node_of(const struct item *t)
+{
+	struct node *n = t != NULL ? t->box->node : NULL;
+
+	while (n != NULL && n->type != NODE_ELEMENT)
+		n = n->parent;
+	return n;
+}
+
+static struct item *
+item_of(const struct node *n)
+{
+	struct layout *l = me.p->layout;
+	int i;
+
+	for (i = 0; l != NULL && i < l->nitems; i++)
+		if (l->items[i].kind == ITEM_THING && l->items[i].box->node ==
+		    n)
+			return &l->items[i];
+	return NULL;
+}
+
+static bool
+is_text(const struct node *n)
+{
+	enum field_kind k = field_kind(n);
+
+	return k == FIELD_TEXT || k == FIELD_AREA;
+}
+
+/* Tell the page's scripts. False if they don't want what usually follows. The
+ * layout can be another one afterwards. */
+static bool
+tell(const char *type, struct node *n, const struct bde_event *e)
+{
+	struct page *p = me.p;
+	struct happening h = { .type = type, .at = n };
+	int id = p->doc_id;
+
+	if (p->world == NULL)
+		return true;
+	if (e != NULL) {
+		h.x = (float)e->x;
+		h.y = (float)e->y;
+		h.by_x = (float)(e->x - me.x);
+		h.by_y = (float)(e->y - me.y);
+		h.button = e->button > 0 ? e->button == 1 ? 0 : e->button == 2 ?
+		    1 : 2 : 0;
+		h.buttons = (int)me.buttons;
+		h.clicks = e->clicks;
+		h.mods = e->mods;
+	}
+	return world_event(p->world, &h) && p->doc_id == id;
+}
+
+static bool
+tell_text(const char *type, struct node *n, const char *text)
+{
+	struct happening h = { .type = type, .at = n, .key = text };
+
+	if (me.p->world == NULL)
+		return true;
+	return world_event(me.p->world, &h);
+}
+
+/* What was typed in a field is different. */
+static void
+tell_typed(struct node *n, const char *text)
+{
+	if (n == NULL)
+		return;
+	field_get(n)->changed = true;
+	if (me.p->world == NULL)
+		return;
+	field_get(n)->typed = true;
+	tell_text("input", n, text);
+}
+
+/* Something else is under the mouse. */
+static void
+mouse_over(struct node *n, const struct bde_event *e)
+{
+	struct page *p = me.p;
+	struct happening h = { .type = "hover", .at = n, .other = p->hover };
+
+	if (n == p->hover)
+		return;
+	page_over(p, n);
+	if (p->world == NULL)
+		return;
+	if (e != NULL) {
+		h.x = (float)e->x;
+		h.y = (float)e->y;
+		h.mods = e->mods;
+	}
+	world_event(p->world, &h);
+}
+
+static void
+hover(int x, int y)
+{
+	struct item *t = item_at(x, y);
+	struct node *n = node_of(t);
+	bool words;
+	char *link;
+
+	if (n == NULL && me.p->world != NULL && x >= 0)
+		n = me.p->doc->html;
+	if (n != me.p->hover) {
+		struct bde_event e = { .x = x, .y = y };
+
+		mouse_over(n, &e);
+		t = item_at(x, y);
+		n = node_of(t);
+	}
+	link = n != NULL ? page_link(me.p, n) : NULL;
+	words = link == NULL && t != NULL && (t->kind == ITEM_TEXT ||
+	    is_text(t->box->node));
+	if (n != NULL && words && node_up(n, TAG_button) != NULL)
+		words = false;
+	over_tell(link, words);
+}
+
+/* ---- Doing things ---- */
+
+static void
+leave(const char *url, const char *body, size_t len, const char *type,
+    bool replace, bool tab, bool show, bool refresh)
+{
+	struct buf *b = wire_begin(&me.to, FROM_GO);
+
+	put_text(b, url);
+	put_int(b, body != NULL);
+	put_bytes(b, body, len);
+	put_text(b, type);
+	put_int(b, replace);
+	put_int(b, tab);
+	put_int(b, show);
+	put_int(b, refresh);
+	wire_end(&me.to);
+	me.leaving = me.leaving || !tab;
+}
+
+static void
+go(const char *url, bool tab, bool show, bool replace)
+{
+	if (!tab && page_jump(me.p, url))
+		return;
+	if (page_allowed(me.p->url, url))
+		leave(url, NULL, 0, NULL, replace, tab, show, false);
+	else if (starts(url, "javascript:")) {
+		size_t n;
+		char *text = url_unescape(url + 11, strlen(url + 11), &n);
+
+		if (me.p->world != NULL)
+			world_say(me.p->world, text);
+		free(text);
+	} else if (!starts(url, "file:") && !starts(url, "about:"))
+		notice(NOTICE_LINK, url);
+}
+
+static void
+send_form(struct node *form, struct node *button)
+{
+	char *url, *body, *type;
+	size_t len;
+
+	if (form == NULL || !page_send(me.p, form, button, &url, &body, &len,
+	    &type)) {
+		if (form != NULL)
+			notice(NOTICE_FORM, "");
+		return;
+	}
+	if (page_allowed(me.p->url, url))
+		leave(url, body, len, type, false, false, true, false);
+	free(url);
+	free(type);
+	free(body);
+}
+
+/* The button that Enter stands for */
+static struct node *
+first_button(struct node *form)
+{
+	struct node *n;
+
+	for (n = form; n != NULL; n = node_next(n, form)) {
+		enum field_kind k = field_kind(n);
+
+		if ((k == FIELD_SUBMIT || k == FIELD_IMAGE) && !field_off(n))
+			return n;
+	}
+	return NULL;
+}
+
+static void
+options(struct node *n, int from)
+{
+	struct buf *b = wire_begin(&me.to, FROM_OPTIONS);
+	struct node *o;
+	int i = 0, k = 0;
+
+	put_int(b, from);
+	for (o = option_next(n, NULL); o != NULL && k < OPTIONS; o =
+	    option_next(n, o), i++) {
+		char *label;
+
+		if (i < from)
+			continue;
+		label = option_text(o);
+		if (strlen(label) > 90) {
+			int cut = 87;
+
+			while (cut > 0 && ((uint8_t)label[cut] & 0xc0) == 0x80)
+				cut--;
+			strcpy(label + cut, "...");
+		}
+		put_text(b, label);
+		put_int(b, node_attr(o, "disabled") != NULL);
+		put_int(b, option_picked(n, o));
+		free(label);
+		k++;
+	}
+	put_text(b, NULL);
+	put_int(b, o != NULL);
+	wire_end(&me.to);
+	me.menu_doc = me.p->doc;
+	me.menu_node = n;
+	me.menu_from = from + OPTIONS;
+}
+
+/* A click on it, or Enter. False if there's nothing to do. */
+static bool
+use(struct node *at, bool tab)
+{
+	struct page *p = me.p;
+	struct node *n, *k;
+	const char *v;
+	char *url;
+
+	for (n = at; n != NULL; n = n->parent) {
+		enum field_kind kind = field_kind(n);
+
+		if (kind != FIELD_NONE && field_off(n))
+			return true;
+		switch (kind) {
+		case FIELD_NONE:
+			break;
+		case FIELD_CHECK:
+			field_get(n)->checked = !field_get(n)->checked;
+			p->need_draw = true;
+			return true;
+		case FIELD_RADIO:
+			field_radio(n, p->doc);
+			p->need_draw = true;
+			return true;
+		case FIELD_SELECT:
+			options(n, 0);
+			return true;
+		case FIELD_SUBMIT:
+		case FIELD_IMAGE:
+			send_form(field_form(n), n);
+			return true;
+		case FIELD_RESET:
+			if (field_form(n) != NULL)
+				field_reset(field_form(n), p->doc);
+			p->need_draw = true;
+			return true;
+		case FIELD_FILE:
+			notice(NOTICE_FILES, "");
+			return true;
+		default:
+			return true;
+		}
+		if (n->tag == TAG_label) {
+			v = node_attr(n, "for");
+			for (k = v != NULL ? p->doc->root : n; k != NULL; k =
+			    node_next(k, v != NULL ? NULL : n))
+				if (field_kind(k) != FIELD_NONE && (v == NULL ||
+				    (k->id != NULL && strcmp(k->id, v) == 0)))
+					break;
+			if (k != NULL && k != at) {
+				if (is_text(k)) {
+					page_focus(p, k);
+					me.blink = now_ms();
+				} else
+					use(k, false);
+				return true;
+			}
+		}
+		if (n->tag == TAG_summary && n->parent != NULL &&
+		    n->parent->tag == TAG_details) {
+			n->parent->open = !n->parent->open;
+			p->need_style = true;
+			p->later = 0;
+			return true;
+		}
+		if (n->tag == TAG_a || n->tag == TAG_area || n->tag ==
+		    TAG_iframe || n->tag == TAG_embed) {
+			url = page_link(p, n);
+			if (url == NULL)
+				return node_attr(n, "href") != NULL;
+			v = node_attr(n, "target");
+			go(url, tab || (v != NULL && same(v, "_blank")), !tab,
+			    false);
+			free(url);
+			return true;
+		}
+	}
+	return false;
+}
+
+/* The next link or field */
+static void
+focus_next(bool back)
+{
+	struct page *p = me.p;
+	struct node *n, *first = NULL, *was = NULL, *to = NULL;
+	bool passed = p->focus == NULL;
+
+	if (p->doc == NULL)
+		return;
+	page_flush(p, true);
+	for (n = p->doc->root; n != NULL; n = node_next(n, NULL)) {
+		const char *order = node_attr(n, "tabindex");
+		bool can = n->box != NULL && n->style != NULL &&
+		    n->style->visibility == W_visible && (order == NULL ||
+		    order[0] != '-') && ((n->tag == TAG_a &&
+		    node_attr(n, "href") != NULL) || n->tag == TAG_summary ||
+		    (order != NULL && p->world != NULL) ||
+		    (field_kind(n) != FIELD_NONE && field_kind(n) !=
+		    FIELD_HIDDEN && !field_off(n)));
+
+		if (n == p->focus) {
+			passed = true;
+			if (back) {
+				to = was;
+				break;
+			}
+			continue;
+		}
+		if (!can)
+			continue;
+		if (first == NULL)
+			first = n;
+		if (passed && !back) {
+			to = n;
+			break;
+		}
+		was = n;
+	}
+	if (to == NULL)
+		to = back ? was : first;
+	if (to == NULL)
+		return;
+	page_focus(p, to);
+	if (p->focus != to)
+		return;
+	p->selected = false;
+	if (is_text(to)) {
+		struct edit *e = &field_get(to)->edit;
+
+		e->from = 0;
+		e->at = e->text.n;
+	}
+	page_show(p, to);
+	me.blink = now_ms();
+	p->need_draw = true;
+}
+
+static char *
+selected(void)
+{
+	struct page *p = me.p;
+	struct buf b = { 0 };
+	struct spot a = p->sel_a, z = p->sel_b, t;
+
+	if (p->focus != NULL && is_text(p->focus)) {
+		char *s = edit_selected(&field_get(p->focus)->edit);
+
+		if (s != NULL)
+			return s;
+	}
+	if (!p->selected || p->layout == NULL)
+		return NULL;
+	if (z.text < a.text || (z.text == a.text && z.at < a.at)) {
+		t = a;
+		a = z;
+		z = t;
+	}
+	paint_text(p->layout, a, z, &b);
+	if (b.n == 0) {
+		buf_free(&b);
+		return NULL;
+	}
+	return b.p;
+}
+
+/* The field that's typed in now, or NULL if there's none */
+static struct edit *
+typing(float *w, float *h, const struct style **st)
+{
+	struct page *p = me.p;
+	struct item *t;
+	float x, y;
+
+	*w = *h = 100;
+	*st = NULL;
+	if (p->focus == NULL || !is_text(p->focus) || (t = item_of(p->focus)) ==
+	    NULL || field_off(p->focus))
+		return NULL;
+	paint_inner(t, &x, &y, w, h);
+	*st = t->box->style;
+	return &field_get(p->focus)->edit;
+}
+
+static void
+typed(struct edit *e, float w, float h, const struct style *st)
+{
+	edit_show(e, w, h, st);
+	me.blink = now_ms();
+	me.p->need_draw = true;
+}
+
+static void
+option_chosen(int which)
+{
+	struct node *n, *s = me.menu_node;
+	bool more, other = false;
+	int i = 0;
+
+	if (me.menu_doc != me.p->doc || s == NULL)
+		return;
+	more = node_attr(s, "multiple") != NULL;
+	for (n = option_next(s, NULL); n != NULL; n = option_next(s, n), i++)
+		if (i == which) {
+			bool was = option_picked(s, n);
+
+			other = more || !was;
+			option_pick(s, n, !(more && was));
+		}
+	me.p->need_draw = true;
+	if (other) {
+		tell_text("input", s, NULL);
+		tell("change", s, NULL);
+	}
+}
+
+static void
+command(int c)
+{
+	struct page *p = me.p;
+	const struct style *st;
+	struct edit *e;
+	float w, h;
+	char *s;
+
+	if (c >= DO_OPTION) {
+		option_chosen(c - DO_OPTION);
+		return;
+	}
+	switch (c) {
+	case DO_COPY:
+	case DO_CUT:
+		if ((s = selected()) == NULL)
+			break;
+		copy(s);
+		free(s);
+		if (c == DO_CUT && (e = typing(&w, &h, &st)) != NULL) {
+			edit_put(e, "", 0);
+			typed(e, w, h, st);
+			tell_typed(p->focus, NULL);
+		}
+		break;
+	case DO_ALL:
+		if ((e = typing(&w, &h, &st)) != NULL) {
+			e->from = 0;
+			e->at = e->text.n;
+		} else if (p->layout != NULL && p->layout->texts > 0) {
+			struct item *t = item_of_text(p->layout,
+			    p->layout->texts - 1);
+
+			p->sel_a = (struct spot){ 0, 0 };
+			p->sel_b = (struct spot){ p->layout->texts - 1, t !=
+			    NULL ? t->piece->len : 0 };
+			p->selected = true;
+		}
+		p->need_draw = true;
+		break;
+	case DO_SEARCH:
+		if ((s = selected()) == NULL)
+			break;
+		say_text(FROM_SEARCH, s);
+		free(s);
+		break;
+	case DO_MORE:
+		if (me.menu_doc == p->doc && me.menu_node != NULL)
+			options(me.menu_node, me.menu_from);
+		break;
+	case DO_LEAVE:			/* the note was read */
+		p->scripts = false;
+		break;
+	}
+}
+
+static void
+page_menu(int x, int y)
+{
+	struct node *n = node_of(item_at(x, y));
+	char *s = selected(), *link = n != NULL ? page_link(me.p, n) : NULL;
+	struct buf *b = wire_begin(&me.to, FROM_MENU);
+
+	put_int(b, n != NULL && is_text(n));
+	put_int(b, s != NULL);
+	put_text(b, link);
+	put_text(b, n != NULL && n->tag == TAG_img ? n->pic_url : NULL);
+	wire_end(&me.to);
+	free(s);
+	free(link);
+}
+
+/* ---- The mouse and the keys ---- */
+
+static const struct { uint32_t key; const char *name; int code; } key_names[] =
+{
+	{ '\r', "Enter", 13 }, { '\t', "Tab", 9 }, { 27, "Escape", 27 },
+	{ 127, "Backspace", 8 }, { BDE_UP, "ArrowUp", 38 },
+	{ BDE_DOWN, "ArrowDown", 40 }, { BDE_LEFT, "ArrowLeft", 37 },
+	{ BDE_RIGHT, "ArrowRight", 39 }, { BDE_HOME, "Home", 36 },
+	{ BDE_END, "End", 35 }, { BDE_PAGE_UP, "PageUp", 33 },
+	{ BDE_PAGE_DOWN, "PageDown", 34 }, { BDE_INSERT, "Insert", 45 },
+	{ BDE_DELETE, "Delete", 46 }, { BDE_MENU_KEY, "ContextMenu", 93 },
+};
+
+/* A key is pressed or let go: false if scripts don't want what follows. */
+static bool
+tell_key(const char *type, const struct bde_event *e)
+{
+	struct page *p = me.p;
+	struct happening h = { .type = type, .at = p->focus, .mods = e->mods,
+	    .clicks = e->repeats };
+	char name[8] = "";
+	struct buf b = { 0 };
+	bool ok;
+	int i, id = p->doc_id;
+
+	if (p->world == NULL)
+		return true;
+	for (i = 0; i < COUNT(key_names); i++)
+		if (e->key == key_names[i].key) {
+			h.key = key_names[i].name;
+			h.code = key_names[i].code;
+		}
+	if (h.key == NULL && e->key >= BDE_F1 && e->key < BDE_F1 + 12) {
+		snprintf(name, sizeof(name), "F%d", (int)(e->key - BDE_F1) +
+		    1);
+		h.key = name;
+		h.code = 112 + (int)(e->key - BDE_F1);
+	}
+	if (h.key == NULL && e->key >= 32 && e->key < 0x110000) {
+		uint32_t c = e->plain;
+
+		buf_utf8(&b, e->key);
+		buf_add(&b, "", 0);
+		h.key = b.p;
+		h.code = c >= 'a' && c <= 'z' ? (int)c - 32 : (c >= '0' && c <=
+		    '9') || c == ' ' ? (int)c : c == '-' ? 189 : c == '=' ?
+		    187 : c == ',' ? 188 : c == '.' ? 190 : c == '/' ? 191 :
+		    c == ';' ? 186 : c == '\'' ? 222 : c == '[' ? 219 : c ==
+		    ']' ? 221 : c == '\\' ? 220 : c == '`' ? 192 : 0;
+	}
+	if (h.key == NULL)
+		return true;
+	ok = world_event(p->world, &h) && p->doc_id == id;
+	if (ok && strcmp(type, "keydown") == 0 && (e->mods & (BDE_CTRL |
+	    BDE_ALT | BDE_SUPER)) == 0 && (b.p != NULL || e->key == '\r')) {
+		h.type = "keypress";
+		h.at = p->focus;
+		if (e->key == '\r')
+			h.key = "\r";
+		ok = world_event(p->world, &h) && p->doc_id == id;
+	}
+	buf_free(&b);
+	return ok;
+}
+
+/* A click by the mouse or a key, and what comes of it */
+static void
+click(struct node *n, const struct bde_event *e, bool follow)
+{
+	struct page *p = me.p;
+
+	if (p->world != NULL) {
+		struct bde_event at = *e;
+		float x, y;
+
+		if (e->type == BDE_KEY) {	/* in the middle of it */
+			at.clicks = 0;
+			at.x = at.y = 0;
+			if (page_where(p, n, &x, &y) && n->box != NULL) {
+				at.x = (int)(x + n->box->w / 2);
+				at.y = (int)(y + n->box->h / 2);
+			}
+		}
+		if (!tell("click", n, &at) || !follow)
+			return;
+	}
+	if (follow)
+		use(n, (e->mods & BDE_CTRL) != 0);
+}
+
+static void
+key(const struct bde_event *e)
+{
+	struct page *p = me.p;
+	struct edit *t;
+	const struct style *st;
+	float w, h;
+	bool changed, shift = (e->mods & BDE_SHIFT) != 0;
+
+	if (!tell_key("keydown", e))
+		return;
+	t = typing(&w, &h, &st);
+	if (e->key == 27) {
+		page_focus(p, NULL);
+		p->selected = false;
+		p->need_draw = true;
+		return;
+	}
+	if (e->key == '\t' && (e->mods & (BDE_CTRL | BDE_ALT)) == 0) {
+		focus_next(shift);
+		return;
+	}
+	if (t != NULL && edit_key(t, e->key, e->plain, e->mods, w, st,
+	    &changed)) {
+		typed(t, w, h, st);
+		if (changed) {
+			struct buf b = { 0 };
+
+			if (e->key >= 32 && e->key != 127 && e->key < 0x110000)
+				buf_utf8(&b, e->key);
+			if (b.p != NULL)
+				buf_add(&b, "", 0);
+			tell_typed(p->focus, b.p);
+			buf_free(&b);
+		}
+		return;
+	}
+	if (p->focus != NULL) {
+		if (t != NULL && e->key == '\r') {
+			struct node *form = field_form(p->focus);
+
+			if (field_get(p->focus)->typed) {
+				field_get(p->focus)->typed = false;
+				tell("change", p->focus, NULL);
+			}
+			if (form == NULL || p->focus == NULL)
+				return;
+			if (p->world == NULL)
+				send_form(form, first_button(form));
+			else if (first_button(form) != NULL)
+				click(first_button(form), e, true);
+			else
+				tell("submit", form, NULL);
+			return;
+		}
+		if (e->key == '\r' || (e->key == ' ' && field_kind(p->focus) !=
+		    FIELD_NONE)) {
+			click(p->focus, e, true);
+			return;
+		}
+	}
+	if ((e->mods & BDE_CTRL) != 0 && e->plain == 'a') {
+		command(DO_ALL);
+		return;
+	}
+	if ((e->mods & (BDE_ALT | BDE_SUPER)) != 0)
+		return;
+	switch (e->key) {
+	case BDE_UP:
+		page_scroll(p, p->x, p->y - 60);
+		break;
+	case BDE_DOWN:
+		page_scroll(p, p->x, p->y + 60);
+		break;
+	case BDE_LEFT:
+		page_scroll(p, p->x - 60, p->y);
+		break;
+	case BDE_RIGHT:
+		page_scroll(p, p->x + 60, p->y);
+		break;
+	case BDE_PAGE_UP:
+		page_scroll(p, p->x, p->y - p->h * 0.9f);
+		break;
+	case BDE_PAGE_DOWN:
+		page_scroll(p, p->x, p->y + p->h * 0.9f);
+		break;
+	case ' ':
+		page_scroll(p, p->x, p->y + p->h * (shift ? -0.9f : 0.9f));
+		break;
+	case BDE_HOME:
+		page_scroll(p, p->x, 0);
+		break;
+	case BDE_END:
+		page_scroll(p, p->x, 1e9f);
+		break;
+	}
+}
+
+/* Click in a field of the page, or move there with the button held */
+static void
+field_click(struct node *n, int x, int y, bool more, int clicks)
+{
+	struct page *p = me.p;
+	struct item *t = item_of(n);
+	float fx, fy, w, h;
+
+	if (t == NULL)
+		return;
+	paint_inner(t, &fx, &fy, &w, &h);
+	if (!t->fixed) {
+		fx -= p->x;
+		fy -= p->y;
+	}
+	edit_click(&field_get(n)->edit, (float)x - fx, (float)y -
+	    fy, w, h, t->box->style, more, clicks);
+	if (more)
+		edit_show(&field_get(n)->edit, w, h, t->box->style);
+	me.blink = now_ms();
+	p->need_draw = true;
+}
+
+static void
+range_click(struct node *n, int x)
+{
+	struct item *t = item_of(n);
+	float fx, fy, w, h, lo, hi, at;
+	const char *v;
+	char *text;
+
+	if (t == NULL)
+		return;
+	paint_inner(t, &fx, &fy, &w, &h);
+	lo = (v = node_attr(n, "min")) != NULL ? strtof(v, NULL) : 0;
+	hi = (v = node_attr(n, "max")) != NULL ? strtof(v, NULL) : 100;
+	at = ((float)x + (t->fixed ? 0 : me.p->x) - fx - 7) / fmaxf(w - 14,
+	    1);
+	at = lo + fminf(fmaxf(at, 0), 1) * (hi - lo);
+	text = xprintf("%g", roundf(at));
+	if (field_get(n)->edit.text.p == NULL || strcmp(text,
+	    field_get(n)->edit.text.p) != 0) {
+		edit_set(&field_get(n)->edit, text);
+		tell_typed(n, NULL);
+	}
+	free(text);
+	me.p->need_draw = true;
+}
+
+static void
+press(const struct bde_event *e)
+{
+	struct page *p = me.p;
+	struct sight s;
+	struct item *t;
+	struct node *n;
+
+	me.buttons |= e->button == 1 ? 1 : e->button == 3 ? 2 : 4;
+	me.under = NULL;
+	if (e->button == 3) {
+		n = node_of(item_at(e->x, e->y));
+		tell("mousedown", n, e);
+		if (tell("contextmenu", n, e))
+			page_menu(e->x, e->y);
+		return;
+	}
+	if (e->button == 2) {
+		if (me.over != NULL)
+			go(me.over, true, false, false);
+		return;
+	}
+	if (e->button != 1)
+		return;
+	me.down = true;
+	me.moved = false;
+	me.down_x = e->x;
+	me.down_y = e->y;
+	t = item_at(e->x, e->y);
+	n = node_of(t);
+	me.under = n;
+	page_press(p, n);
+	if (p->world != NULL) {
+		struct node *to;
+
+		if (!tell("mousedown", n, e))
+			return;
+		t = item_at(e->x, e->y);
+		n = node_of(t);
+		for (to = n; to != NULL; to = to->parent)
+			if (node_attr(to, "tabindex") != NULL ||
+			    (to->tag == TAG_a && node_attr(to, "href")
+			    != NULL) || (field_kind(to) != FIELD_NONE &&
+			    !field_off(to)))
+				break;
+		if (to != p->focus)
+			page_focus(p, to);
+		t = item_at(e->x, e->y);
+		n = node_of(t);
+	}
+	p->selected = false;
+	p->need_draw = true;
+	if (p->focus != NULL && p->focus != n && p->world == NULL)
+		page_focus(p, NULL);
+	if (n != NULL && is_text(n) && !field_off(n)) {
+		page_focus(p, n);
+		me.in_field = true;
+		field_click(n, e->x, e->y, (e->mods & BDE_SHIFT) != 0,
+		    e->clicks);
+		return;
+	}
+	if (n != NULL && field_kind(n) == FIELD_RANGE &&
+	    !field_off(n)) {
+		page_focus(p, n);
+		me.in_field = true;
+		range_click(n, e->x);
+		return;
+	}
+	s = page_sight(p);
+	if (paint_spot(&s, (float)e->x, (float)e->y,
+	    &p->sel_a)) {
+		p->sel_b = p->sel_a;
+		me.selecting = true;
+		if (e->clicks >= 2 && me.over == NULL && (t =
+		    item_of_text(p->layout, p->sel_a.text)) != NULL) {
+			const char *text = t->piece->box->text +
+			    t->piece->start;
+			int a = p->sel_a.at, z = a;
+
+			while (e->clicks == 2 && a > 0 &&
+			    !is_space(text[a - 1]))
+				a--;
+			while (e->clicks == 2 && z < t->piece->len &&
+			    !is_space(text[z]))
+				z++;
+			if (e->clicks > 2) {
+				a = 0;
+				z = t->piece->len;
+			}
+			p->sel_a.at = a;
+			p->sel_b.at = z;
+			p->selected = z > a;
+			me.selecting = false;
+		}
+	}
+}
+
+static void
+drag(int x, int y)
+{
+	struct page *p = me.p;
+	struct sight s;
+
+	if (abs(x - me.down_x) + abs(y - me.down_y) > 5)
+		me.moved = true;
+	if (me.in_field && p->focus != NULL) {
+		if (field_kind(p->focus) == FIELD_RANGE)
+			range_click(p->focus, x);
+		else
+			field_click(p->focus, x, y, true, 1);
+	} else if (me.selecting && me.moved && p->layout != NULL) {
+		if (y < 0)
+			page_scroll(p, p->x, p->y - 30);
+		else if (y >= me.h)
+			page_scroll(p, p->x, p->y + 30);
+		s = page_sight(p);
+		if (paint_spot(&s, (float)x, (float)y,
+		    &p->sel_b))
+			p->selected = p->sel_a.text != p->sel_b.text ||
+			    p->sel_a.at != p->sel_b.at;
+		p->need_draw = true;
+	}
+}
+
+static void
+release(const struct bde_event *e)
+{
+	bool still = me.down && !me.moved && !me.in_field;
+	struct page *p = me.p;
+	struct node *n, *k, *under = me.under;
+
+	me.buttons &= ~(e->button == 1 ? 1u : e->button == 3 ? 2u : 4u);
+	if (e->button != 1) {
+		tell("mouseup", node_of(item_at(e->x, e->y)), e);
+		return;
+	}
+	page_press(p, NULL);
+	me.under = NULL;
+	me.down = me.selecting = me.in_field = false;
+	if (p->world != NULL) {
+		int id = p->doc_id;
+
+		if (p->focus != NULL && field_kind(p->focus) == FIELD_RANGE &&
+		    field_get(p->focus)->typed) {
+			field_get(p->focus)->typed = false;
+			tell("change", p->focus, NULL);
+		}
+		n = node_of(item_at(e->x, e->y));
+		if (n != NULL || under != NULL)
+			tell("mouseup", n, e);
+		/* It's a click on what both places are in. */
+		if (p->doc_id != id)
+			return;
+		n = node_of(item_at(e->x, e->y));
+		for (; under != NULL; under = under->parent) {
+			for (k = n; k != NULL && k != under; k = k->parent)
+				;
+			if (k != NULL)
+				break;
+		}
+		if (under != NULL && under->type == NODE_ELEMENT) {
+			click(under, e, still && !p->selected);
+			if (e->clicks == 2 && p->doc_id == id)
+				tell("dblclick", under, e);
+		}
+	} else if (still && !p->selected) {
+		n = node_of(item_at(me.down_x, me.down_y));
+		if (n != NULL)
+			use(n, (e->mods & BDE_CTRL) != 0);
+	}
+	hover(e->x, e->y);
+}
+
+/* Scroll the part that the mouse is over, or else the page. */
+static void
+wheel(const struct bde_event *e)
+{
+	struct page *p = me.p;
+	struct node *n;
+	float by = -e->wheel * 90;
+	bool aside = (e->mods & BDE_SHIFT) != 0;
+
+	if (p->world != NULL) {
+			struct happening ev = { .type = "wheel", .at = node_of(item_at(
+		    e->x, e->y)), .x = (float)e->x, .y = (float)e->y, .mods = e->mods, .by_x = aside ? by : 0, .by_y =
+		    aside ? 0 : by };
+
+		if (!world_event(p->world, &ev))
+			return;
+	}
+	for (n = node_of(item_at(e->x, e->y)); n != NULL; n = n->parent) {
+		const struct style *st = n->style;
+		struct box *b = n->box;
+		float *at, most;
+
+		if (st == NULL || b == NULL || n->tag == TAG_html || n->tag ==
+		    TAG_body)
+			continue;
+		if (n->tag == TAG_textarea) {
+			struct edit *t = &field_get(n)->edit;
+			struct edit all = *t;
+			struct item *i = item_of(n);
+			float x, y, w, h;
+
+			if (i == NULL)
+				continue;
+			paint_inner(i, &x, &y, &w, &h);
+			all.scroll = 0;
+			all.at = all.text.n;
+			edit_show(&all, w, h, st);
+			x = fminf(fmaxf(t->scroll + by, 0), all.scroll);
+			if (x == t->scroll)
+				continue;
+			t->scroll = x;
+			p->need_draw = true;
+			return;
+		}
+		if (aside ? st->overflow_x != W_auto && st->overflow_x !=
+		    W_scroll : st->overflow_y != W_auto && st->overflow_y !=
+		    W_scroll)
+			continue;
+		at = aside ? &n->scroll_x : &n->scroll_y;
+		most = aside ? b->full_w - b->w : b->full_h - b->h;
+		if (most < 1 || (by < 0 && *at <= 0) || (by > 0 && *at >= most -
+		    0.5f))
+			continue;
+		*at = roundf(fminf(fmaxf(*at + by, 0), most));
+		layout_items(p->layout, p->w, p->h);
+		p->need_draw = p->laid = true;
+		p->scrolled_in = n;
+		return;
+	}
+	if (aside)
+		page_scroll(p, p->x + by, p->y);
+	else
+		page_scroll(p, p->x, p->y + by);
+}
+
+static void
+mouse(struct reader *r)
+{
+	struct bde_event e = { 0 };
+	int what = get_num(r, MOUSE_MOVE, MOUSE_LEAVE);
+
+	e.x = get_num(r, -100000, 100000);
+	e.y = get_num(r, -100000, 100000);
+	e.button = get_num(r, 0, 3);
+	e.clicks = get_num(r, 0, 1000);
+	e.mods = (unsigned)get_num(r, 0, 255);
+	e.wheel = (float)get_real(r);
+	switch (what) {
+	case MOUSE_MOVE:
+		if (me.p->world != NULL)
+			tell("mousemove", node_of(item_at(e.x, e.y)), &e);
+		me.x = e.x;
+		me.y = e.y;
+		if (me.down)
+			drag(e.x, e.y);
+		else
+			hover(e.x, e.y);
+		break;
+	case MOUSE_DOWN:
+		press(&e);
+		break;
+	case MOUSE_UP:
+		if (me.down && e.button == 1)
+			drag(e.x, e.y);
+		release(&e);
+		break;
+	case MOUSE_WHEEL:
+		wheel(&e);
+		break;
+	case MOUSE_LEAVE:
+		mouse_over(NULL, NULL);
+		over_tell(NULL, false);
+		break;
+	}
+}
+
+/* ---- What scripts asked for ---- */
+
+static void
+wish(struct page *p, struct wish *w)
+{
+	char *url, *body, *type;
+	struct buf *b;
+	const char *v;
+	size_t len;
+
+	switch (w->what) {
+	case WISH_GO:
+		if (!w->refresh)
+			go(w->url, false, true, w->replace);
+		else if (!page_jump(p, w->url) && page_allowed(p->url, w->url))
+			leave(w->url, NULL, 0, NULL, false, false, true, true);
+		break;
+	case WISH_TAB:
+		go(w->url, true, true, false);
+		break;
+	case WISH_FORM:
+		if (!page_send(p, w->node, w->button, &url, &body, &len,
+		    &type))
+			break;
+		if (page_allowed(p->url, url))
+			leave(url, body, len, type, false, false, true, false);
+		free(url);
+		free(body);
+		free(type);
+		break;
+	case WISH_STEP:
+		b = wire_begin(&me.to, FROM_STEP);
+		put_int(b, w->by);
+		wire_end(&me.to);
+		break;
+	case WISH_RELOAD:
+		put_int(wire_begin(&me.to, FROM_RELOAD), w->refresh);
+		wire_end(&me.to);
+		me.leaving = true;
+		break;
+	case WISH_SHUT:
+		wire_say(&me.to, FROM_SHUT);
+		break;
+	case WISH_USE:
+		if (me.dump < 0)
+			use(w->node, false);
+		else if ((url = page_link(p, w->node)) != NULL) {
+			v = node_attr(w->node, "target");
+			if (v == NULL || !same(v, "_blank"))
+				go(url, false, true, false);
+			free(url);
+		}
+		break;
+	}
+}
+
+/* ---- What the window says ---- */
+
+static void
+page_in(struct reader *r)
+{
+	struct request q = { 0 };
+	struct page *p = me.p;
+	const char *type, *charset, *refresh, *error, *state, *data;
+	bool back;
+	size_t n;
+	float x, y;
+
+	q.url = xstrdup(get_line(r));
+	type = get_text(r);
+	charset = get_text(r);
+	refresh = get_text(r);
+	error = get_text(r);
+	q.status = (int)get_int(r);
+	p->npast = (int)get_int(r);
+	state = get_text(r);
+	back = get_int(r) != 0;
+	x = (float)get_real(r);
+	y = (float)get_real(r);
+	p->refreshed = (int)get_int(r);
+	data = get_bytes(r, &n);
+	if (r->bad)
+		_exit(1);
+	p->state = state != NULL ? xstrdup(state) : NULL;
+	q.type = (char *)(uintptr_t)type;
+	q.charset = (char *)(uintptr_t)charset;
+	q.refresh = (char *)(uintptr_t)refresh;
+	q.error = (char *)(uintptr_t)error;
+	buf_add(&q.data, data, n);
+	page_open(p, &q);
+	free(q.url);
+	buf_free(&q.data);
+	if (back) {			/* where it was is better */
+		free(p->want);
+		p->want = NULL;
+		p->x = x;
+		p->y = y;
+	}
+}
+
+static void
+got(struct reader *r)
+{
+	int id = (int)get_int(r);
+	struct request **at, *q;
+	const char *error, *final, *type, *charset, *heads, *data;
+	size_t n;
+
+	for (at = &me.want; (q = *at) != NULL && q->status != id; at =
+	    &q->next)
+		;
+	if (q == NULL)
+		return;
+	*at = q->next;
+	error = get_text(r);
+	q->status = (int)get_int(r);
+	final = get_text(r);
+	type = get_text(r);
+	charset = get_text(r);
+	heads = get_text(r);
+	q->cors = get_int(r) != 0;
+	data = get_bytes(r, &n);
+	q->error = error != NULL ? xstrdup(error) : NULL;
+	q->final = final != NULL ? xstrdup(final) : NULL;
+	q->type = type != NULL ? xstrdup(type) : NULL;
+	q->charset = charset != NULL ? xstrdup(charset) : NULL;
+	q->heads = heads != NULL ? xstrdup(heads) : NULL;
+	buf_add(&q->data, data, n);
+	page_got(q, me.p);
+	net_free(q);
+}
+
+static void
+hear(struct msg *m)
+{
+	struct reader *r = &m->r;
+	struct page *p = me.p;
+	struct bde_event e = { 0 };
+	const struct style *st;
+	const char *s, *t;
+	struct edit *f;
+	float w, h, z;
+	bool on;
+	int i;
+
+	/* These need the page. */
+	if (p->doc == NULL && ((m->what >= TO_GOT && m->what <= TO_STAY) ||
+	    m->what == TO_POP))
+		return;
+	switch (m->what) {
+	case TO_LOOK:
+		about.dark = get_int(r) != 0;
+		about.accent = (uint32_t)get_int(r);
+		about.no_scripts = get_int(r) == 0;
+		world_talks = get_int(r) != 0;
+		p->need_style = p->lit = p->doc != NULL;
+		break;
+	case TO_SIZE:
+		me.w = get_num(r, 1, 20000);
+		me.h = get_num(r, 1, 20000);
+		z = (float)get_real(r);
+		if (!r->bad)
+			page_size(p, (float)me.w, (float)me.h, z);
+		me.dirty = true;
+		break;
+	case TO_ROOM:
+		if (me.px != NULL)
+			munmap(me.px, me.room * 2);
+		me.which = (int)get_int(r);
+		me.room = (size_t)get_int(r);
+		i = wire_file(&me.to);
+		me.px = mmap(NULL, me.room * 2, PROT_READ | PROT_WRITE,
+		    MAP_SHARED, i, 0);
+		if (me.px == MAP_FAILED)
+			me.px = NULL;
+		close(i);
+		me.taken[0] = me.taken[1] = false;
+		me.dirty = true;
+		break;
+	case TO_FREE:
+		i = get_num(r, 0, 1);
+		if (get_int(r) == me.which)
+			me.taken[i] = false;
+		break;
+	case TO_SHOW:
+		me.shown = get_int(r) != 0;
+		me.dirty = me.dirty || !me.sent;
+		if (!me.shown && p->doc != NULL)
+			mouse_over(NULL, NULL);
+		break;
+	case TO_PAGE:
+		if (p->doc == NULL)
+			page_in(r);
+		me.quiet = now_ms();
+		break;
+	case TO_POP: {
+		float x, y;
+
+		s = get_line(r);
+		t = get_text(r);
+		x = (float)get_real(r);
+		y = (float)get_real(r);
+		page_pop(p, s, t, x, y);
+		break;
+	}
+	case TO_PAST:
+		p->npast = (int)get_int(r);
+		break;
+	case TO_STORE:
+		on = get_int(r) != 0;
+		i = (int)get_int(r);
+		s = get_text(r);
+		world_kept(p, on, s, get_text(r), i != 0);
+		break;
+	case TO_BEEN:
+		while (r->p < r->end && !r->bad)
+			page_visited(get_line(r));
+		break;
+	case TO_GOT:
+		got(r);
+		me.quiet = now_ms();
+		break;
+	case TO_KEY:
+		on = get_int(r) != 0;
+		e.type = on ? BDE_KEY_UP : BDE_KEY;
+		e.key = (uint32_t)get_int(r);
+		e.plain = (uint32_t)get_int(r);
+		e.mods = (unsigned)get_int(r);
+		e.repeats = get_int(r) != 0;
+		if (on)
+			tell_key("keyup", &e);
+		else
+			key(&e);
+		break;
+	case TO_MOUSE:
+		mouse(r);
+		break;
+	case TO_PASTE:
+		s = get_line(r);
+		if ((f = typing(&w, &h, &st)) != NULL) {
+			edit_put(f, s, strlen(s));
+			typed(f, w, h, st);
+			tell_typed(p->focus, s);
+		}
+		break;
+	case TO_FOCUS:
+		me.in_use = get_int(r) != 0;
+		me.focused = get_int(r) != 0;
+		me.blink = now_ms();
+		p->need_draw = true;
+		break;
+	case TO_DO:
+		command((int)get_int(r));
+		break;
+	case TO_FIND:
+		z = p->y;
+		free(me.find);
+		me.find = xstrdup(get_line(r));
+		page_find(p, me.find);
+		if (get_int(r) == 0)
+			page_scroll(p, p->x, z);
+		break;
+	case TO_NEXT:
+		page_found(p, get_num(r, -1, 1));
+		break;
+	case TO_SCROLL:
+		page_scroll(p, p->x, (float)get_real(r));
+		break;
+	case TO_STOP:
+		page_stop(p);
+		break;
+	case TO_STAY:
+		me.leaving = false;
+		me.quiet = now_ms();
+		break;
+	case TO_PING:
+		wire_say(&me.to, FROM_PONG);
+		break;
+	case TO_DUMP:
+		me.dump = (int)get_int(r);
+		me.dump_w = (int)get_int(r);
+		me.dump_h = (int)get_int(r);
+		me.after = (int)get_int(r);
+		me.now = get_int(r) != 0;
+		break;
+	}
+}
+
+/* ---- Without a window: what the page came to ---- */
+
+/* Where each element is, one on a line, to compare with something else */
+static void
+boxes_print(struct buf *o, const struct page *p)
+{
+	struct node *n, *k;
+
+	for (n = p->doc->root; n != NULL; n = node_next(n, NULL)) {
+		float x, y;
+		int i = 0;
+
+		if (n->type != NODE_ELEMENT || n->box == NULL ||
+		    !layout_where(n, &x, &y))
+			continue;
+		for (k = n; k != NULL && k->type == NODE_ELEMENT; k =
+		    k->parent) {
+			struct node *z;
+
+			for (i = 0, z = k->parent != NULL ? k->parent->first :
+			    NULL; z != NULL && z != k; z = z->next)
+				i += z->type == NODE_ELEMENT;
+			buf_printf(o, "%s%d", k == n ? "" : "<", i);
+		}
+		buf_printf(o, "\t%.1f\t%.1f\t%.1f\t%.1f\n", (double)x, (double)y,
+		    (double)n->box->w, (double)n->box->h);
+	}
+}
+
+static void
+dump(void)
+{
+	struct page *p = me.p;
+	struct buf b = { 0 };
+	struct image im = { 0 };
+	struct buf *o;
+	int h = me.dump_h, y, i;
+
+	if (p->doc != NULL)
+		page_flush(p, true);
+	if (p->layout == NULL)
+		;
+	else if (me.dump == DUMP_BOXES)
+		boxes_print(&b, p);
+	else if (me.dump == DUMP_TEXT) {
+		if (p->layout->texts > 0)
+			paint_text(p->layout, (struct spot){ 0, 0 },
+			    (struct spot){ p->layout->texts, 0 }, &b);
+		buf_str(&b, "\n");
+	} else {
+		if (me.dump == DUMP_ALL) {
+			h = (int)fminf(p->layout->h, 20000);
+			h = h > 0 ? h : 1;
+			p->h = (float)h;
+		}
+		im = (struct image){ xcalloc((size_t)me.dump_w * (size_t)h,
+		    4), me.dump_w, h, me.dump_w };
+		page_draw(p, &im, false, false);
+		for (i = 0; i < im.w * h; i++) {
+			char c[3] = { (char)(im.px[i] >> 16), (char)(im.px[i] >>
+			    8), (char)im.px[i] };
+
+			buf_add(&b, c, 3);
+		}
+		free(im.px);
+	}
+	/* In parts, and an empty one is the last. */
+	for (y = 0;; y += 1 << 20) {
+		size_t n = b.n - (size_t)y;
+
+		if ((size_t)y > b.n)
+			n = 0;
+		n = n > 1 << 20 ? 1 << 20 : n;
+		o = wire_begin(&me.to, FROM_DUMP);
+		put_int(o, p->layout != NULL);
+		put_int(o, im.w);
+		put_int(o, h);
+		put_bytes(o, b.p + (n > 0 ? y : 0), n);
+		wire_end(&me.to);
+		wire_flush(&me.to, true);
+		if (n == 0)
+			break;
+	}
+	buf_free(&b);
+	me.dump = -1;
+}
+
+/* Is everything there, and did the scripts get their time? */
+static bool
+settled(void)
+{
+	struct page *p = me.p;
+
+	if (me.now)
+		return true;
+	if (p->doc == NULL || me.leaving || page_busy(p) || me.came != NULL ||
+	    (p->world != NULL && world_asks(p->world)) || (p->world == NULL &&
+	    (p->need_style || p->need_layout)))
+		me.quiet = now_ms();
+	return now_ms() - me.quiet > (p->world != NULL ? me.after : 50);
+}
+
+/* ---- Running ---- */
+
+static void
+draw(void)
+{
+	size_t n = (size_t)me.w * (size_t)me.h * 4;
+	int i = me.taken[0] ? 1 : 0;
+	struct image im;
+	struct buf *b;
+	bool blink = (now_ms() - me.blink) / BLINK % 2 == 0;
+
+	if (me.px == NULL || n > me.room || me.taken[i] || me.p->layout ==
+	    NULL)
+		return;
+	im = (struct image){ me.px + (size_t)i * (me.room / 4), me.w, me.h,
+	    me.w };
+	page_draw(me.p, &im, blink && me.in_use && me.focused, me.focused);
+	me.taken[i] = true;
+	me.dirty = false;
+	me.sent = true;
+	b = wire_begin(&me.to, FROM_FRAME);
+	put_int(b, me.which);
+	put_int(b, i);
+	put_int(b, me.w);
+	put_int(b, me.h);
+	wire_end(&me.to);
+}
+
+static int64_t
+sooner(int64_t a, int64_t b)
+{
+	return a == 0 || (b != 0 && b < a) ? b : a;
+}
+
+/* Everything that's due. Returns when to go on, or 0 if nothing is to come. */
+static int64_t
+work(void)
+{
+	struct page *p = me.p;
+	int64_t now = now_ms(), when = 0;
+	struct request *r;
+	const struct style *st;
+	const char *why;
+	float w, h;
+
+	while (p->doc != NULL && (r = me.came) != NULL) {
+		me.came = r->next;
+		if (me.came == NULL)
+			me.came_end = &me.came;
+		page_got(r, p);
+		net_free(r);
+	}
+	if (p->doc == NULL)
+		return 0;
+	if (me.shown) {
+		if (page_ready(p, now)) {
+			me.dirty = true;
+			if (me.find != NULL && *me.find != '\0' && p->found ==
+			    NULL) {
+				float y = p->y;
+
+				page_find(p, me.find);
+				page_scroll(p, p->x, y);
+			}
+		}
+		when = page_when(p);
+	} else if (p->world != NULL) {
+		/* Once in a second is enough for what isn't seen. */
+		when = world_when(p->world);
+		if (when > 0 && when <= now && now >= me.turn) {
+			world_work(p->world, now);
+			me.turn = now_ms() + OUT_OF_SIGHT;
+			when = world_when(p->world);
+		}
+		if (when > 0 && when < me.turn)
+			when = me.turn;
+	}
+	if (!me.shown && p->refresh_at > 0 && now >= p->refresh_at)
+		page_ready(p, now);
+	else if (!me.shown)
+		when = sooner(when, p->refresh_at);
+	page_wishes(p);
+	if (p->world != NULL && !me.told && (why = world_dead(p->world)) !=
+	    NULL) {
+		me.told = true;
+		notice(NOTICE_DEAD, why);
+	}
+	if (p->need_draw) {
+		p->need_draw = false;
+		me.dirty = true;
+	}
+	if (me.shown && me.in_use && me.focused && typing(&w, &h, &st) !=
+	    NULL) {
+		static int64_t at;
+
+		now = now_ms();
+		if ((now - me.blink) / BLINK != at) {
+			at = (now - me.blink) / BLINK;
+			me.dirty = true;
+		}
+		when = sooner(when, me.blink + (at + 1) * BLINK);
+	}
+	if (p->next > 0 && now >= p->next) {
+		p->next = 0;
+		me.dirty = true;
+	}
+	if (me.dump >= 0) {
+		if (settled())
+			dump();
+		else
+			when = sooner(when, now_ms() + 5);
+	} else if (me.dirty && me.shown)
+		draw();
+	if (me.shown)
+		when = sooner(when, p->next);
+	state_tell();
+	return p->wish != NULL ? 1 : when;
+}
+
+void
+view_warm(void)
+{
+	static const struct style some = { .font_size = 16, .letter = { .word =
+	    W_normal } };
+
+	world_warm();
+	font_width("a", 1, &some);
+}
+
+void
+view_run(int fd)
+{
+	struct msg *m;
+	int64_t when, now;
+
+	world_base(__builtin_frame_address(0));
+	me.to.fd = fd;
+	me.late_end = &me.late;
+	me.came_end = &me.came;
+	if (!cell_lock(fd))
+		wire_say(&me.to, FROM_OPEN);
+	about.want = want;
+	about.unwant = unwant;
+	about.ask = ask;
+	about.copy = copy;
+	about.wish = wish;
+	about.moved = moved;
+	about.cookies = cookies;
+	about.cookie = cookie;
+	about.keep = keep;
+	me.p = page_new();
+	for (;;) {
+		struct pollfd p = { fd, POLLIN, 0 };
+		int wait = -1;
+
+		/* All that's there, before anything that takes long */
+		wire_read(&me.to, false);
+		for (;;) {
+			if ((m = me.late) != NULL) {
+				me.late = m->next;
+				if (me.late == NULL)
+					me.late_end = &me.late;
+			} else if ((m = wire_next(&me.to)) == NULL)
+				break;
+			hear(m);
+			free(m);
+		}
+		if (me.to.dead)
+			_exit(0);
+		when = work();
+		wire_flush(&me.to, false);
+		if (me.to.dead)
+			_exit(0);
+		now = now_ms();
+		if (when > 0)
+			wait = when > now ? (int)(when - now) : 0;
+		if (wait > 60000)
+			wait = 60000;
+		if (me.late != NULL)
+			wait = 0;
+		if (wire_waits(&me.to))
+			p.events |= POLLOUT;
+		poll(&p, 1, wait);
+	}
+}

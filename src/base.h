@@ -7,6 +7,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <time.h>
 
 #define VERSION "0.01"
 #define COUNT(a) ((int)(sizeof(a) / sizeof((a)[0])))
@@ -96,7 +97,12 @@ char *url_join(const char *base, const char *link);
 /* What's typed by the user: an address, or words to search for. */
 char *url_typed(const char *text);
 bool url_same_page(const char *a, const char *b);	/* but for the #part */
+/* "https://a.test:8080", which is what scripts are bound to; or "null". The
+ * caller frees it. */
+char *url_origin(const char *url);
+bool url_same_origin(const char *a, const char *b);	/* never for "null" */
 void url_escape(struct buf *b, const char *s, size_t n, bool form);
+time_t date_read(const char *s);	/* like in a header, or 0 */
 char *url_unescape(const char *s, size_t n, size_t *len);
 
 /* ---- Compression ---- */

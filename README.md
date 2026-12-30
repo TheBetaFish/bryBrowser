@@ -43,16 +43,25 @@ app's menu, scripts can be turned off too.
 
 `make check` runs the tests, and `make fuzz` builds a program that gives broken
 pages and pictures to it. `make fuzztls` does the same for certificates and
-encryption. Python 3 and the `openssl` program are needed for the tests, but not
+encryption, and `make fuzztab` pits hostile pages' processes against the window. Python 3 and the `openssl` program are needed for the tests, but not
 for the browser.
 
 ## Safety
 
-Apps on bryairBSD run as root for now, and web pages are written by strangers.
-So the browser gives up root before it loads anything, and goes on as `nobody`. A
-small second process stays behind, which only keeps the bookmarks and opens new
-files in `~/Downloads`. Pages can't load files of the computer. Their scripts
-can't read what comes from other sites, unless those allow it.
+Web pages are written by strangers, and the code that reads them is large. So
+each page gets a process of its own, which is locked in before it sees the page:
+on bryairBSD with Capsicum, on Linux with seccomp. From in there it can't open
+files, connect to anything, start programs or look into other processes. All that
+it can do is calculate, draw into a piece of memory, and ask the window.
+
+The window doesn't believe what a page's process says. It holds the cookies, talks
+to servers, and checks each request against the page's address: a page can't load
+files of the computer, and scripts can't read what comes from other sites, unless
+those allow it. A page that crashes or hangs takes nothing else with it.
+
+Apps on bryairBSD run as root for now, so the browser gives that up before it
+loads anything, and goes on as `nobody`. A small helper stays behind, which only
+keeps the files below and opens new ones in `~/Downloads`.
 
 Encryption is TLS 1.3, or 1.2 with only the ciphers that are still safe. Servers
 have to prove who they are with a certificate that the system's own list
@@ -62,6 +71,19 @@ called back early isn't looked up.
 It's new code that nobody else has checked, encryption included, so don't use it
 for your bank.
 
+## What it remembers
+
+Bookmarks, where you were, the tabs that were open, cookies, and what sites keep
+with `localStorage`: so you stay signed in, and find everything as you left it.
+It's all in `~/.config/bryBrowser`, which only you can read, but it isn't
+encrypted. Pictures and other files of sites are only kept until it's closed.
+
+Cookies aren't sent along when a page loads something from another site, so those
+can't follow you around. *Sites and sign-ins* in the menu shows who keeps
+something and can make them forget it, and `about:forget` clears everything. If
+the last tabs shouldn't open again, uncheck that in the menu; cookies that are
+only meant to last until the browser is closed then do just that.
+
 ## What's missing
 
 - Fonts that pages bring along. Everything is in BDE's typeface.
@@ -69,4 +91,4 @@ for your bank.
 - For scripts: WebGL, WebAssembly, workers, and lasting connections (WebSocket).
   Scripts are interpreted and not compiled, so heavy ones take their time.
 - CSS: turning in 3D, blend modes, and right-to-left text
-- Cookies, history and what pages keep are forgotten when it's closed.
+- For what sites keep: IndexedDB, and private windows

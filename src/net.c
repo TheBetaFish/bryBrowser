@@ -18,6 +18,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "cookies.h"
 #include "net.h"
 #include "picture.h"
 #include "tls.h"
@@ -177,7 +178,7 @@ dial(const char *host, int port, struct request *r, char **error)
 }
 
 /* What a connection is used for right now */
-struct wire {
+struct talk {
 	struct conn *c;
 	struct request *r;
 	int ms;				/* the longest to wait */
@@ -186,7 +187,7 @@ struct wire {
 static ssize_t
 wire_get(void *with, void *to, size_t n)
 {
-	struct wire *w = with;
+	struct talk *w = with;
 	ssize_t got;
 
 	while (!w->r->stop) {
@@ -205,7 +206,7 @@ wire_get(void *with, void *to, size_t n)
 static bool
 wire_send(void *with, const void *from, size_t n)
 {
-	struct wire *w = with;
+	struct talk *w = with;
 	const char *p = from;
 	ssize_t k;
 
@@ -230,7 +231,7 @@ wire_send(void *with, const void *from, size_t n)
 static ssize_t
 conn_read(struct conn *c, void *to, size_t n, struct request *r)
 {
-	struct wire w = { c, r, WAIT_READ };
+	struct talk w = { c, r, WAIT_READ };
 
 	return c->tls != NULL ? tls_read(c->tls, &w, to, n) :
 	    wire_get(&w, to, n);
@@ -239,7 +240,7 @@ conn_read(struct conn *c, void *to, size_t n, struct request *r)
 static bool
 conn_write(struct conn *c, const char *p, size_t n, struct request *r)
 {
-	struct wire w = { c, r, WAIT_READ };
+	struct talk w = { c, r, WAIT_READ };
 
 	return c->tls != NULL ? tls_write(c->tls, &w, p, n) :
 	    wire_send(&w, p, n);
@@ -371,7 +372,7 @@ conn_open(const struct url *u, const char *key, struct request *r,
 		}
 	}
 	c->tls = tls_new(u->host, &way);
-	if (!tls_connect(c->tls, &(struct wire){ c, r, WAIT_CONNECT })) {
+	if (!tls_connect(c->tls, &(struct talk){ c, r, WAIT_CONNECT })) {
 		bool unsafe;
 		const char *why = tls_error(c->tls, &unsafe);
 
@@ -388,305 +389,6 @@ conn_open(const struct url *u, const char *key, struct request *r,
 bad:
 	conn_free(c);
 	return NULL;
-}
-
-/* ---- Cookies ---- */
-
-struct cookie {
-	struct cookie *next;
-	char *name, *value, *domain, *path;
-	bool exact;		/* only for this very host */
-	bool secure;
-	bool hidden;		/* from scripts */
-	time_t until;		/* 0 is until the browser ends */
-};
-
-static struct cookie *cookies;
-
-static bool
-domain_fits(const char *host, const char *domain)
-{
-	size_t h = strlen(host), d = strlen(domain);
-
-	return h == d ? strcmp(host, domain) == 0 : h > d &&
-	    strcmp(host + h - d, domain) == 0 && host[h - d - 1] == '.' &&
-	    !is_digit(host[h - 1]);
-}
-
-static bool
-path_fits(const char *path, size_t len, const char *want)
-{
-	size_t n = strlen(want);
-
-	return len >= n && strncmp(path, want, n) == 0 && (len == n ||
-	    want[n - 1] == '/' || path[n] == '/' || path[n] == '?');
-}
-
-/* "Wed, 21 Oct 2026 07:28:00 GMT", and the older ways to write it */
-static time_t
-date_read(const char *s)
-{
-	static const char months[] = "janfebmaraprmayjunjulaugsepoctnovdec";
-	int day = 0, month = -1, year = -1, h = 0, m = 0, sec = 0, n, k, i;
-	int64_t days;
-
-	while (*s != '\0') {
-		if (is_digit(*s)) {
-			n = 0;
-			for (k = 0; is_digit(s[k]) && k < 5; k++)
-				n = n * 10 + s[k] - '0';
-			if (s[k] == ':') {
-				if (sscanf(s, "%2d:%2d:%2d", &h, &m,
-				    &sec) != 3)
-					return 0;
-				s += strspn(s, "0123456789:");
-				continue;
-			}
-			if (day == 0 && k <= 2)
-				day = n;
-			else if (year < 0)
-				year = n < 70 ? n + 2000 : n < 100 ? n + 1900 :
-				    n;
-			s += k;
-		} else if (is_alpha(*s)) {
-			for (k = 0; is_alpha(s[k]); k++)
-				;
-			for (i = 0; k >= 3 && i < 12; i++)
-				if (same_n(s, 3, (char[]){ months[3 * i],
-				    months[3 * i + 1], months[3 * i + 2],
-				    '\0' }))
-					month = i;
-			s += k;
-		} else
-			s++;
-	}
-	if (day < 1 || day > 31 || month < 0 || year < 1970 || year > 9999)
-		return 0;
-	/* Days since 1970; a year begins in March here. */
-	n = month < 2 ? year - 1 : year;
-	k = month < 2 ? month + 10 : month - 2;
-	days = 365ll * n + n / 4 - n / 100 + n / 400 + (153 * k + 2) / 5 + day -
-	    1 - 719468;
-	return (time_t)(days * 86400 + h * 3600 + m * 60 + sec);
-}
-
-/* Domains that many share: a site may not set a cookie for all of them. It's a
- * guess that covers names like co.uk; github.io and its like are listed. */
-static bool
-is_public(const char *domain)
-{
-	static const char *const shared[] = { "github.io", "gitlab.io",
-	    "pages.dev", "workers.dev", "netlify.app", "vercel.app",
-	    "herokuapp.com", "web.app", "firebaseapp.com", "blogspot.com",
-	    "neocities.org", "codeberg.page", "fly.dev", "onrender.com",
-	    "azurewebsites.net", "cloudfront.net", "s3.amazonaws.com" };
-	const char *dot = strchr(domain, '.');
-	int i;
-
-	if (dot == NULL)
-		return true;
-	for (i = 0; i < COUNT(shared); i++)
-		if (strcmp(domain, shared[i]) == 0)
-			return true;
-	return strchr(dot + 1, '.') == NULL && strlen(dot + 1) == 2 &&
-	    dot - domain <= 3;
-}
-
-static void
-cookie_set(const struct url *u, const char *line, bool script)
-{
-	const char *p = line + strcspn(line, ";"), *eq;
-	struct cookie *c, **at, *old;
-	size_t n;
-	bool gone = false, refused = false, aged = false;
-
-	eq = memchr(line, '=', (size_t)(p - line));
-	if (eq == NULL || eq == line || strlen(line) > 8192)
-		return;
-	c = xcalloc(1, sizeof(*c));
-	while (is_space(*line))
-		line++;
-	for (n = (size_t)(eq - line); n > 0 && is_space(line[n - 1]); n--)
-		;
-	c->name = xstrndup(line, n);
-	eq++;
-	while (eq < p && is_space(*eq))
-		eq++;
-	for (n = (size_t)(p - eq); n > 0 && is_space(eq[n - 1]); n--)
-		;
-	c->value = xstrndup(eq, n);
-	while (*p == ';') {
-		const char *name = p + 1 + strspn(p + 1, " \t"), *value;
-		char *v;
-
-		p = name + strcspn(name, ";");
-		value = memchr(name, '=', (size_t)(p - name));
-		n = (size_t)((value != NULL ? value : p) - name);
-		v = value == NULL ? xstrdup("") :
-		    xstrndup(value + 1, (size_t)(p - value - 1));
-		if (same_n(name, n, "secure"))
-			c->secure = true;
-		else if (same_n(name, n, "httponly"))
-			c->hidden = true;
-		else if (same_n(name, n, "path") && v[0] == '/') {
-			free(c->path);
-			c->path = xstrdup(v);
-		} else if (same_n(name, n, "domain") && v[0] != '\0') {
-			char *d = v[0] == '.' ? v + 1 : v, *q;
-
-			for (q = d; *q != '\0'; q++)
-				*q = (char)lower(*q);
-			if (!domain_fits(u->host, d))
-				refused = true;
-			else if (is_public(d))
-				refused = strcmp(u->host, d) != 0;
-			else {
-				free(c->domain);
-				c->domain = xstrdup(d);
-			}
-		} else if (same_n(name, n, "max-age")) {
-			long age = strtol(v, NULL, 10);
-
-			gone = age <= 0;
-			aged = true;
-			c->until = time(NULL) + (age > 34560000 ? 34560000 :
-			    age);
-		} else if (same_n(name, n, "expires") && !aged) {
-			c->until = date_read(v);
-			gone = c->until != 0 && c->until <= time(NULL);
-		}
-		free(v);
-	}
-	if (c->domain == NULL) {
-		c->domain = xstrdup(u->host);
-		c->exact = true;
-	}
-	if (c->path == NULL) {
-		for (n = 0; n < u->path_len && u->path[n] != '?'; n++)
-			;
-		while (n > 1 && u->path[n - 1] != '/')
-			n--;
-		c->path = n > 1 ? xstrndup(u->path, n - 1) : xstrdup("/");
-	}
-	if ((c->secure && strcmp(u->scheme, "https") != 0) || (script &&
-	    c->hidden))
-		refused = true;
-	pthread_mutex_lock(&lock);
-	for (at = &cookies; !refused && *at != NULL; at = &(*at)->next)
-		if (strcmp((*at)->name, c->name) == 0 &&
-		    strcmp((*at)->domain, c->domain) == 0 &&
-		    strcmp((*at)->path, c->path) == 0) {
-			old = *at;
-			if (script && old->hidden) {
-				refused = true;
-				break;
-			}
-			*at = old->next;
-			free(old->name);
-			free(old->value);
-			free(old->domain);
-			free(old->path);
-			free(old);
-			break;
-		}
-	if (refused || gone) {
-		free(c->name);
-		free(c->value);
-		free(c->domain);
-		free(c->path);
-		free(c);
-	} else {
-		c->next = cookies;
-		cookies = c;
-	}
-	pthread_mutex_unlock(&lock);
-}
-
-/* The registrable part of a host, roughly: to tell whose cookies they are. */
-static const char *
-site_of(const char *host)
-{
-	const char *p = host + strlen(host), *last = host;
-	const char *digits = p > host && is_digit(p[-1]) ? host : NULL;
-
-	if (digits != NULL)
-		return host;
-	while (p > host) {
-		p--;
-		if (p == host || p[-1] == '.') {
-			last = p;
-			if (!is_public(p))
-				return p;
-		}
-	}
-	return last;
-}
-
-static bool
-cookie_fits(const struct cookie *c, const struct url *u, time_t now)
-{
-	return (c->until == 0 || c->until > now) && (!c->secure ||
-	    strcmp(u->scheme, "https") == 0) && (c->exact ?
-	    strcmp(c->domain, u->host) == 0 : domain_fits(u->host,
-	    c->domain)) && path_fits(u->path, u->path_len, c->path);
-}
-
-char *
-net_cookies(const char *url)
-{
-	time_t now = time(NULL);
-	struct buf b = { 0 };
-	struct cookie *c;
-	struct url u;
-
-	buf_add(&b, "", 0);
-	if (!url_split(url, &u) || !starts(url, "http"))
-		return b.p;
-	pthread_mutex_lock(&lock);
-	for (c = cookies; c != NULL; c = c->next)
-		if (!c->hidden && cookie_fits(c, &u, now))
-			buf_printf(&b, "%s%s=%s", b.n > 0 ? "; " : "", c->name,
-			    c->value);
-	pthread_mutex_unlock(&lock);
-	return b.p;
-}
-
-void
-net_cookie_set(const char *url, const char *line)
-{
-	struct url u;
-	const char *p;
-
-	for (p = line; *p != '\0'; p++)
-		if ((uint8_t)*p < 32 || *p == 127)
-			return;
-	if (url_split(url, &u) && starts(url, "http"))
-		cookie_set(&u, line, true);
-}
-
-static void
-cookies_add(struct buf *ask, const struct url *u, const char *referrer)
-{
-	time_t now = time(NULL);
-	struct cookie *c;
-	struct url from;
-	bool any = false;
-
-	/* Those of other sites aren't sent, so nobody is followed around. */
-	if (referrer != NULL && url_split(referrer, &from) &&
-	    strcmp(site_of(from.host), site_of(u->host)) != 0)
-		return;
-	pthread_mutex_lock(&lock);
-	for (c = cookies; c != NULL; c = c->next) {
-		if (!cookie_fits(c, u, now))
-			continue;
-		buf_printf(ask, "%s%s=%s", any ? "; " : "Cookie: ", c->name,
-		    c->value);
-		any = true;
-	}
-	pthread_mutex_unlock(&lock);
-	if (any)
-		buf_str(ask, "\r\n");
 }
 
 /* ---- One request ---- */
@@ -756,6 +458,21 @@ name_of(const char *url)
 	return s;
 }
 
+/* For how long can it be used again? */
+static void
+keep_said(struct request *r, const char *v)
+{
+	const char *age = find_in(v, "max-age=");
+
+	if (find_in(v, "no-store") != NULL || find_in(v, "no-cache") != NULL) {
+		r->keeps = 0;
+		r->aged = true;
+	} else if (age != NULL && !r->aged) {
+		r->keeps = strtol(age + 8, NULL, 10);
+		r->aged = true;
+	}
+}
+
 /* Undo what the server did to make it smaller. */
 static bool
 unpack(struct request *r, const char *how)
@@ -798,6 +515,7 @@ ask_once(struct request *r, const char *url, bool post, bool fresh,
 	struct conn *c = NULL;
 	struct url u, proxy;
 	enum result result = FAILED;
+	bool cross = r->referrer != NULL && !site_same(r->referrer, url);
 
 	*redirect = NULL;
 	if (!url_split(url, &u))
@@ -829,9 +547,9 @@ ask_once(struct request *r, const char *url, bool post, bool fresh,
 	    "text/html,application/xhtml+xml,*/*;q=0.8");
 	buf_str(&ask, "\r\nAccept-Language: en;q=0.9,*;q=0.5\r\n"
 	    "Accept-Encoding: gzip, deflate\r\nConnection: keep-alive\r\n");
-	if (!r->blind)
-		cookies_add(&ask, &u, r->picture || r->what != 0 ?
-		    r->referrer : NULL);
+	/* Another site's page gets nothing that's meant for the user. */
+	if (!r->blind && !(cross && r->what != 0))
+		cookies_add(&ask, &u, cross, post);
 	if (r->headers != NULL)
 		buf_str(&ask, r->headers);
 	if (r->referrer != NULL) {
@@ -903,9 +621,12 @@ ask_once(struct request *r, const char *url, bool post, bool fresh,
 				free(r->refresh);
 				r->refresh = xstrdup(v);
 			} else if (same_n(line.p, n, "set-cookie")) {
-				if (!r->blind)
+				if (!r->blind && !(cross && r->what != 0))
 					cookie_set(&u, v, false);
-			}
+			} else if (same_n(line.p, n, "cache-control"))
+				keep_said(r, v);
+			else if (same_n(line.p, n, "expires") && !r->aged)
+				r->keeps = date_read(v) - time(NULL);
 			else if (same_n(line.p, n, "content-disposition") &&
 			    starts(v, "attachment")) {
 				r->save = true;
@@ -1008,6 +729,8 @@ clean(struct request *r)
 	r->type = r->charset = r->name = r->refresh = NULL;
 	r->save = false;
 	r->status = 0;
+	r->keeps = 600;
+	r->aged = false;
 }
 
 static void
@@ -1126,8 +849,8 @@ get_file(struct request *r)
 }
 
 /* data:text/plain;base64,SGVsbG8= */
-static void
-get_data(struct request *r)
+void
+net_data(struct request *r)
 {
 	const char *head = r->url + 5, *comma = strchr(head, ','), *p;
 	char *type, *raw;
@@ -1191,7 +914,7 @@ work(void *arg)
 		else if (starts(r->url, "file:"))
 			get_file(r);
 		else if (starts(r->url, "data:"))
-			get_data(r);
+			net_data(r);
 		else if (starts(r->url, "http:") || starts(r->url, "https:"))
 			get_http(r);
 		else
@@ -1203,13 +926,6 @@ work(void *arg)
 			r->final = xstrdup(r->url);
 		if (r->save && r->name == NULL)
 			r->name = name_of(r->final);
-		if (r->picture && !r->stop && r->data.n > 0 &&
-		    r->status >= 200 && r->status < 300) {
-			r->pic = picture_decode((const uint8_t *)r->data.p,
-			    r->data.n);
-			if (r->pic != NULL)
-				buf_free(&r->data);
-		}
 
 		pthread_mutex_lock(&lock);
 		r->next = NULL;
@@ -1249,11 +965,157 @@ net_start(void)
 	pthread_attr_destroy(&attr);
 }
 
+/* ---- Style sheets and pictures that were there before ----
+ * Kept apart for each site that asks: another one could find out from how fast
+ * it comes where the user has been. */
+
+struct kept {
+	struct kept *next;
+	char *url, *site;
+	char *final, *type, *charset;
+	struct buf data;
+	int64_t until, when;
+	int status;
+	bool secure;
+};
+
+enum { KEPT_MOST = 96 << 20, KEPT_ONE = 12 << 20 };
+
+static struct kept *kept;
+static size_t kept_size;
+
+static bool
+keepable(const struct request *r)
+{
+	return r->what != 0 && r->method == NULL && r->body == NULL &&
+	    r->referrer != NULL && starts(r->url, "http");
+}
+
+static char *
+text_or(const char *s)
+{
+	return s != NULL ? xstrdup(s) : NULL;
+}
+
+static void
+kept_free(struct kept *k)
+{
+	kept_size -= k->data.n;
+	free(k->url);
+	free(k->site);
+	free(k->final);
+	free(k->type);
+	free(k->charset);
+	buf_free(&k->data);
+	free(k);
+}
+
+static struct kept **
+kept_find(const char *url, const char *from)
+{
+	struct url u;
+	struct kept **at;
+
+	if (!url_split(from, &u))
+		return NULL;
+	for (at = &kept; *at != NULL; at = &(*at)->next)
+		if (strcmp((*at)->url, url) == 0 && strcmp((*at)->site,
+		    site_of(u.host)) == 0)
+			return at;
+	return NULL;
+}
+
+/* Only the main thread does this. */
+static void
+kept_add(const struct request *r)
+{
+	struct kept *k, **at, **old;
+	struct url u;
+
+	if (!keepable(r) || r->status != 200 || r->error != NULL || r->stop ||
+	    r->keeps <= 0 || r->data.n > KEPT_ONE || r->data.n == 0 ||
+	    !url_split(r->referrer, &u))
+		return;
+	if ((at = kept_find(r->url, r->referrer)) != NULL) {
+		k = *at;
+		*at = k->next;
+		kept_free(k);
+	}
+	k = xcalloc(1, sizeof(*k));
+	k->url = xstrdup(r->url);
+	k->site = xstrdup(site_of(u.host));
+	k->final = text_or(r->final);
+	k->type = text_or(r->type);
+	k->charset = text_or(r->charset);
+	buf_add(&k->data, r->data.p, r->data.n);
+	k->status = r->status;
+	k->secure = r->secure;
+	k->when = now_ms();
+	k->until = k->when + (r->keeps < 1000000 ? r->keeps : 1000000) * 1000;
+	k->next = kept;
+	kept = k;
+	kept_size += k->data.n;
+	while (kept_size > KEPT_MOST) {
+		for (old = at = &kept; *at != NULL; at = &(*at)->next)
+			if ((*at)->when < (*old)->when)
+				old = at;
+		k = *old;
+		*old = k->next;
+		kept_free(k);
+	}
+}
+
+void
+net_forget(void)
+{
+	struct kept *k;
+
+	while ((k = kept) != NULL) {
+		kept = k->next;
+		kept_free(k);
+	}
+}
+
+static bool
+kept_get(struct request *r)
+{
+	struct kept **at, *k;
+
+	if (!keepable(r) || r->fresh || (at = kept_find(r->url, r->referrer))
+	    == NULL)
+		return false;
+	k = *at;
+	if (k->until < now_ms()) {
+		*at = k->next;
+		kept_free(k);
+		return false;
+	}
+	k->when = now_ms();
+	r->final = text_or(k->final);
+	r->type = text_or(k->type);
+	r->charset = text_or(k->charset);
+	buf_add(&r->data, k->data.p, k->data.n);
+	r->status = k->status;
+	r->secure = k->secure;
+	r->keeps = 0;
+	return true;
+}
+
 void
 net_ask(struct request *r)
 {
 	r->since = now_ms();
 	r->next = NULL;
+	r->keeps = 600;
+	if (kept_get(r)) {
+		pthread_mutex_lock(&lock);
+		*done_end = r;
+		done_end = &r->next;
+		pthread_mutex_unlock(&lock);
+		while (write(pipe_fd[1], "", 1) < 0 && errno == EINTR)
+			continue;
+		return;
+	}
 	pthread_mutex_lock(&lock);
 	*todo_end = r;
 	todo_end = &r->next;
@@ -1283,6 +1145,8 @@ net_done(void)
 			done_end = &done;
 	}
 	pthread_mutex_unlock(&lock);
+	if (r != NULL)
+		kept_add(r);
 	return r;
 }
 

@@ -14,7 +14,6 @@ enum {
 	MEMORY_MOST = 768 * 1024 * 1024,
 	TIME_MOST = 15000,		/* ms for one script */
 	AT_ONCE = 80,			/* ms before the page is drawn again */
-	STORE_MOST = 5 * 1024 * 1024,
 };
 
 #define FN(name) static jsv name(js *J, jsv self, int n, jsv *a)
@@ -22,6 +21,12 @@ enum {
 
 bool world_talks;
 static const void *stack_base;
+
+void
+world_warm(void)
+{
+	js_date_ready();
+}
 
 void
 world_base(const void *base)
@@ -657,113 +662,37 @@ world_entry(struct world *w, struct entry *e)
 
 /* ---- fetch() ---- */
 
-static char *
-origin_of(const char *url)
-{
-	struct url u;
-	bool usual;
-
-	if (!starts(url, "http") || !url_split(url, &u))
-		return xstrdup("null");
-	usual = u.port == (strcmp(u.scheme, "https") == 0 ? 443 : 80);
-	return usual ? xprintf("%s://%s", u.scheme, u.host) :
-	    xprintf("%s://%s:%d", u.scheme, u.host, u.port);
-}
-
-bool
-world_same(const char *url, const char *other)
-{
-	char *a = origin_of(url), *b = origin_of(other);
-	bool r = strcmp(a, b) == 0 && strcmp(a, "null") != 0;
-
-	free(a);
-	free(b);
-	return r;
-}
-
-/* Is this in a header's list? */
-static bool
-listed(const char *heads, const char *header, const char *want, bool star)
-{
-	const char *p = heads;
-	size_t n = strlen(header), len = strlen(want);
-
-	while (p != NULL && *p != '\0') {
-		const char *end = strchr(p, '\n');
-
-		if (starts(p, header) && p[n] == ':') {
-			const char *q = p + n + 1;
-
-			while (q < end) {
-				const char *z;
-
-				while (q < end && (*q == ' ' || *q == ','))
-					q++;
-				for (z = q; z < end && *z != ',' && *z != ' ';
-				    z++)
-					;
-				if (((size_t)(z - q) == len && same_n(q, len,
-				    want)) || (star && z - q == 1 && *q ==
-				    '*'))
-					return true;
-				q = z;
-			}
-		}
-		p = end != NULL ? end + 1 : NULL;
-	}
-	return false;
-}
-
-/* Does the other site let this page read its answer? */
-static bool
-allowed(const struct ask *k, const char *heads)
-{
-	return listed(heads, "Access-Control-Allow-Origin", k->origin,
-	    !k->with_cookies) && (!k->with_cookies || listed(heads,
-	    "Access-Control-Allow-Credentials", "true", false));
-}
-
-struct answer { struct ask *k; struct request *r; const char *why; };
 
 static jsv
 answer(js *J, void *with)
 {
-	struct answer *q = with;
-	struct request *r = q->r;
+	const struct request *r = with;
+	const struct ask *k = r->who;
 	jsv a[7];
 	int i;
 
 	for (i = 0; i < 7; i++)
 		a[i] = JS_UNDEF;
-	a[0] = js_num(q->k->id);
-	if (q->why != NULL) {
+	a[0] = js_num(k->id);
+	if (r->error != NULL || r->status == 0) {
 		a[1] = js_num(-1);
-		a[2] = js_text(J, q->why);
+		a[2] = js_text(J, r->error != NULL ? r->error :
+		    "There was no answer.");
 	} else {
 		struct js_bytes *b;
 
-		a[1] = js_num(q->k->blind ? 0 : r->status);
-		a[2] = js_text(J, q->k->blind || r->heads == NULL ? "" :
-		    r->heads);
+		/* What the page may not see isn't in there. */
+		a[1] = js_num(k->blind ? 0 : r->status);
+		a[2] = js_text(J, r->heads == NULL ? "" : r->heads);
 		a[3] = js_text(J, r->final != NULL ? r->final : r->url);
-		b = js_buffer(J, q->k->blind ? 0 : r->data.n);
+		b = js_buffer(J, r->data.n);
 		if (b->n > 0)
 			memcpy(b->p, r->data.p, b->n);
 		a[4] = js_from_obj(b);
 		a[5] = js_text(J, r->type != NULL ? r->type : "");
-		a[6] = js_bool(q->k->cors);
+		a[6] = js_bool(r->cors);
 	}
 	return world_hook(world_of(J), HOOK_fetched, 7, a);
-}
-
-static void
-ask_free(struct ask *k)
-{
-	net_free(k->real);
-	free(k->origin);
-	free(k->names);
-	free(k->method);
-	free(k);
 }
 
 void
@@ -771,78 +700,15 @@ world_fetched(struct request *r)
 {
 	struct ask *k = r->who, **at;
 	struct world *w = k->w;
-	struct answer a = { k, r, NULL };
 
 	k->r = NULL;
-	if (r->error != NULL || r->status == 0)
-		a.why = r->error != NULL ? r->error : "There was no answer.";
-	else if (k->real != NULL) {
-		/* The other site was asked if it's all right. */
-		char *copy = xstrdup(k->names != NULL ? k->names : ""), *p =
-		    copy, *z;
-		bool ok = r->status >= 200 && r->status < 300 && allowed(k,
-		    r->heads);
-
-		ok = ok && (strcmp(k->method, "GET") == 0 || strcmp(k->method,
-		    "HEAD") == 0 || strcmp(k->method, "POST") == 0 ||
-		    listed(r->heads, "Access-Control-Allow-Methods", k->method,
-		    !k->with_cookies));
-		for (; *p != '\0'; p = z + (*z != '\0')) {
-			z = p + strcspn(p, ",");
-			if (*z != '\0')
-				*z++ = '\0';
-			else
-				z = p + strlen(p);
-			ok = ok && listed(r->heads,
-			    "Access-Control-Allow-Headers", p, !k->with_cookies
-			    && !same(p, "authorization"));
-			if (*z == '\0')
-				break;
-			z--;
-		}
-		free(copy);
-		if (ok) {
-			k->r = k->real;
-			k->real = NULL;
-			net_ask(k->r);
-			return;
-		}
-		a.why = "The other site doesn't allow this (CORS).";
-	} else if (!k->blind) {
-		char *o = origin_of(r->final != NULL ? r->final : r->url);
-
-		if (strcmp(o, k->origin) != 0) {
-			if (!starts(r->url, "data:") && !allowed(k, r->heads))
-				a.why = "The other site doesn't allow this "
-				    "(CORS).";
-			k->cors = true;
-		}
-		free(o);
-	}
 	for (at = &w->asks; *at != k; at = &(*at)->next)
 		;
 	*at = k->next;
-	if (world_talks && a.why != NULL)
-		fprintf(stderr, "fetch: %s: %s\n", r->url, a.why);
-	world_call(w, answer, &a, NULL);
-	ask_free(k);
-}
-
-static bool
-forbidden(const char *name, size_t n)
-{
-	static const char *const names[] = { "accept-charset",
-	    "accept-encoding", "access-control-request-headers",
-	    "access-control-request-method", "connection", "content-length",
-	    "cookie", "cookie2", "date", "dnt", "expect", "host", "keep-alive",
-	    "origin", "referer", "set-cookie", "te", "trailer",
-	    "transfer-encoding", "upgrade", "user-agent", "via" };
-	int i;
-
-	for (i = 0; i < COUNT(names); i++)
-		if (same_n(name, n, names[i]))
-			return true;
-	return starts(name, "proxy-") || starts(name, "sec-");
+	if (world_talks && r->error != NULL)
+		fprintf(stderr, "fetch: %s: %s\n", r->url, r->error);
+	world_call(w, answer, r, NULL);
+	free(k);
 }
 
 /* fetch(method, address, headers as [name, value, ...], body or null, mode,
@@ -853,15 +719,13 @@ FN(fn_fetch)
 	const char *method = js_utf8(J, js_to_str(J, ARG(0)), NULL), *p,
 	    *url = js_utf8(J, js_to_str(J, ARG(1)), NULL), *mode =
 	    js_utf8(J, js_to_str(J, ARG(4)), NULL), *cred = js_utf8(J,
-	    js_to_str(J, ARG(5)), NULL), *type = NULL;
+	    js_to_str(J, ARG(5)), NULL);
 	struct js_arr *heads = js_list(J, ARG(2));
 	const void *body = NULL;
 	size_t len = 0;
-	struct buf lines = { 0 }, names = { 0 };
+	struct buf lines = { 0 };
 	struct request *r;
 	struct ask *k, *i;
-	char *origin, *to, *mine;
-	bool cross, simple;
 	const char **said;
 	uint32_t h;
 	int busy = 0;
@@ -902,56 +766,24 @@ FN(fn_fetch)
 
 		said[h] = arena_text(&w->d->arena, s, sn);
 	}
-	origin = origin_of(w->p->url);
-	mine = origin_of(url);
-	cross = strcmp(origin, mine) != 0 && !starts(url, "data:");
-	free(mine);
-	simple = strcmp(method, "GET") == 0 || strcmp(method, "HEAD") == 0 ||
-	    strcmp(method, "POST") == 0;
-	for (h = 0; h + 1 < heads->n; h += 2) {
-		const char *name = said[h], *v = said[h + 1];
-		size_t nn = strlen(name);
-
-		if (nn == 0 || strpbrk(name, " \t\r\n:") != NULL ||
-		    strpbrk(v, "\r\n") != NULL || forbidden(name, nn))
-			continue;
-		if (same(name, "content-type")) {
-			type = v;
-			if (find_in(v, "application/x-www-form-urlencoded") ==
-			    v || find_in(v, "multipart/form-data") == v ||
-			    find_in(v, "text/plain") == v)
-				continue;
-		} else {
-			buf_printf(&lines, "%s: %s\r\n", name, v);
-			if (same(name, "accept") || same(name,
-			    "accept-language") || same(name,
-			    "content-language"))
-				continue;
-		}
-		simple = false;
-		buf_printf(&names, "%s%s", names.n > 0 ? "," : "", name);
-	}
-	if (cross || (strcmp(method, "GET") != 0 && strcmp(method, "HEAD") !=
-	    0))
-		buf_printf(&lines, "Origin: %s\r\n", origin);
-	to = xstrdup(url);
+	for (h = 0; h + 1 < heads->n; h += 2)
+		if (strpbrk(said[h], "\r\n") == NULL && strpbrk(said[h + 1],
+		    "\r\n") == NULL)
+			buf_printf(&lines, "%s\n%s\n", said[h], said[h + 1]);
 	k = xcalloc(1, sizeof(*k));
 	k->w = w;
 	k->id = ++w->asked;
-	k->origin = origin;
-	k->method = xstrdup(method);
-	k->names = names.p;
-	k->blind = cross && strcmp(mode, "no-cors") == 0;
-	k->cors = cross;
-	k->with_cookies = strcmp(cred, "include") == 0;
+	k->blind = strcmp(mode, "no-cors") == 0 && !url_same_origin(url,
+	    w->p->url) && !starts(url, "data:");
 	r = xcalloc(1, sizeof(*r));
-	r->url = to;
-	r->referrer = xstrdup(w->p->url);
+	r->url = xstrdup(url);
 	r->what = WHAT_ASK;
 	r->who = k;
 	r->method = xstrdup(method);
 	r->headers = lines.p;
-	r->blind = strcmp(cred, "omit") == 0 || (cross && !k->with_cookies);
+	r->blind = strcmp(mode, "no-cors") == 0;
+	r->cred = strcmp(cred, "omit") == 0 ? CRED_NONE : strcmp(cred,
+	    "include") == 0 ? CRED_ALL : CRED_SAME;
 	if (body != NULL && strcmp(method, "GET") != 0 && strcmp(method,
 	    "HEAD") != 0) {
 		r->body = xmalloc(len + 1);
@@ -959,32 +791,27 @@ FN(fn_fetch)
 		r->body[len] = '\0';
 		r->body_len = len;
 	}
-	if (type != NULL && r->body != NULL)
-		r->body_type = xstrdup(type);
-	if (cross && !simple && !k->blind) {
-		struct request *q = xcalloc(1, sizeof(*q));
-		struct buf b = { 0 };
-
-		buf_printf(&b, "Origin: %s\r\nAccess-Control-Request-Method: "
-		    "%s\r\n", origin, method);
-		if (k->names != NULL)
-			buf_printf(&b, "Access-Control-Request-Headers: %s\r\n",
-			    k->names);
-		q->url = xstrdup(to);
-		q->referrer = xstrdup(w->p->url);
-		q->what = WHAT_ASK;
-		q->who = k;
-		q->method = xstrdup("OPTIONS");
-		q->headers = b.p;
-		q->blind = true;
-		k->real = r;
-		r = q;
-	}
 	k->r = r;
 	k->next = w->asks;
 	w->asks = k;
-	net_ask(r);
-	return js_num(k->id);
+	h = (uint32_t)k->id;
+	if (about.want != NULL)
+		about.want(r);
+	else {
+		w->asks = k->next;
+		net_free(r);
+		free(k);
+	}
+	return js_num(h);
+}
+
+static void
+ask_drop(struct ask *k)
+{
+	k->r->who = NULL;
+	if (about.unwant != NULL)
+		about.unwant(k->r);
+	free(k);
 }
 
 FN(fn_unfetch)
@@ -997,11 +824,7 @@ FN(fn_unfetch)
 	for (at = &w->asks; (k = *at) != NULL; at = &k->next)
 		if (k->id == id) {
 			*at = k->next;
-			if (k->r != NULL) {
-				k->r->who = NULL;
-				net_stop(k->r);
-			}
-			ask_free(k);
+			ask_drop(k);
 			break;
 		}
 	return JS_UNDEF;
@@ -1009,49 +832,99 @@ FN(fn_unfetch)
 
 /* ---- What's kept ---- */
 
-static struct store *local;
+static void
+store_drop(struct store **at)
+{
+	struct store *s = *at;
+
+	*at = s->next;
+	free(s->key);
+	free(s->value);
+	free(s);
+}
+
+static void
+store_put(struct store **at, const char *key, const char *value)
+{
+	struct store *s = *at;
+
+	if (s == NULL) {
+		s = xcalloc(1, sizeof(*s));
+		s->key = xstrdup(key);
+		*at = s;
+	}
+	free(s->value);
+	s->value = xstrdup(value);
+}
+
+struct kept { const char *key, *was, *is; };
+
+static jsv
+stored(js *J, void *with)
+{
+	const struct kept *k = with;
+	jsv a[3];
+
+	a[0] = k->key != NULL ? js_text(J, k->key) : JS_NULL;
+	a[1] = k->was != NULL ? js_text(J, k->was) : JS_NULL;
+	a[2] = k->is != NULL ? js_text(J, k->is) : JS_NULL;
+	return world_hook(world_of(J), HOOK_stored, 3, a);
+}
+
+void
+world_kept(struct page *p, bool session, const char *key, const char *value,
+    bool news)
+{
+	struct store **at = session ? &p->session : &p->local;
+	struct kept k = { key, NULL, value };
+	char *was = NULL;
+
+	if (key == NULL)
+		while (*at != NULL)
+			store_drop(at);
+	else {
+		while (*at != NULL && strcmp((*at)->key, key) != 0)
+			at = &(*at)->next;
+		if (*at != NULL)
+			was = xstrdup((*at)->value);
+		if (value != NULL)
+			store_put(at, key, value);
+		else if (*at != NULL)
+			store_drop(at);
+	}
+	k.was = was;
+	if (news && p->world != NULL)
+		world_call(p->world, stored, &k, NULL);
+	free(was);
+}
 
 /* store(session, what, key, value) */
 FN(fn_store)
 {
 	W;
-	struct store **all = js_truth(J, ARG(0)) ? &w->p->session : &local,
-	    **at, *s;
+	bool session = js_truth(J, ARG(0));
+	struct store **all = session ? &w->p->session : &w->p->local, **at, *s;
 	const char *what = js_utf8(J, js_to_str(J, ARG(1)), NULL), *key =
 	    js_utf8(J, js_to_str(J, ARG(2)), NULL), *value = js_utf8(J,
 	    js_to_str(J, ARG(3)), NULL);
-	const char *mine;
-	char *o = origin_of(w->p->url);
 	struct js_arr *r;
 	size_t used = 0;
 
 	(void)self;
-	mine = arena_text(&w->d->arena, o, strlen(o));
-	free(o);
 	if (*what == 'k') {			/* keys */
 		r = js_arr_new(J, 0);
 		for (s = *all; s != NULL; s = s->next)
-			if (strcmp(s->origin, mine) == 0)
-				js_push(J, r, js_text(J, s->key));
+			js_push(J, r, js_text(J, s->key));
 		return js_from_obj(r);
 	}
 	if (*what == 'c') {			/* clear */
-		for (at = all; (s = *at) != NULL;) {
-			if (strcmp(s->origin, mine) != 0) {
-				at = &s->next;
-				continue;
-			}
-			*at = s->next;
-			free(s->origin);
-			free(s->key);
-			free(s->value);
-			free(s);
-		}
+		if (*all != NULL && about.keep != NULL)
+			about.keep(session, NULL, NULL);
+		while (*all != NULL)
+			store_drop(all);
 		return JS_UNDEF;
 	}
 	for (at = all; (s = *at) != NULL; at = &s->next) {
-		if (strcmp(s->origin, mine) != 0)
-			continue;
 		if (strcmp(s->key, key) == 0)
 			break;
 		used += strlen(s->key) + strlen(s->value);
@@ -1060,41 +933,35 @@ FN(fn_store)
 		return s != NULL ? js_text(J, s->value) : JS_NULL;
 	if (*what == 'r') {
 		if (s != NULL) {
-			*at = s->next;
-			free(s->origin);
-			free(s->key);
-			free(s->value);
-			free(s);
+			store_drop(at);
+			if (about.keep != NULL)
+				about.keep(session, key, NULL);
 		}
 		return JS_UNDEF;
 	}
 	if (used + strlen(key) + strlen(value) > STORE_MOST)
 		dom_fail(w, "QuotaExceededError", "There's no more room.");
-	if (s == NULL) {
-		s = xcalloc(1, sizeof(*s));
-		s->origin = xstrdup(mine);
-		s->key = xstrdup(key);
-		*at = s;
-	}
-	free(s->value);
-	s->value = xstrdup(value);
+	if (s != NULL && strcmp(s->value, value) == 0)
+		return JS_UNDEF;
+	store_put(at, key, value);
+	if (about.keep != NULL)
+		about.keep(session, key, value);
 	return JS_UNDEF;
 }
 
 FN(fn_cookie)
 {
-	W;
 	char *s;
 	struct buf b = { 0 };
 
 	(void)self;
 	if (n > 0) {
-		net_cookie_set(w->p->url, js_utf8(J, js_to_str(J, a[0]),
-		    NULL));
+		if (about.cookie != NULL)
+			about.cookie(js_utf8(J, js_to_str(J, a[0]), NULL));
 		return JS_UNDEF;
 	}
-	s = net_cookies(w->p->url);
-	buf_str(&b, s);
+	s = about.cookies != NULL ? about.cookies() : NULL;
+	buf_str(&b, s != NULL ? s : "");
 	free(s);
 	buf_add(&b, "", 0);
 	return js_text_buf(J, &b);
@@ -1244,7 +1111,7 @@ FN(fn_push)
 {
 	W;
 	const char *url = js_utf8(J, js_to_str(J, ARG(0)), NULL);
-	char *x = origin_of(url), *y = origin_of(w->p->url);
+	char *x = url_origin(url), *y = url_origin(w->p->url);
 	bool ok = strcmp(x, y) == 0 && (strcmp(x, "null") != 0 || url_same_page(
 	    url, w->p->url));
 
@@ -1263,7 +1130,7 @@ FN(fn_past)
 {
 	W;
 	const struct page *p = w->p;
-	const char *s = p->npast > 0 ? p->past[p->at].state : NULL;
+	const char *s = p->state;
 	struct js_arr *r = js_arr_new(J, 2);
 
 	(void)self, (void)n, (void)a;
@@ -1299,7 +1166,6 @@ FN(fn_join)
 /* ask(0 alert, 1 confirm, 2 prompt; text, what's in the field) */
 FN(fn_ask)
 {
-	W;
 	int kind = (int)js_to_num(J, ARG(0));
 	const char *text = js_utf8(J, js_to_str(J, ARG(1)), NULL), *with =
 	    js_utf8(J, js_to_str(J, ARG(2)), NULL);
@@ -1310,7 +1176,7 @@ FN(fn_ask)
 	(void)self;
 	if (world_talks)
 		fprintf(stderr, "says: %s\n", text);
-	r = about.ask != NULL ? about.ask(w->p, kind, text, with) : NULL;
+	r = about.ask != NULL ? about.ask(kind, text, with) : NULL;
 	J->until += now_ms() - since;
 	if (r == NULL)
 		return JS_NULL;
@@ -1645,11 +1511,7 @@ world_free(struct world *w)
 	}
 	while ((k = w->asks) != NULL) {
 		w->asks = k->next;
-		if (k->r != NULL) {
-			k->r->who = NULL;
-			net_stop(k->r);
-		}
-		ask_free(k);
+		ask_drop(k);
 	}
 	for (i = 0; i < COUNT(w->queries); i++)
 		if (w->queries[i].q != NULL)

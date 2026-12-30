@@ -660,6 +660,7 @@ void js_lib_regexp(js *J);
 void js_lib_more(js *J);
 void js_lib_async(js *J);
 void js_lib_date(js *J);
+void js_date_ready(void);	/* while files can still be read */
 jsv js_json(js *J, jsv v, jsv replacer, jsv space);
 jsv js_json_parse(js *J, jsv text);
 jsv js_regexp_new(js *J, jsv source, jsv flags, jsv proto);

@@ -10,6 +10,7 @@ struct world;
 /* The page's document has to be there. */
 struct world *world_new(struct page *p);
 void world_free(struct world *w);
+void world_warm(void);		/* before files are out of reach */
 /* All scripts are run from main() or what it calls. */
 void world_base(const void *base);
 /* Run what's due. True if something was run */
@@ -36,6 +37,10 @@ bool world_event(struct world *w, const struct happening *h);
 /* The history went to a place that the same page had made. */
 void world_popped(struct world *w, const char *state, const char *was);
 void world_entry(struct world *w, struct entry *e);
+/* What another tab of this site has kept, or what was there before. NULL as in
+ * about.keep. News: scripts have to hear of it. */
+void world_kept(struct page *p, bool session, const char *key,
+    const char *value, bool news);
 void world_picture(struct world *w, struct node *n, bool failed);
 void world_fetched(struct request *r);
 /* What blob:... is, as data:..., or NULL */
