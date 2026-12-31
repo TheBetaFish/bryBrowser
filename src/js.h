@@ -450,6 +450,11 @@ struct js {
 	struct wasm *wasm;
 	uint64_t *wasm_sp;
 	int wasm_depth;
+	/* For its native code: what it belongs to, and how far down the stack
+	 * of C, and up the one of values, it can go */
+	struct winst *wasm_inst;
+	const char *wasm_low;
+	uint64_t *wasm_high;
 	void (*wasm_mark)(js *J), (*wasm_gone)(js *J);
 
 	void *host;
@@ -582,6 +587,9 @@ enum { JS_FAST_WHEN = 400 };	/* rounds of a loop and calls until then */
 extern uint32_t js_fast_when;
 void js_fast_room(uint32_t when);
 void js_fast_rest(void);
+/* So much of it is for WebAssembly: where to write it, where to run it */
+enum { JS_FAST_MORE = 32 << 20 };
+extern uint8_t *js_fast_more[2];
 
 /* jsrun.c: what the language does with values */
 _Noreturn void js_throw(js *J, jsv v);

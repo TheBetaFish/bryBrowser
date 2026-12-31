@@ -52,6 +52,9 @@ struct wcustom { char *name; size_t nname; const uint8_t *p; size_t n; };
 struct wcode {				/* a function, translated */
 	uint32_t *ins;
 	uint32_t n, nslots, nlocals;	/* slots of the locals */
+	const void *native;		/* or NULL: see wasmfast.c */
+	uint32_t calls;
+	bool loops, dull;		/* dull: it stays interpreted */
 };
 
 struct wbody {
@@ -77,7 +80,7 @@ struct wmodule {
 	uint32_t ntypes, nfuncs, ntables, nglobals, nimports, nexports, nelems,
 	    ndatas, nbodies, ncustoms;
 	uint32_t outer_funcs, outer_tables, outer_globals;
-	bool has_memory, outer_memory, has_start, counted;
+	bool has_memory, outer_memory, has_start, counted, fast;
 	uint32_t start;
 };
 
@@ -284,6 +287,7 @@ struct wfunc {
 	struct js_obj *owner;		/* the instance it came with */
 	uint32_t at;
 	struct wcode *code;
+	const void *native;		/* what native code calls for it */
 	jsv call, js;			/* the script's; what scripts see of
 					 * this one, or 0 */
 };
@@ -339,5 +343,19 @@ uint64_t wasm_expr(struct winst *in, const struct wexpr *e);
 void wasm_host(js *J, struct wfunc *f, uint64_t *fp);
 void wasm_keep(js *J, uint8_t type, uint64_t v);
 void wasm_install(js *J, struct js_obj *to);
+
+/* ---- As native code (wasmfast.c) ----
+ * wasm_fast() says whether there's some for this function now, and makes it if
+ * it's worth it. _none: what stands for a function that has none. */
+bool wasm_fast(struct wfunc *f);
+void wasm_fast_run(js *J, struct wfunc *f, uint64_t *fp);
+const void *wasm_fast_none(void);
+void wasm_fast_drop(struct wmodule *m);
+void wasm_fast_room(uint8_t *here, uint8_t *there, size_t n);
+/* What that code calls. sp: where its slots end */
+void wasm_step(js *J, const uint32_t *pc, uint64_t *fp, uint64_t *sp);
+void wasm_other(js *J, struct wfunc *f, uint64_t *fp);
+void wasm_fast_tick(js *J, uint64_t *sp);
+_Noreturn void wasm_fast_trap(js *J, const char *why, uint64_t *sp);
 
 #endif

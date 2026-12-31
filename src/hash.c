@@ -31,8 +31,16 @@ same_secret(const void *a, const void *b, size_t n)
 void
 random_bytes(void *p, size_t n)
 {
+	uint8_t *q = p;
+	size_t k;
+	bool ok = true;
+
 	/* 256 at a time is the most. Going on without would be the worst. */
-	if (n > 256 || getentropy(p, n) != 0) {
+	for (; ok && n > 0; n -= k, q += k) {
+		k = n < 256 ? n : 256;
+		ok = getentropy(q, k) == 0;
+	}
+	if (!ok) {
 		fputs("bryBrowser: the system gives no random numbers\n", stderr);
 		abort();
 	}

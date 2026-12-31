@@ -85,5 +85,6 @@ const name = async f => {
 		await document.hasStorageAccess());
 	const drop = Symbol.dispose;
 	say(String(drop), { [drop]() { return 1; } }[drop]());
+	say(new Set(crypto.getRandomValues(new Uint8Array(9999))).size);
 })().catch(e => say('wrong:', e.name, e.message, e.stack));
 </script>

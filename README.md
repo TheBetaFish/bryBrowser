@@ -79,9 +79,9 @@ on bryairBSD with Capsicum, on Linux with seccomp. From in there it can't open
 files, connect to anything, start programs or look into other processes. All that
 it can do is calculate, draw into a piece of memory, and ask the window.
 
-What scripts do often is translated into the processor's own instructions. That
-needs memory that can be written and run, so each page's process gets 32 MB for
-it before it's locked in, and on Linux no more afterwards. A hole in the browser is a
+What scripts and WebAssembly do often is translated into the processor's own
+instructions. That needs memory that can be written and run, so each page's
+process gets 64 MB for it before it's locked in, and on Linux no more afterwards. A hole in the browser is a
 little easier to use with such memory around, but what gets in that way is still
 locked in with the page.
 
@@ -154,8 +154,7 @@ gone when you close it. The sites and your network still see that you were there
 - Video, sound, AVIF, and HTTP/3
 - Frames can talk to each other, but not reach into each other, even if they're
   from the same site. *Back* doesn't go back in a frame, only in the whole page.
-- For scripts: WebGL and service workers. WebAssembly is interpreted, so it's
-  several times slower than in other browsers, and it has no SIMD, threads,
+- For scripts: WebGL and service workers. WebAssembly has no SIMD, threads,
   exceptions or tail calls yet. A `var` that's new in an
   `eval()` is a global one. What scripts do often is compiled only on amd64;
   on other processors everything is interpreted.

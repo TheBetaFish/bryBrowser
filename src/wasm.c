@@ -579,6 +579,7 @@ aim(struct make *c, uint32_t at, struct block *b)
 {
 	if (c->off || c->code == NULL)
 		return;
+	c->code->loops |= b->op == 0x03;
 	if (b->op == 0x03)
 		c->code->ins[at] = (uint32_t)((int32_t)b->start - (int32_t)at);
 	else {
@@ -1532,7 +1533,9 @@ wasm_code(struct wmodule *m, uint32_t func)
 		abort();
 	body(&c, func - m->outer_funcs);
 	make_free(&c);
-	c.code->ins = xrealloc(c.code->ins, (size_t)c.code->n * 4);
+	/* With room after it, so that nobody has to look before reading on */
+	c.code->ins = xrealloc(c.code->ins, ((size_t)c.code->n + 2) * 4);
+	c.code->ins[c.code->n] = c.code->ins[c.code->n + 1] = 0;
 	return b->code;
 }
 
@@ -1974,6 +1977,7 @@ wasm_free(struct wmodule *m)
 			free(m->bodies[i].code->ins);
 			free(m->bodies[i].code);
 		}
+	wasm_fast_drop(m);
 	free(m->bytes);
 	free(m->types);
 	free(m->funcs);

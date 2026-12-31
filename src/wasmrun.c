@@ -235,12 +235,21 @@ rare(js *J, struct winst *in, const uint32_t *pc, uint64_t *fp)
 	} \
 } while (0)
 
+/* Its code, and whether that's native */
+static bool
+has_fast(js *J, struct wfunc *f)
+{
+	(void)J;
+	if (f->code == NULL)
+		f->code = wasm_code(f->inst->m, f->at);
+	return wasm_fast(f);
+}
+
 /* It begins: its other locals are nothing yet. */
 static uint64_t *
 enter(js *J, struct wfunc *f, uint64_t *fp)
 {
-	struct wcode *c = f->code != NULL ? f->code : (f->code = wasm_code(
-	    f->inst->m, f->at));
+	const struct wcode *c = f->code;
 	uint32_t i;
 
 	if (fp + c->nslots + 1100 > J->wasm->end || J->wasm_depth + 1 >=
@@ -251,32 +260,38 @@ enter(js *J, struct wfunc *f, uint64_t *fp)
 	return fp + c->nslots;
 }
 
-void
-wasm_run(js *J, struct wfunc *f, uint64_t *fp)
+/* Whoever asks for one instruction has said so already. */
+#define SP() do { \
+	if (!once) \
+		J->wasm_sp = fp + f->code->nslots; \
+} while (0)
+
+/* once: do what's at pc, and that's all. It's never a jump or a call. */
+static inline __attribute__((always_inline)) void
+run(js *J, struct wfunc *f, uint64_t *fp, const uint32_t *pc, bool once)
 {
-	struct wframe *frame;
+	struct wframe *frame = NULL;
 	struct winst *in;
 	struct wfunc *g;
-	const uint32_t *pc;
+	const uint32_t *start = pc;
 	uint8_t *mem;
 	uint64_t size, at;
 	int first = J->wasm_depth, patience = 4096;
 
-	if (f->inst == NULL) {
-		wasm_host(J, f, fp);
-		return;
+	if (!once) {
+		enter(J, f, fp);
+		frame = &J->wasm->frames[J->wasm_depth++];
+		frame->f = f;
+		pc = f->code->ins;
 	}
-	js_deep(J);
-	enter(J, f, fp);
-	frame = &J->wasm->frames[J->wasm_depth++];
-	frame->f = f;
-	pc = f->code->ins;
 	/* Here also when it has come back from somewhere */
 again:
-	in = f->inst;
+	in = once ? J->wasm_inst : f->inst;
 	mem = in->memory->p;
 	size = in->memory->n;
 	for (;;) {
+		if (once && pc != start)
+			return;
 		switch ((enum wop)(*pc & 0xffff)) {
 		case W_STOP:
 			wasm_trap(J, "unreachable");
@@ -334,9 +349,9 @@ again:
 			frame->pc = pc + 2;
 		call:
 			frame->fp = fp;
-			if (g->inst == NULL) {
+			if (g->inst == NULL || has_fast(J, g)) {
 				J->wasm_sp = fp + f->code->nslots;
-				wasm_host(J, g, fp + at);
+				wasm_run(J, g, fp + at);
 				pc = frame->pc;
 				goto again;
 			}
@@ -383,7 +398,7 @@ again:
 			pc++;
 			break;
 		case W_GROW:
-			J->wasm_sp = fp + f->code->nslots;
+			SP();
 			fp[D] = (uint32_t)wasm_grow(J, in->memory, GET_U32(A));
 			mem = in->memory->p;
 			size = in->memory->n;
@@ -395,7 +410,7 @@ again:
 
 			if (i >= t->size.min)
 				wasm_trap(J, TABLE_OUTSIDE);
-			J->wasm_sp = fp + f->code->nslots;
+			SP();
 			wasm_keep(J, t->type, t->v[i]);
 			fp[D] = t->v[i];
 			pc += 3;
@@ -419,7 +434,7 @@ again:
 		case W_DATA_DROP: case W_TABLE_INIT: case W_TABLE_COPY:
 		case W_TABLE_FILL: case W_TABLE_GROW: case W_TABLE_SIZE:
 		case W_ELEM_DROP:
-			J->wasm_sp = fp + f->code->nslots;
+			SP();
 			rare(J, in, pc, fp);
 			pc += 3;
 			break;
@@ -550,4 +565,58 @@ again:
 			break;
 		}
 	}
+}
+
+void
+wasm_run(js *J, struct wfunc *f, uint64_t *fp)
+{
+	js_deep(J);
+	if (f->inst == NULL) {
+		wasm_host(J, f, fp);
+		return;
+	}
+	if (!has_fast(J, f)) {
+		run(J, f, fp, NULL, false);
+		return;
+	}
+	if (J->wasm_depth + 1 >= WASM_FRAMES)
+		js_fail(J, P_RANGE_ERROR, "Maximum call stack size exceeded");
+	J->wasm->frames[J->wasm_depth++].f = f;
+	wasm_fast_run(J, f, fp);
+	J->wasm_depth--;
+}
+
+/* ---- For native code ---- */
+
+void
+wasm_step(js *J, const uint32_t *pc, uint64_t *fp, uint64_t *sp)
+{
+	J->wasm_sp = sp;
+	run(J, NULL, fp, pc, true);
+}
+
+void
+wasm_other(js *J, struct wfunc *f, uint64_t *fp)
+{
+	struct winst *in = J->wasm_inst;
+
+	J->wasm_sp = fp + f->type->np;
+	wasm_run(J, f, fp);
+	J->wasm_inst = in;
+}
+
+void
+wasm_fast_tick(js *J, uint64_t *sp)
+{
+	J->wasm_sp = sp;
+	js_tick(J);
+}
+
+_Noreturn void
+wasm_fast_trap(js *J, const char *why, uint64_t *sp)
+{
+	J->wasm_sp = sp;
+	if (why == NULL)
+		js_fail(J, P_RANGE_ERROR, "Maximum call stack size exceeded");
+	wasm_trap(J, why);
 }

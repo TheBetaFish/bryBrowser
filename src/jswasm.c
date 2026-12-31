@@ -210,9 +210,12 @@ wasm_host(js *J, struct wfunc *f, uint64_t *fp)
 	const uint8_t *to = t->t + t->np;
 	struct js_arr *all = NULL;
 	struct js_walk w;
+	/* It can be taken out of its table meanwhile: found on the stack */
+	struct js_obj *volatile owner = f->owner;
 	jsv few[12], *v = few, r;
 	int i;
 
+	(void)owner;
 	if (t->np > COUNT(few)) {
 		all = js_arr_new(J, (uint32_t)t->np);
 		for (i = 0; i < t->np; i++)
@@ -758,6 +761,7 @@ FN(fn_instance)
 	for (i = 0; i < m->nfuncs; i++) {
 		in->own[i].type = m->funcs[i];
 		in->own[i].at = i;
+		in->own[i].native = wasm_fast_none();
 		if (i >= m->outer_funcs) {
 			in->own[i].inst = in;
 			in->funcs[i] = &in->own[i];
@@ -1005,6 +1009,8 @@ wasm_install(js *J, struct js_obj *to)
 	struct js_obj *o = js_obj_new(J, P_OBJECT);
 	struct wasm *w = xcalloc(1, sizeof(*w));
 
+	if (js_fast_more[0] != NULL && wasm_fast_none() == NULL)
+		wasm_fast_room(js_fast_more[0], js_fast_more[1], JS_FAST_MORE);
 	js_defs(J, o, all, COUNT(all));
 	js_put_text(J, js_from_obj(to), "wasm", js_from_obj(o));
 	/* None of this takes real memory until it's used. */
@@ -1013,5 +1019,7 @@ wasm_install(js *J, struct js_obj *to)
 	w->frames = xcalloc(WASM_FRAMES, sizeof(*w->frames));
 	J->wasm = w;
 	J->wasm_mark = mark;
+	J->wasm_high = w->end - 1100;
+	J->wasm_low = J->c_stack - J->c_most;
 	J->wasm_gone = gone;
 }
