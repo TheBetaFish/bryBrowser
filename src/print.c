@@ -190,11 +190,9 @@ out_of(const struct layout *l, int group, float *x, float *y)
 
 	for (i = 0; group != 0 && i < 100; group = l->groups[group - 1].outer,
 	    i++) {
-		const float *m = l->groups[group - 1].m;
 		float a = *x, b = *y;
 
-		*x = m[0] * a + m[2] * b + m[4];
-		*y = m[1] * a + m[3] * b + m[5];
+		matrix_at(l->groups[group - 1].m, a, b, x, y);
 	}
 }
 

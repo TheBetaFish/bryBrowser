@@ -354,16 +354,35 @@ marks_round(struct seen *s, const struct sight *q, int id, float x, float y,
 	}
 }
 
+/* How a group is turned, seen from (x, y) outside of it */
+static uint64_t
+turned_key(uint64_t h, const struct bundle *g, float x, float y)
+{
+	const double *m = g->m;
+	double a = (double)g->x, b = (double)g->y, far = m[6] * a + m[7] * b +
+	    m[8], u = (double)x, v = (double)y, k[9] = { m[0] - u * m[6], m[1] -
+	    v * m[6], m[2] - u * m[7], m[3] - v * m[7], m[0] * a + m[2] * b +
+	    m[4] - u * far, m[1] * a + m[3] * b + m[5] - v * far, m[6], m[7],
+	    far };
+	int i;
+
+	for (i = 0; i < 9; i++)
+		h = i == 4 || i == 5 ? stir_far(h, (float)k[i]) : stir(h,
+		    (uint64_t)(int64_t)floor(fmin(fmax(k[i], -1e9), 1e9) * (i ==
+		    6 || i == 7 ? 1e9 : 1e6) + 0.5));
+	return h;
+}
+
 /* The number of everything in a group, and of where that is within it. Groups in
  * there get theirs, too. */
 static uint64_t
-group_key(struct seen *s, const struct sight *q, int item)
+group_key(struct seen *s, const struct sight *q, int item, float out_x,
+    float out_y)
 {
 	const struct layout *l = q->l;
 	int id = l->items[item].group - 1, end = paint_shut(l, item), i;
 	const struct bundle *g = &l->groups[id];
 	uint64_t h = 3, was = odd;
-	float x, y;
 
 	for (i = item + 1; i < end; i++) {
 		const struct item *t = &l->items[i];
@@ -376,10 +395,7 @@ group_key(struct seen *s, const struct sight *q, int item)
 			    o->y - g->y);
 		}
 		if (t->kind == ITEM_OPEN) {
-			h = stir(h, group_key(s, q, i));
-			matrix_at(l->groups[t->group - 1].m, g->x, g->y, &x,
-			    &y);
-			h = stir_far(stir_far(h, x - g->x), y - g->y);
+			h = stir(h, group_key(s, q, i, g->x, g->y));
 			i = paint_shut(l, i);
 			continue;
 		}
@@ -399,12 +415,9 @@ group_key(struct seen *s, const struct sight *q, int item)
 	s->group[id].x = g->x;
 	s->group[id].y = g->y;
 	/* How it's turned doesn't matter for its own pixels. */
-	matrix_at(g->m, g->x, g->y, &x, &y);
-	h = stir_far(stir_far(h, x - g->x), y - g->y);
+	h = turned_key(h, g, out_x, out_y);
 	/* What's in it goes on whole pixels before it's turned. */
 	h = stir_far(stir_far(h, g->x - floorf(g->x)), g->y - floorf(g->y));
-	for (i = 0; i < 4; i++)
-		h = stir_real(h, g->m[i]);
 	for (i = 0; i < 4; i++)
 		h = stir_far(h, g->clip[i] - (i & 1 ? g->y : g->x));
 	return stir_real(stir(h, (uint64_t)g->mix << 1 | g->flat), g->opacity);
@@ -457,16 +470,13 @@ marks_make(struct seen *s, const struct sight *q, int from, int to, float x,
 				continue;
 			}
 			m = mark_add(s);
-			m->key = stir(group_key(s, q, i), with) | 1;
+			m->key = stir(group_key(s, q, i, g->x, g->y), with) | 1;
 			m->x = g->x + ox;
 			m->y = g->y + oy;
 			m->clip = c;
 			paint_space(l, i, end, r);
-			mx = st->filter != NULL ? paint_filter_space(st) *
-			    fmaxf(fabsf(g->m[0]) + fabsf(g->m[2]), fabsf(
-			    g->m[1]) + fabsf(g->m[3])) : 0;
-			m->at = both(c, rect_of(r[0] + ox - mx - 3, r[1] + oy -
-			    mx - 3, r[2] + ox + mx + 3, r[3] + oy + mx + 3));
+			m->at = both(c, rect_of(r[0] + ox - 3, r[1] + oy - 3,
+			    r[2] + ox + 3, r[3] + oy + 3));
 			if (none(m->at))
 				m->key = 0;
 			i = end;

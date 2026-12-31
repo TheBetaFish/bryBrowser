@@ -427,13 +427,12 @@ svg_look(const struct node *n, struct buf *b)
 	if (!top && st->opacity < 1)
 		buf_printf(b, "-opacity:%g;", (double)st->opacity);
 	if (!top && (st->turns || st->transform != NULL)) {
-		float m[6];
+		double m[16];
 
-		css_matrix(st, svg_wide * svg_zoom, svg_high * svg_zoom, m,
-		    NULL);
-		buf_printf(b, "-turn:matrix(%g %g %g %g %g %g);", (double)m[0],
-		    (double)m[1], (double)m[2], (double)m[3], (double)(m[4] /
-		    svg_zoom), (double)(m[5] / svg_zoom));
+		css_matrix(st, svg_wide * svg_zoom, svg_high * svg_zoom, m);
+		buf_printf(b, "-turn:matrix(%g %g %g %g %g %g);", m[0], m[1],
+		    m[4], m[5], m[12] / (double)svg_zoom, m[13] /
+		    (double)svg_zoom);
 	}
 	if (!top && st->display == W_none)
 		buf_str(b, "display:none;");

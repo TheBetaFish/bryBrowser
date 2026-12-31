@@ -1971,8 +1971,8 @@ looks_value(js *J, struct js_host *h, const char *name)
 	}
 	if (strcmp(name, "transform") == 0 && st->transform != NULL) {
 		struct style only;
-		float m[6], bw = 0, bh = 0;
-		int i;
+		float bw = 0, bh = 0;
+		double m[16];
 
 		page_flush(w->p, true);
 		if (h->v == JS_UNDEF)
@@ -1985,18 +1985,30 @@ looks_value(js *J, struct js_host *h, const char *name)
 			bh = e->box->h;
 		}
 		only.rotate = only.scale = NULL;
-		only.origin_x = only.origin_y = (struct len){ .word =
-		    W_length };
-		css_matrix(&only, bw, bh, m, NULL);
-		m[4] /= zoom;
-		m[5] /= zoom;
-		buf_str(&b, "matrix(");
-		for (i = 0; i < 6; i++) {
-			char s[40];
+		only.origin.x = only.origin.y = only.origin.z = (struct len){
+		    .word = W_length };
+		css_matrix(&only, bw, bh, m);
+		css_matrix_say(m, zoom, &b);
+		return js_text_buf(J, &b);
+	}
+	if (e->box != NULL && (strcmp(name, "transform-origin") == 0 || strcmp(
+	    name, "perspective-origin") == 0)) {
+		const struct pivot *o;
+		struct style only;
 
-			buf_printf(&b, "%s%s", js_num_text(round((double)m[i] *
-			    1e5) / 1e5, s), i < 5 ? ", " : ")");
-		}
+		page_flush(w->p, true);
+		if (h->v == JS_UNDEF)
+			st = page_style(w->p, e);
+		if (st == NULL || e->box == NULL)
+			return js_text(J, "");
+		only = *st;
+		o = *name == 't' ? &st->origin : &st->eye_at;
+		only.origin.x = (struct len){ .px = len_px(o->x, e->box->w),
+		    .word = W_length };
+		only.origin.y = (struct len){ .px = len_px(o->y, e->box->h),
+		    .word = W_length };
+		only.origin.z = o->z;
+		css_value(&only, "transform-origin", zoom, &b);
 		return js_text_buf(J, &b);
 	}
 	css_value(st, name, zoom, &b);
@@ -2021,6 +2033,24 @@ looks_set(js *J, struct js_obj *o, jsv key, jsv v)
 
 const struct js_host_class looks_class = { "CSSStyleDeclaration", looks_get,
 	looks_set, NULL, NULL, NULL, NULL };
+
+/* turned("rotate(5deg) ..."): the 16 numbers of that, or undefined */
+FN(fn_turned)
+{
+	const char *s = js_utf8(J, ARG(0), NULL);
+	struct buf b = { 0 };
+	double m[16];
+	jsv r = JS_UNDEF;
+	int i;
+
+	(void)self;
+	if (s != NULL && css_turned(s, m)) {
+		for (i = 0; i < 16; i++)
+			buf_printf(&b, "%s%.17g", i > 0 ? "," : "", m[i]);
+		r = js_text_buf(J, &b);
+	}
+	return r;
+}
 
 /* style(element), style(element, true, pseudo): the same as it's shown */
 FN(fn_style)
@@ -2303,6 +2333,20 @@ FN(fn_at)
 	e = t != NULL ? t->box->node : w->d->html;
 	while (e != NULL && e->type != NODE_ELEMENT)
 		e = e->parent;
+	if (e != NULL && e->tag == TAG_html) {
+		/* There may be nothing to see of the body. */
+		struct node *k = e->first;
+		float r[4], x = (float)js_to_num(J, ARG(0)) * w->p->zoom +
+		    w->p->x, y = (float)js_to_num(J, ARG(1)) * w->p->zoom +
+		    w->p->y;
+		bool fixed;
+
+		while (k != NULL && k->tag != TAG_body)
+			k = k->next;
+		if (k != NULL && layout_rect(k, r, &fixed) && x >= r[0] && y >=
+		    r[1] && x < r[0] + r[2] && y < r[1] + r[3])
+			e = k;
+	}
 	return dom_wrap(w, e != NULL && dom_connected(w, e) ? e : NULL);
 }
 
@@ -2876,6 +2920,7 @@ dom_install(struct world *w, struct js_obj *to)
 	static const struct js_def all[] = {
 		{ "style", fn_style, 3, 0, 0 }, { "box", fn_box, 1, 0, 0 },
 		{ "svgMeasure", fn_svg_measure, 2, 0, 0 },
+		{ "turned", fn_turned, 1, 0, 0 },
 		{ "size", fn_size, 2, 0, 0 }, { "scroll", fn_scroll, 3, 0, 0 },
 		{ "window", fn_window, 1, 0, 0 }, { "at", fn_at, 2, 0, 0 },
 		{ "animate", fn_animate, 3, 0, 0 },

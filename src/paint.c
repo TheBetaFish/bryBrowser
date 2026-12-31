@@ -1819,22 +1819,22 @@ wider(float *r, float x0, float y0, float x1, float y1)
 void
 paint_space(const struct layout *l, int from, int to, float *r)
 {
-	int i, k, end;
+	int i, end;
 
 	for (i = from; i < to; i++) {
 		const struct item *t = &l->items[i];
-		float all[4] = { 1e9f, 1e9f, -1e9f, -1e9f }, x, y, more = 2;
+		float all[4] = { 1e9f, 1e9f, -1e9f, -1e9f }, more = 2;
 
 		if (t->kind == ITEM_OPEN) {
 			const struct bundle *g = &l->groups[t->group - 1];
 
 			end = paint_shut(l, i);
 			paint_space(l, i + 1, end, all);
-			for (k = 0; k < 4 && all[0] < all[2]; k++) {
-				matrix_at(g->m, all[k & 1 ? 2 : 0], all[k & 2 ?
-				    3 : 1], &x, &y);
-				wider(r, x, y, x, y);
-			}
+			if (g->box->style->filter != NULL)
+				more = paint_filter_space(g->box->style);
+			if (all[0] < all[2])
+				matrix_rect(g->m, all[0] - more, all[1] - more,
+				    all[2] + more, all[3] + more, r);
 			i = end;
 			continue;
 		}
@@ -2363,15 +2363,17 @@ holes_on(struct image *im, struct sight *s, const struct sheet_of_paper *p,
 	for (i = 0; s->places != NULL && i < p->holes.n; i++) {
 		struct hole o = p->holes.p[i];
 		float r[4] = { 1e9f, 1e9f, -1e9f, -1e9f }, c[4] = { 1e9f, 1e9f,
-		    -1e9f, -1e9f }, x, y;
+		    -1e9f, -1e9f };
 
+		matrix_rect(g->m, p->x + o.r.x0, p->y + o.r.y0, p->x + o.r.x1,
+		    p->y + o.r.y1, r);
+		matrix_rect(g->m, p->x + o.clip[0], p->y + o.clip[1], p->x +
+		    o.clip[2], p->y + o.clip[3], c);
+		if (r[0] > r[2] || c[0] > c[2])
+			continue;
 		for (k = 0; k < 4; k++) {
-			matrix_at(g->m, p->x + (k & 1 ? o.r.x1 : o.r.x0), p->y +
-			    (k & 2 ? o.r.y1 : o.r.y0), &x, &y);
-			wider(r, x + ox, y + oy, x + ox, y + oy);
-			matrix_at(g->m, p->x + (k & 1 ? o.clip[2] : o.clip[0]),
-			    p->y + (k & 2 ? o.clip[3] : o.clip[1]), &x, &y);
-			wider(c, x + ox, y + oy, x + ox, y + oy);
+			r[k] += k & 1 ? oy : ox;
+			c[k] += k & 1 ? oy : ox;
 		}
 		o.r.x0 = whole(r[0]);
 		o.r.y0 = whole(r[1]);
@@ -2383,7 +2385,8 @@ holes_on(struct image *im, struct sight *s, const struct sheet_of_paper *p,
 		o.clip[3] = fminf(whole(c[3]), (float)lim.y1);
 		o.opacity *= g->opacity;
 		/* It can't be turned, only made larger or smaller. */
-		o.zoom *= sqrtf(fabsf(g->m[0] * g->m[3] - g->m[1] * g->m[2]));
+		o.zoom *= (float)sqrt(fabs(g->m[0] * g->m[3] - g->m[1] *
+		    g->m[2]));
 		if (s->holes == NULL)
 			cut_out(im, s, &o);
 		else if (s->holes->n < COUNT(s->holes->p))
@@ -2409,11 +2412,21 @@ bool
 paint_moved(const struct bundle *g, float ox, float oy, float *x, float *y)
 {
 	if (g->m[0] != 1 || g->m[1] != 0 || g->m[2] != 0 || g->m[3] != 1 ||
-	    fabsf(g->m[4]) > 1e6f || fabsf(g->m[5]) > 1e6f)
+	    g->m[6] != 0 || g->m[7] != 0 || g->m[8] != 1 || fabs(g->m[4]) > 1e6
+	    || fabs(g->m[5]) > 1e6)
 		return false;
-	*x = whole(g->m[4]) + ox;
-	*y = whole(g->m[5]) + oy;
+	*x = whole((float)g->m[4]) + ox;
+	*y = whole((float)g->m[5]) + oy;
 	return *x == floorf(*x) && *y == floorf(*y);
+}
+
+/* How many places across to look at for each pixel */
+static int
+spots_for(const double *back, float x, float y)
+{
+	float many = ceilf(matrix_grows(back, x, y) - 0.5f);
+
+	return many > 8 ? 8 : many < 1 ? 1 : (int)many;
 }
 
 static void
@@ -2424,7 +2437,8 @@ group_draw(struct image *im, struct sight *s, int item)
 	struct sheet_of_paper *p;
 	float ox = g->fixed ? -s->fixed_x : -s->x, oy = g->fixed ? -s->fixed_y :
 	    -s->y, want[4] = { 1e9f, 1e9f, -1e9f, -1e9f }, x, y, r[4] = { 1e9f,
-	    1e9f, -1e9f, -1e9f }, across, down;
+	    1e9f, -1e9f, -1e9f }, down;
+	bool deep;
 	struct limits lim;
 	struct sight own;
 	int i, k, px, py, many;
@@ -2480,29 +2494,24 @@ apart:
 		holes_on(im, s, p, g, ox, oy, lim);
 		return;
 	}
-	for (i = 0; i < 4; i++) {
-		matrix_at(g->back, (float)(i & 1 ? lim.x1 : lim.x0) - ox,
-		    (float)(i & 2 ? lim.y1 : lim.y0) - oy, &x, &y);
-		wider(want, x, y, x, y);
-	}
+	matrix_rect(g->back, (float)lim.x0 - ox, (float)lim.y0 - oy,
+	    (float)lim.x1 - ox, (float)lim.y1 - oy, want);
+	if (want[0] > want[2])
+		return;
 	p = paper(s, item, want);
 	if (p == NULL)
 		return;
-	for (i = 0; i < 4; i++) {
-		matrix_at(g->m, p->x + (i & 1 ? (float)p->w : 0), p->y + (i & 2
-		    ? (float)p->h : 0), &x, &y);
-		wider(r, x + ox, y + oy, x + ox, y + oy);
-	}
-	lim.x0 = (int)fmaxf((float)lim.x0, floorf(r[0]) - 1);
-	lim.y0 = (int)fmaxf((float)lim.y0, floorf(r[1]) - 1);
-	lim.x1 = (int)fminf((float)lim.x1, ceilf(r[2]) + 1);
-	lim.y1 = (int)fminf((float)lim.y1, ceilf(r[3]) + 1);
+	matrix_rect(g->m, p->x, p->y, p->x + (float)p->w, p->y + (float)p->h,
+	    r);
+	if (r[0] > r[2])
+		return;
+	lim.x0 = (int)fmaxf((float)lim.x0, floorf(r[0] + ox) - 1);
+	lim.y0 = (int)fmaxf((float)lim.y0, floorf(r[1] + oy) - 1);
+	lim.x1 = (int)fminf((float)lim.x1, ceilf(r[2] + ox) + 1);
+	lim.y1 = (int)fminf((float)lim.y1, ceilf(r[3] + oy) + 1);
 	/* If it gets smaller, look at more than one place for each pixel. */
-	across = fmaxf(fabsf(g->back[0]) + fabsf(g->back[1]), fabsf(g->back[2])
-	    + fabsf(g->back[3]));
-	many = (int)fminf(ceilf(across - 0.5f), 8);
-	if (many < 1)
-		many = 1;
+	many = spots_for(g->back, 0, 0);
+	deep = g->back[6] != 0 || g->back[7] != 0;
 	down = 1 / (float)many;
 	for (py = lim.y0; py < lim.y1; py++) {
 		uint32_t *to = im->px + (size_t)py * (size_t)im->stride;
@@ -2511,11 +2520,17 @@ apart:
 			float v[4] = { 0 }, left;
 			uint32_t c = to[px], out = 0;
 
+			if (deep && (px & 7) == 0) {
+				many = spots_for(g->back, (float)px - ox,
+				    (float)py - oy);
+				down = 1 / (float)many;
+			}
 			for (i = 0; i < many * many; i++) {
-				matrix_at(g->back, (float)px + ((float)(i %
+				if (!matrix_at(g->back, (float)px + ((float)(i %
 				    many) + 0.5f) * down - ox, (float)py +
 				    ((float)(i / many) + 0.5f) * down - oy, &x,
-				    &y);
+				    &y))
+					continue;
 				x -= p->x + 0.5f;
 				y -= p->y + 0.5f;
 				if (x > -1 && y > -1 && x < (float)p->w && y <

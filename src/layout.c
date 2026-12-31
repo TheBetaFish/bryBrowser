@@ -787,7 +787,8 @@ holds_late(const struct box *b)
 	int i;
 
 	if (b->style->position != W_static_ || b->style->transform != NULL ||
-	    b->style->turns || b->style->filter != NULL)
+	    b->style->turns || b->style->filter != NULL || b->style->deep ||
+	    b->style->eye.word == W_length)
 		return true;
 	for (i = 0; i < COUNT(l); i++)
 		if (l[i]->px != 0 || l[i]->pct != 0)
@@ -909,9 +910,13 @@ struct view {
 	float in[4];			/* the inside of what it's in */
 	int group;
 	int round, late_round;
-	float deep[16];			/* how it's turned, with the ones
-					 * around it */
-	bool in_deep;
+	/* If it shares its depth with what's around it: what that is in, and
+	 * how it's turned by then */
+	const struct view *space;
+	const double *turned;
+	int space_id;
+	bool behind;			/* one sees that from behind */
+	const double *eye;		/* the perspective of the one around */
 };
 
 struct over {				/* drawn on top of the others */
@@ -1184,11 +1189,78 @@ draw_inside(struct walk *w, struct box *b, struct view *v, struct pile *pile)
 			draw_child(w, k, b, v, pile);
 }
 
-void
-matrix_at(const float *m, float x, float y, float *to_x, float *to_y)
+bool
+matrix_at(const double *m, float x, float y, float *to_x, float *to_y)
 {
-	*to_x = m[0] * x + m[2] * y + m[4];
-	*to_y = m[1] * x + m[3] * y + m[5];
+	double a = (double)x, b = (double)y, k = 1;
+
+	if (m[6] != 0 || m[7] != 0 || m[8] != 1) {
+		k = m[6] * a + m[7] * b + m[8];
+		if (k < 1e-6) {
+			*to_x = *to_y = -1e9f;
+			return false;
+		}
+		k = 1 / k;
+	}
+	*to_x = (float)((m[0] * a + m[2] * b + m[4]) * k);
+	*to_y = (float)((m[1] * a + m[3] * b + m[5]) * k);
+	return true;
+}
+
+void
+matrix_rect(const double *m, float x0, float y0, float x1, float y1, float *r)
+{
+	double p[4][3];
+	const double near = 0.02;
+	int i, k;
+
+	for (i = 0; i < 4; i++) {
+		double x = (double)(i == 1 || i == 2 ? x1 : x0), y = (double)(i
+		    > 1 ? y1 : y0);
+
+		p[i][0] = m[0] * x + m[2] * y + m[4];
+		p[i][1] = m[1] * x + m[3] * y + m[5];
+		p[i][2] = m[6] * x + m[7] * y + m[8];
+	}
+	for (i = 0; i < 4; i++) {
+		const double *a = p[i], *b = p[(i + 1) % 4];
+		double q[2][3], t;
+		int n = 0;
+
+		/* It ends where it would be too near. */
+		if (a[2] >= near)
+			memcpy(q[n++], a, sizeof(q[0]));
+		if ((a[2] >= near) != (b[2] >= near)) {
+			t = (near - a[2]) / (b[2] - a[2]);
+			q[n][0] = a[0] + (b[0] - a[0]) * t;
+			q[n][1] = a[1] + (b[1] - a[1]) * t;
+			q[n++][2] = near;
+		}
+		for (k = 0; k < n; k++) {
+			float x = (float)(q[k][0] / q[k][2]), y = (float)(
+			    q[k][1] / q[k][2]);
+
+			r[0] = fminf(r[0], x);
+			r[1] = fminf(r[1], y);
+			r[2] = fmaxf(r[2], x);
+			r[3] = fmaxf(r[3], y);
+		}
+	}
+}
+
+float
+matrix_grows(const double *m, float x, float y)
+{
+	float a, b, c[2], d[2];
+
+	if (m[6] == 0 && m[7] == 0)
+		return (float)fmax(fabs(m[0]) + fabs(m[1]), fabs(m[2]) +
+		    fabs(m[3]));
+	if (!matrix_at(m, x, y, &a, &b) || !matrix_at(m, x + 1, y, &c[0], &c[1])
+	    || !matrix_at(m, x, y + 1, &d[0], &d[1]))
+		return 1;
+	return fmaxf(fabsf(c[0] - a) + fabsf(c[1] - b), fabsf(d[0] - a) +
+	    fabsf(d[1] - b));
 }
 
 /* Does it have to be drawn on its own first? */
@@ -1198,7 +1270,8 @@ makes_group(const struct box *b)
 	const struct style *st = b->style;
 
 	return !nobody(b) && b->kind != BOX_INLINE && b->kind != BOX_ROW &&
-	    b->kind != BOX_GROUP && (st->turns || st->filter != NULL ||
+	    b->kind != BOX_GROUP && (st->turns || st->space || st->filter !=
+	    NULL ||
 	    st->clip_path != NULL || st->nmask > 0 || st->mix != 0 || b->mixes || (st->opacity < 1 && has_look(st) &&
 	    b->first != NULL));
 }
@@ -1229,16 +1302,94 @@ all_cut(const char *s)
 	return v[2] <= v[0] || v[1] <= v[3];
 }
 
-/* Draw what's in it on its own. False if there's nothing to see */
+/* 16 numbers: around (x, y) instead of (0, 0) */
+static void
+matrix_around(double *m, float x, float y)
+{
+	double a = (double)x, b = (double)y;
+	int i;
+
+	for (i = 0; i < 4; i++)
+		m[12 + i] -= m[i] * a + m[4 + i] * b;
+	for (i = 0; i < 4; i++) {
+		m[i * 4] += m[i * 4 + 3] * a;
+		m[i * 4 + 1] += m[i * 4 + 3] * b;
+	}
+}
+
+static double
+small_det(const double *m, int a, int b, int c, int d, int e, int f, int g,
+    int h, int i)
+{
+	return m[a] * (m[e] * m[i] - m[f] * m[h]) - m[b] * (m[d] * m[i] - m[f] *
+	    m[g]) + m[c] * (m[d] * m[h] - m[e] * m[g]);
+}
+
+/* What's left of 16 numbers if it's looked at from the front, and whether
+ * that's the back of it */
 static bool
-group_open(struct walk *w, struct box *b, struct view *v)
+flatten(struct bundle *g, const double *k)
+{
+	const double *m = g->m;
+	double by = small_det(k, 0, 4, 12, 1, 5, 13, 3, 7, 15), all;
+	int i;
+
+	g->m[0] = k[0], g->m[1] = k[1], g->m[2] = k[4], g->m[3] = k[5];
+	g->m[4] = k[12], g->m[5] = k[13];
+	g->m[6] = k[3], g->m[7] = k[7], g->m[8] = k[15];
+	g->flat = !(fabs(by) > 1e-9);
+	if (!g->flat) {
+		g->back[0] = (m[3] * m[8] - m[5] * m[7]) / by;
+		g->back[2] = (m[4] * m[7] - m[2] * m[8]) / by;
+		g->back[4] = (m[2] * m[5] - m[4] * m[3]) / by;
+		g->back[1] = (m[5] * m[6] - m[1] * m[8]) / by;
+		g->back[3] = (m[0] * m[8] - m[4] * m[6]) / by;
+		g->back[5] = (m[4] * m[1] - m[0] * m[5]) / by;
+		g->back[6] = (m[1] * m[7] - m[3] * m[6]) / by;
+		g->back[7] = (m[2] * m[6] - m[0] * m[7]) / by;
+		g->back[8] = (m[0] * m[3] - m[2] * m[1]) / by;
+	}
+	all = 0;
+	for (i = 0; i < 4; i++) {
+		static const char rest[4][3] = { { 4, 8, 12 }, { 0, 8, 12 },
+		    { 0, 4, 12 }, { 0, 4, 8 } };
+		const char *c = rest[i];
+
+		all += (i % 2 == 0 ? 1 : -1) * k[i * 4 + 2] * small_det(k,
+		    c[0], c[1], c[2], c[0] + 1, c[1] + 1, c[2] + 1, c[0] + 3,
+		    c[1] + 3, c[2] + 3);
+	}
+	return by * all < 0;
+}
+
+static const double nothing[16] = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0,
+	1 };
+
+/* The perspective that b gives to those in it */
+static void
+eye_of(const struct box *b, const struct view *v, double *m)
+{
+	const struct style *st = b->style;
+
+	memcpy(m, nothing, sizeof(nothing));
+	m[11] = -1 / (double)fmaxf(st->eye.px, 1);
+	matrix_around(m, v->x + len_px(st->eye_at.x, b->w), v->y + len_px(
+	    st->eye_at.y, b->h));
+}
+
+/* Draw what's in it on its own. all becomes how it's turned. False if there's
+ * nothing to see */
+static bool
+group_open(struct walk *w, struct box *b, struct view *v, double *all)
 {
 	struct layout *l = w->l;
 	const struct style *st = b->style;
+	const struct view *in = v->space != NULL ? v->space : v;
 	struct bundle *g;
 	struct item *t;
-	float by, x, y, x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f, deep[16];
-	int i, k;
+	float r[4] = { 1e9f, 1e9f, -1e9f, -1e9f };
+	double k[16];
+	int i;
 
 	if (l->ngroups == l->groups_room) {
 		l->groups_room = l->groups_room > 0 ? l->groups_room * 2 : 16;
@@ -1248,61 +1399,193 @@ group_open(struct walk *w, struct box *b, struct view *v)
 	g = &l->groups[l->ngroups++];
 	memset(g, 0, sizeof(*g));
 	g->box = b;
-	g->outer = v->group;
-	g->fixed = v->fixed;
-	g->opacity = v->opacity;
+	g->outer = in->group;
+	g->fixed = in->fixed;
+	g->opacity = v->opacity * (in != v ? in->opacity : 1);
 	g->mix = st->mix;
 	g->apart = b->mixes || st->mix != 0;
-	memcpy(g->clip, v->clip, sizeof(g->clip));
+	memcpy(g->clip, in->clip, sizeof(g->clip));
 	g->x = v->x;
 	g->y = v->y;
 	g->w = b->w;
 	g->h = b->h;
-	g->m[0] = g->m[3] = 1;
+	memcpy(k, nothing, sizeof(k));
 	if (st->turns) {
-		css_matrix(st, b->w, b->h, g->m, deep);
+		css_matrix(st, b->w, b->h, k);
 		/* Around the corner of the page, not that of the box */
-		g->m[4] += v->x - g->m[0] * v->x - g->m[2] * v->y;
-		g->m[5] += v->y - g->m[1] * v->x - g->m[3] * v->y;
-		if (v->in_deep) {
-			float both[16];
+		matrix_around(k, v->x, v->y);
+	}
+	memcpy(all, nothing, sizeof(k));
+	if (v->space != NULL)
+		memcpy(all, v->turned, sizeof(k));
+	if (v->eye != NULL)
+		css_times(all, v->eye);
+	css_times(all, k);
+	v->behind = flatten(g, all);
+	g->flat = g->flat || all_cut(st->clip_path) || (st->one_sided &&
+	    v->behind);
+	if (v->space != NULL)
+		g->space = v->space_id;
+	else if (st->space)
+		g->space = l->ngroups;
+	for (i = 0; i < 4 && g->space != 0; i++) {
+		double x = (double)(v->x + (i == 1 || i == 2 ? b->w : 0)), y =
+		    (double)(v->y + (i > 1 ? b->h : 0)), far = fmax(all[3] * x +
+		    all[7] * y + all[15], 0.02);
+		int j;
 
-			for (i = 0; i < 4; i++)
-				for (k = 0; k < 4; k++)
-					both[i * 4 + k] = v->deep[k] * deep[i *
-					    4] + v->deep[4 + k] * deep[i * 4 +
-					    1] + v->deep[8 + k] * deep[i * 4 +
-					    2];
-			memcpy(deep, both, sizeof(deep));
-		}
-		memcpy(v->deep, deep, sizeof(deep));
+		for (j = 0; j < 3; j++)
+			g->corner[i][j] = (float)((all[j] * x + all[4 + j] * y +
+			    all[12 + j]) / far);
 	}
-	v->in_deep = st->deep && (st->turns || v->in_deep);
-	by = g->m[0] * g->m[3] - g->m[1] * g->m[2];
-	g->flat = !(fabsf(by) > 1e-6f) || all_cut(st->clip_path);
-	if (!g->flat) {
-		g->back[0] = g->m[3] / by;
-		g->back[1] = -g->m[1] / by;
-		g->back[2] = -g->m[2] / by;
-		g->back[3] = g->m[0] / by;
-		g->back[4] = (g->m[2] * g->m[5] - g->m[3] * g->m[4]) / by;
-		g->back[5] = (g->m[1] * g->m[4] - g->m[0] * g->m[5]) / by;
-	}
-	for (i = 0; i < 4; i++) {
-		matrix_at(g->m, v->x + (i & 1 ? b->w : 0), v->y + (i & 2 ?
-		    b->h : 0), &x, &y);
-		x0 = fminf(x0, x);
-		x1 = fmaxf(x1, x);
-		y0 = fminf(y0, y);
-		y1 = fmaxf(y1, y);
-	}
-	t = item_add(w, ITEM_OPEN, b, v, x0, y0, x1 - x0, y1 - y0);
+	matrix_rect(g->m, v->x, v->y, v->x + b->w, v->y + b->h, r);
+	if (r[0] > r[2] || r[1] > r[3])
+		r[0] = r[2] = v->x, r[1] = r[3] = v->y;
+	t = item_add(w, ITEM_OPEN, b, in, r[0], r[1], r[2] - r[0], r[3] - r[1]);
 	t->group = v->group = l->ngroups;
 	for (i = 0; i < 4; i++)
 		v->clip[i] = v->late_clip[i] = i < 2 ? -1e9f : 1e9f;
 	v->round = v->late_round = 0;
 	v->opacity = 1;
 	return !g->flat;
+}
+
+/* ---- Things that share their depth ----
+ * Each one is a group. They come one in the other, but have to be next to each
+ * other, and what's behind has to come first. */
+
+struct plane {
+	const struct bundle *g;
+	int id, n, at;		/* its items, and where they go */
+	float way[3];		/* what's in front of it is that way */
+};
+
+static float
+plane_side(const struct plane *a, const struct plane *b, bool *cuts)
+{
+	float all = 0, d, low = 0, high = 0;
+	int i, k;
+
+	for (i = 0; i < 4; i++) {
+		for (d = 0, k = 0; k < 3; k++)
+			d += (b->g->corner[i][k] - a->g->corner[0][k]) *
+			    a->way[k];
+		all += d;
+		low = fminf(low, d);
+		high = fmaxf(high, d);
+	}
+	*cuts = low < -0.1f && high > 0.1f;
+	return low > -0.1f && high < 0.1f ? 0 : all;
+}
+
+/* One of them is taken, and the others are behind it or in front of it. */
+static void
+planes_order(struct plane **p, int n, int depth)
+{
+	struct plane **all, *first;
+	int i, k, best = 0, least = n, at = 0, from[3];
+	bool cuts;
+
+	if (n < 2 || depth > 200)
+		return;
+	/* One that doesn't go through others, if there is one */
+	for (i = 0; i < n && n < 60 && least > 0; i++) {
+		int many = 0;
+
+		for (k = 0; k < n; k++) {
+			plane_side(p[i], p[k], &cuts);
+			many += cuts;
+		}
+		if (many < least) {
+			least = many;
+			best = i;
+		}
+	}
+	first = p[best];
+	all = xmalloc(sizeof(*all) * (size_t)n);
+	for (k = -1; k <= 1; k++) {
+		from[k + 1] = at;
+		for (i = 0; i < n; i++) {
+			float d = i == best ? 0 : plane_side(first, p[i],
+			    &cuts);
+
+			if ((d > 0) - (d < 0) == k)
+				all[at++] = p[i];
+		}
+	}
+	memcpy(p, all, sizeof(*all) * (size_t)n);
+	free(all);
+	planes_order(p, from[1], depth + 1);
+	planes_order(p + from[2], n - from[2], depth + 1);
+}
+
+static void
+planes_sort(struct layout *l, int from)
+{
+	int many = l->nitems - from, n = 0, i, k, id = l->items[from].group,
+	    now = -1, *in;
+	struct plane *p, **row;
+	struct item *t;
+
+	for (i = from; i < l->nitems; i++)
+		n += l->items[i].kind == ITEM_OPEN && l->groups[
+		    l->items[i].group - 1].space == id;
+	if (n < 2)
+		return;
+	p = xcalloc((size_t)n, sizeof(*p));
+	row = xmalloc(sizeof(*row) * (size_t)n);
+	in = xmalloc(sizeof(*in) * (size_t)(many + n));
+	/* Which plane is each thing in? The rest of "in" is for the way back. */
+	for (n = 0, i = 0; i < many; i++) {
+		const struct item *o = &l->items[from + i];
+		const struct bundle *g = o->group > 0 ? &l->groups[o->group -
+		    1] : NULL;
+
+		if (o->kind == ITEM_OPEN && g->space == id) {
+			float a[3], b[3], len = 0;
+
+			in[many + n] = now;
+			now = n++;
+			p[now].g = g;
+			for (k = 0; k < 3; k++) {
+				a[k] = g->corner[1][k] - g->corner[0][k];
+				b[k] = g->corner[3][k] - g->corner[0][k];
+			}
+			for (k = 0; k < 3; k++) {
+				p[now].way[k] = a[(k + 1) % 3] * b[(k + 2) % 3]
+				    - a[(k + 2) % 3] * b[(k + 1) % 3];
+				len += p[now].way[k] * p[now].way[k];
+			}
+			len = sqrtf(len);
+			if (!(len > 1e-6f)) {
+				p[now].way[0] = p[now].way[1] = 0;
+				p[now].way[2] = len = 1;
+			}
+			if (p[now].way[2] < 0)
+				len = -len;
+			for (k = 0; k < 3; k++)
+				p[now].way[k] /= len;
+		}
+		in[i] = now;
+		p[now].n++;
+		if (o->kind == ITEM_SHUT && g->space == id)
+			now = in[many + now];
+	}
+	for (i = 0; i < n; i++)
+		row[i] = &p[i];
+	planes_order(row, n, 0);
+	for (i = 0, k = 0; i < n; i++) {
+		row[i]->at = k;
+		k += row[i]->n;
+	}
+	t = xmalloc(sizeof(*t) * (size_t)many);
+	for (i = 0; i < many; i++)
+		t[p[in[i]].at++] = l->items[from + i];
+	memcpy(l->items + from, t, sizeof(*t) * (size_t)many);
+	free(t);
+	free(in);
+	free(row);
+	free(p);
 }
 
 /* Something that mixes with what's below only does so with what's in the same
@@ -1323,26 +1606,47 @@ find_mixes(struct box *b)
 static void
 draw_box(struct walk *w, struct box *b, struct view v, struct pile *outer)
 {
-	bool turned = b->style->one_sided && !nobody(b), group;
+	const struct style *st = b->style;
 	struct view was = v;
+	double eye[16], turned[16];
+	bool hidden, own = !nobody(b);
+	int from = w->l->nitems;
 
-	v.opacity *= nobody(b) ? 1 : b->style->opacity;
+	v.opacity *= own ? st->opacity : 1;
 	if (v.opacity <= 0.002f && !layout_all)
 		return;
-	group = makes_group(b);
-	if (!group) {
-		if (!turned || !v.in_deep || v.deep[10] >= 0)
+	if (own && st->eye.word == W_length && st->eye.px > 0)
+		eye_of(b, &v, eye);
+	else
+		eye[15] = 0;
+	if (!makes_group(b)) {
+		hidden = own && st->one_sided && v.space != NULL && v.behind;
+		if (own) {
+			v.space = NULL;
+			v.eye = eye[15] != 0 ? eye : NULL;
+		}
+		if (!hidden)
 			draw_alone(w, b, v, outer);
 		return;
 	}
-	if (group_open(w, b, &v) && !(turned && v.deep[10] < 0)) {
-		struct pile own = { 0 };
+	if (group_open(w, b, &v, turned) || st->space) {
+		struct pile pile = { 0 };
 		int start = w->l->nitems;
 
-		draw_alone(w, b, v, &own);
-		pile_end(w, &own, start);
+		v.eye = eye[15] != 0 ? eye : NULL;
+		if (!st->space)
+			v.space = NULL;
+		else if (v.space == NULL) {
+			v.space = &was;
+			v.space_id = v.group;
+		}
+		v.turned = turned;
+		draw_alone(w, b, v, &pile);
+		pile_end(w, &pile, start);
 	}
 	item_add(w, ITEM_SHUT, b, &was, 0, 0, 0, 0)->group = v.group;
+	if (st->space && was.space == NULL)
+		planes_sort(w->l, from);
 }
 
 /* What's in it is cut off at its corners, too. */
@@ -1453,8 +1757,7 @@ void
 layout_items(struct layout *l, float window_w, float window_h)
 {
 	struct walk w = { l, window_w, window_h };
-	struct view v = { .opacity = 1, .deep = { [0] = 1, [5] = 1, [10] = 1,
-	    [15] = 1 }, .clip = { -1e9f, -1e9f, 1e9f, 1e9f },
+	struct view v = { .opacity = 1, .clip = { -1e9f, -1e9f, 1e9f, 1e9f },
 	    .late_clip = { -1e9f, -1e9f, 1e9f, 1e9f } };
 	struct pile pile = { 0 };
 	const struct box *html = l->root->first, *body;
@@ -1542,53 +1845,96 @@ layout_seen(const struct node *n, float *x, float *y, bool *fixed)
 	return n->box != NULL;
 }
 
+/* What's moved after it's turned */
+static void
+matrix_move(double *m, float x, float y)
+{
+	int i;
+
+	for (i = 0; i < 4; i++) {
+		m[i * 4] += m[i * 4 + 3] * (double)x;
+		m[i * 4 + 1] += m[i * 4 + 3] * (double)y;
+	}
+}
+
 bool
 layout_rect(const struct node *n, float *r, bool *fixed)
 {
-	const struct box *b = n->box, *was = NULL;
-	float dx, dy, x0 = 0, y0 = 0, x1, y1;
+	const struct box *b = n->box, *was = NULL, *up;
+	float x = 0, y = 0;
+	double m[16], k[16];
+	bool turned = false;
+	int i;
 
 	*fixed = false;
 	if (b == NULL)
 		return false;
-	x1 = b->w;
-	y1 = b->h;
+	r[2] = b->w;
+	r[3] = b->h;
 	for (; b != NULL; was = b, b = b->from) {
-		if (was != NULL && b->node != NULL && !b->made_up &&
-		    (b->style->overflow_x != W_visible || b->style->overflow_y
-		    != W_visible) && b->node->tag != TAG_html) {
-			x0 -= b->node->scroll_x;
-			x1 -= b->node->scroll_x;
-			y0 -= b->node->scroll_y;
-			y1 -= b->node->scroll_y;
-		}
-		if (b->style != NULL && b->style->turns && !nobody(b) &&
-		    b->kind != BOX_INLINE) {
-			float m[6], x[4], y[4];
-			int i;
+		const struct style *st = b->style;
+		float dx = 0, dy = 0;
 
-			css_matrix(b->style, b->w, b->h, m, NULL);
-			for (i = 0; i < 4; i++)
-				matrix_at(m, i & 1 ? x1 : x0, i & 2 ? y1 : y0,
-				    &x[i], &y[i]);
-			x0 = fminf(fminf(x[0], x[1]), fminf(x[2], x[3]));
-			x1 = fmaxf(fmaxf(x[0], x[1]), fmaxf(x[2], x[3]));
-			y0 = fminf(fminf(y[0], y[1]), fminf(y[2], y[3]));
-			y1 = fmaxf(fmaxf(y[0], y[1]), fmaxf(y[2], y[3]));
+		for (up = was; up != NULL && up->parent != NULL && nobody(
+		    up->parent); up = up->parent)
+			;
+		if (up != NULL && up->parent == b && !nobody(b)) {
+			if (st->eye.word == W_length && st->eye.px > 0) {
+				struct view v = { 0 };
+
+				if (!turned)
+					memcpy(m, nothing, sizeof(m));
+				turned = true;
+				matrix_move(m, x, y);
+				x = y = 0;
+				eye_of(b, &v, k);
+				css_times(k, m);
+				memcpy(m, k, sizeof(m));
+			}
+			/* It's as if painted on that, if it isn't deep. */
+			for (i = 0; i < 4 && turned && !st->space; i++)
+				m[i * 4 + 2] = m[8 + i] = i == 2;
+		}
+		if (was != NULL && b->node != NULL && !b->made_up &&
+		    (st->overflow_x != W_visible || st->overflow_y !=
+		    W_visible) && b->node->tag != TAG_html) {
+			dx = -b->node->scroll_x;
+			dy = -b->node->scroll_y;
+		}
+		x += dx;
+		y += dy;
+		if (st != NULL && st->turns && !nobody(b) && b->kind !=
+		    BOX_INLINE) {
+			if (!turned)
+				memcpy(m, nothing, sizeof(m));
+			turned = true;
+			matrix_move(m, x, y);
+			x = y = 0;
+			css_matrix(st, b->w, b->h, k);
+			css_times(k, m);
+			memcpy(m, k, sizeof(m));
 		}
 		box_shift(b, &dx, &dy);
-		x0 += b->x + dx;
-		x1 += b->x + dx;
-		y0 += b->y + dy;
-		y1 += b->y + dy;
-		if (b->from == NULL && b->style != NULL && b->style->position ==
-		    W_fixed)
+		x += b->x + dx;
+		y += b->y + dy;
+		if (b->from == NULL && st != NULL && st->position == W_fixed)
 			*fixed = true;
 	}
-	r[0] = x0;
-	r[1] = y0;
-	r[2] = x1 - x0;
-	r[3] = y1 - y0;
+	if (turned) {
+		struct bundle g;
+		float all[4] = { 1e9f, 1e9f, -1e9f, -1e9f };
+
+		flatten(&g, m);
+		matrix_rect(g.m, 0, 0, r[2], r[3], all);
+		if (all[0] > all[2])
+			all[0] = all[1] = all[2] = all[3] = 0;
+		x += all[0];
+		y += all[1];
+		r[2] = all[2] - all[0];
+		r[3] = all[3] - all[1];
+	}
+	r[0] = x;
+	r[1] = y;
 	return true;
 }
 
@@ -1613,8 +1959,7 @@ layout_into(const struct layout *l, int group, float x, float y,
 	if (g->flat || x < g->clip[0] || y < g->clip[1] || x >= g->clip[2] ||
 	    y >= g->clip[3])
 		return false;
-	matrix_at(g->back, x, y, to_x, to_y);
-	return true;
+	return matrix_at(g->back, x, y, to_x, to_y);
 }
 
 void

@@ -637,7 +637,7 @@ FN(fn_rects)
 		r[2] = t->kind == ITEM_BREAK ? 0 : hit_x(t, e) - r[0];
 		r[3] = up + down;
 		for (g = t->group; g > 0; g = p->layout->groups[g - 1].outer) {
-			const float *u = p->layout->groups[g - 1].m;
+			const double *u = p->layout->groups[g - 1].m;
 			float x2, y2, x = r[0], y = r[1];
 
 			matrix_at(u, x, y, &r[0], &r[1]);

@@ -3,7 +3,7 @@
 # Pages that test themselves: their last lines must be those of the .txt file.
 # usage: sh tests/scripts.sh ./bryBrowser
 b=$1; d=$(dirname "$0"); n=0
-all="scripts moving paths canvas letters edit idb extra chat svg"
+all="scripts moving deep paths canvas letters edit idb extra chat svg"
 t=$(mktemp -d)
 one() {
 	"$b" -w 2500 -t "$d/$1.html" 2>/dev/null | sed -n '/^1 [^ ]* /,$p' > "$t/$1"

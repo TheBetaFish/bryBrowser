@@ -2,6 +2,7 @@
 /* What the values in style sheets mean, and the style that each element ends up
  * with. */
 #include "blend.h"
+#include "js.h"
 #include "css.h"
 #include "cssint.h"
 #include "font.h"
@@ -2106,7 +2107,7 @@ call_transform(struct ctx *c, const struct prop *p, struct span v)
 {
 	struct span all = v, in, one, s;
 	struct style *st = c->st;
-	struct len x, y;
+	struct len x, y, z;
 
 	(void)p;
 	st->move_x = st->move_y = px(0);
@@ -2122,11 +2123,17 @@ call_transform(struct ctx *c, const struct prop *p, struct span v)
 				css_length_in(st, c->around, one, &x);
 			if (span_next(&in, &one, ','))
 				css_length_in(st, c->around, one, &y);
+			if (span_next(&in, &one, ',') && css_length_in(st,
+			    c->around, one, &z) && z.px != 0)
+				st->turns = true;
 		} else if (span_call(s, "translateX", &in))
 			css_length_in(st, c->around, in, &x);
 		else if (span_call(s, "translateY", &in))
 			css_length_in(st, c->around, in, &y);
-		else if (!span_call(s, "translateZ", &in)) {
+		else if (span_call(s, "translateZ", &in)) {
+			if (css_length_in(st, c->around, in, &z) && z.px != 0)
+				st->turns = true;
+		} else {
 			if (memchr(s.s, '(', s.n) == NULL)
 				return false;
 			st->turns = true;
@@ -2141,15 +2148,22 @@ call_transform(struct ctx *c, const struct prop *p, struct span v)
 static bool
 call_origin(struct ctx *c, const struct prop *p, struct span v)
 {
+	struct pivot *to = (struct pivot *)((char *)c->st + p->at);
 	struct span one, two, rest = v;
+	struct len z = px(0);
 
-	(void)p;
 	if (!span_next(&rest, &one, ' '))
 		return false;
-	/* Without the third one, the depth */
-	if (span_next(&rest, &two, ' '))
+	/* The third one is the depth. */
+	if (span_next(&rest, &two, ' ')) {
 		v.n = (size_t)(two.s + two.n - v.s);
-	return place_read(c, v, &c->st->origin_x, &c->st->origin_y);
+		if (span_next(&rest, &one, ' '))
+			css_length_in(c->st, c->around, one, &z);
+	}
+	if (!place_read(c, v, &to->x, &to->y))
+		return false;
+	to->z = z;
+	return true;
 }
 
 static bool
@@ -2159,13 +2173,13 @@ call_side(struct ctx *c, const struct prop *p, struct span v)
 	return true;
 }
 
-static float
+static double
 turn_read(struct ctx *c, struct span v)
 {
 	struct value x;
 
 	return value_read(c->st, c->around, c->root_size, v, &x) &&
-	    !x.length ? x.n * 3.14159265f / 180 : 0;
+	    !x.length ? (double)x.n * M_PI / 180 : 0;
 }
 
 static float
@@ -2178,11 +2192,10 @@ factor_read(struct ctx *c, struct span v)
 	return x.length ? x.l.pct / 100 : x.n;
 }
 
-/* m times k, both by columns */
-static void
-times(float *m, const float *k)
+void
+css_times(double *m, const double *k)
 {
-	float r[16];
+	double r[16];
 	int i, j;
 
 	for (i = 0; i < 4; i++)
@@ -2197,11 +2210,11 @@ times(float *m, const float *k)
 
 /* Around the axis (x, y, z) */
 static void
-turn_by(float *m, float x, float y, float z, float by)
+turn_by(double *m, double x, double y, double z, double by)
 {
-	float len = sqrtf(x * x + y * y + z * z), s = sinf(by), c = cosf(by),
+	double len = sqrt(x * x + y * y + z * z), s = sin(by), c = cos(by),
 	    u = 1 - c;
-	float k[16] = NOTHING;
+	double k[16] = NOTHING;
 
 	if (len == 0)
 		return;
@@ -2217,16 +2230,16 @@ turn_by(float *m, float x, float y, float z, float by)
 	k[8] = x * z * u + y * s;
 	k[9] = y * z * u - x * s;
 	k[10] = z * z * u + c;
-	times(m, k);
+	css_times(m, k);
 }
 
 static void
-transform_read(struct ctx *c, struct span v, float w, float h, float *m)
+transform_read(struct ctx *c, struct span v, float w, float h, double *m)
 {
 	struct span s, in, one;
 
 	while (span_next(&v, &s, ' ')) {
-		float k[16] = NOTHING, n[16] = { 0 };
+		double k[16] = NOTHING, n[16] = { 0 };
 		struct len l;
 		int i = 0;
 
@@ -2238,38 +2251,42 @@ transform_read(struct ctx *c, struct span v, float w, float h, float *m)
 			k[0] = n[0], k[1] = n[1], k[4] = n[2], k[5] = n[3];
 			k[12] = n[4] * c->around->zoom;
 			k[13] = n[5] * c->around->zoom;
-			times(m, k);
+			css_times(m, k);
 		} else if (span_call(s, "matrix3d", &in)) {
 			while (i < 16 && span_next(&in, &one, ','))
 				n[i++] = factor_read(c, one);
-			n[12] *= c->around->zoom;
-			n[13] *= c->around->zoom;
-			if (i == 16)
-				times(m, n);
+			if (i < 16)
+				continue;
+			for (i = 0; i < 3; i++) {
+				n[12 + i] *= c->around->zoom;
+				n[3 + i * 4] /= c->around->zoom;
+			}
+			i = 16;
+			css_times(m, n);
 		} else if (span_call(s, "translate", &in) || span_call(s,
 		    "translate3d", &in) || span_call(s, "translateX", &in)) {
 			for (; i < 3 && span_next(&in, &one, ','); i++)
 				if (css_length_in(c->st, c->around, one, &l))
 					k[12 + i] = len_px(l, i == 0 ? w : i ==
 					    1 ? h : 0);
-			times(m, k);
+			css_times(m, k);
 		} else if (span_call(s, "translateY", &in) || span_call(s,
 		    "translateZ", &in)) {
 			i = lower(s.s[9]) == 'y' ? 13 : 14;
 			if (css_length_in(c->st, c->around, in, &l))
 				k[i] = len_px(l, i == 13 ? h : 0);
-			times(m, k);
+			css_times(m, k);
 		} else if (span_call(s, "scale", &in) || span_call(s,
 		    "scale3d", &in)) {
 			for (; i < 3 && span_next(&in, &one, ','); i++)
 				k[i * 5] = factor_read(c, one);
 			if (i == 1)
 				k[5] = k[0];
-			times(m, k);
+			css_times(m, k);
 		} else if (span_call(s, "scaleX", &in) || span_call(s,
 		    "scaleY", &in) || span_call(s, "scaleZ", &in)) {
 			k[(lower(s.s[5]) - 'x') * 5] = factor_read(c, in);
-			times(m, k);
+			css_times(m, k);
 		} else if (span_call(s, "rotate", &in) || span_call(s,
 		    "rotateZ", &in))
 			turn_by(m, 0, 0, 1, turn_read(c, in));
@@ -2285,32 +2302,39 @@ transform_read(struct ctx *c, struct span v, float w, float h, float *m)
 		} else if (span_call(s, "skew", &in) || span_call(s, "skewX",
 		    &in)) {
 			if (span_next(&in, &one, ','))
-				k[4] = tanf(turn_read(c, one));
+				k[4] = tan(turn_read(c, one));
 			if (span_next(&in, &one, ','))
-				k[1] = tanf(turn_read(c, one));
-			times(m, k);
+				k[1] = tan(turn_read(c, one));
+			css_times(m, k);
+		} else if (span_call(s, "perspective", &in)) {
+			if (css_length_in(c->st, c->around, in, &l) &&
+			    l.word == W_length)
+				k[11] = -1 / (double)fmaxf(l.px,
+				    c->around->zoom);
+			css_times(m, k);
 		} else if (span_call(s, "skewY", &in)) {
-			k[1] = tanf(turn_read(c, in));
-			times(m, k);
+			k[1] = tan(turn_read(c, in));
+			css_times(m, k);
 		}
 	}
 }
 
 void
-css_matrix(const struct style *st, float w, float h, float *m, float *deep)
+css_matrix(const struct style *st, float w, float h, double *m)
 {
 	struct style copy = *st;
 	struct ctx c = { .around = &last_around, .st = &copy, .root_size =
 	    root_size };
-	float k[16] = NOTHING, x = len_px(st->origin_x, w), y = len_px(
-	    st->origin_y, h);
+	double k[16] = NOTHING, x = (double)len_px(st->origin.x, w), y =
+	    (double)len_px(st->origin.y, h), z = (double)st->origin.z.px;
 	struct span one, v;
+	int i;
 
 	if (st->rotate != NULL) {
-		float n[4];
-		int i = 0;
+		double n[4];
 		struct span angle = { 0 };
 
+		i = 0;
 		v = span_of(st->rotate);
 		while (i < 4 && span_next(&v, &one, ' ')) {
 			if (span_is(one, "x") || span_is(one, "y") ||
@@ -2332,24 +2356,70 @@ css_matrix(const struct style *st, float w, float h, float *m, float *deep)
 			turn_by(k, n[0], n[1], n[2], turn_read(&c, angle));
 	}
 	if (st->scale != NULL) {
-		float by[16] = NOTHING;
-		int i = 0;
+		double by[16] = NOTHING;
 
 		v = span_of(st->scale);
-		for (; i < 3 && span_next(&v, &one, ' '); i++)
+		for (i = 0; i < 3 && span_next(&v, &one, ' '); i++)
 			by[i * 5] = factor_read(&c, one);
 		if (i == 1)
 			by[5] = by[0];
-		times(k, by);
+		css_times(k, by);
 	}
 	if (st->transform != NULL)
 		transform_read(&c, span_of(st->transform), w, h, k);
-	if (deep != NULL)
-		memcpy(deep, k, sizeof(k));
-	m[0] = k[0], m[1] = k[1], m[2] = k[4], m[3] = k[5];
-	/* What's far away isn't smaller. */
-	m[4] = k[12] + x - k[0] * x - k[4] * y;
-	m[5] = k[13] + y - k[1] * x - k[5] * y;
+	/* Around the origin */
+	for (i = 0; i < 4; i++)
+		k[12 + i] -= k[i] * x + k[4 + i] * y + k[8 + i] * z;
+	for (i = 0; i < 4; i++) {
+		k[i * 4] += k[i * 4 + 3] * x;
+		k[i * 4 + 1] += k[i * 4 + 3] * y;
+		k[i * 4 + 2] += k[i * 4 + 3] * z;
+	}
+	memcpy(m, k, sizeof(k));
+}
+
+bool
+css_turned(const char *s, double *m)
+{
+	struct style st = { .font_size = 16 };
+	struct arena a = { 0 };
+	struct surround plain = { 0, 0, 1, false, false };
+	struct ctx c = { .around = &plain, .st = &st, .root_size = 16, .a = &a };
+	bool ok = call_transform(&c, NULL, span_of(s));
+
+	if (ok) {
+		static const double k[16] = NOTHING;
+
+		memcpy(m, k, sizeof(k));
+		transform_read(&c, span_of(s), 0, 0, m);
+	}
+	arena_free(&a);
+	return ok;
+}
+
+/* As matrix(...), or matrix3d(...) if that's needed */
+void
+css_matrix_say(const double *m, float zoom, struct buf *b)
+{
+	static const char flat[6] = { 0, 1, 4, 5, 12, 13 };
+	bool deep = m[2] != 0 || m[3] != 0 || m[6] != 0 || m[7] != 0 || m[8] !=
+	    0 || m[9] != 0 || m[10] != 1 || m[11] != 0 || m[14] != 0 || m[15] !=
+	    1;
+	int i, k, many = deep ? 16 : 6;
+
+	buf_str(b, deep ? "matrix3d(" : "matrix(");
+	for (i = 0; i < many; i++) {
+		double v = m[k = deep ? i : flat[i]];
+		char s[40];
+
+		if (k >= 12 && k < 15)
+			v /= (double)zoom;
+		if (k % 4 == 3 && k != 15)
+			v *= (double)zoom;
+		buf_printf(b, "%s%s", js_num_text(fabs(v) < 1e-3 ? round(v *
+		    1e12) / 1e12 : round(v * 1e6) / 1e6, s), i < many - 1 ?
+		    ", " : ")");
+	}
 }
 
 /* translate: 10px 50% */
@@ -2830,12 +2900,17 @@ static const struct prop props[] = {
 	PARTS("-webkit-transform", call_same, "transform"),
 	TEXT("rotate", rotate),
 	TEXT("scale", scale),
-	CALL("transform-origin", origin_x, false, call_origin, NULL, false),
+	CALL("transform-origin", origin, false, call_origin, NULL, false),
+	LEN("perspective", eye, false, "none"),
+	PARTS("-webkit-perspective", call_same, "perspective"),
+	CALL("perspective-origin", eye_at, false, call_origin, NULL, false),
+	PARTS("-webkit-perspective-origin", call_same, "perspective-origin"),
 	PARTS("-webkit-transform-origin", call_same, "transform-origin"),
 	CALL("backface-visibility", one_sided, false, call_side, "hidden",
 	    false),
 	PARTS("-webkit-backface-visibility", call_same, "backface-visibility"),
 	CALL("transform-style", deep, false, call_side, "preserve-3d", false),
+	PARTS("-webkit-transform-style", call_same, "transform-style"),
 	TEXT("transition-property", trans_props),
 	TEXT("transition-duration", trans_times),
 	TEXT("transition-delay", trans_waits),
@@ -2979,8 +3054,11 @@ first_make(void)
 	s->letter = word_len(W_normal);
 	s->move_x = s->move_y = s->also_x = s->also_y = px(0);
 	s->spacing_x = s->spacing_y = px(0);
-	s->origin_x = s->origin_y = (struct len){ .pct = 50, .word =
+	s->origin.x = s->origin.y = (struct len){ .pct = 50, .word =
 	    W_length };
+	s->origin.z = px(0);
+	s->eye_at = s->origin;
+	s->eye = word_len(W_none);
 }
 
 /* What isn't handed down is as it was in the beginning. */
@@ -3028,8 +3106,6 @@ set_from(struct ctx *c, const struct prop *p, const struct style *from)
 			c->st->family = from->family;
 		} else if (p->call == call_font_weight)
 			c->st->bold = from->bold;
-		else if (p->call == call_origin)
-			c->st->origin_y = from->origin_y;
 		else if (p->call == call_transform) {
 			c->st->move_y = from->move_y;
 			c->st->transform = from->transform;
@@ -3496,7 +3572,7 @@ old_ways(struct ctx *c, const struct node *n)
 
 	/* In a picture, things turn around its corner. */
 	if (n->space == SPACE_SVG && t != TAG_svg) {
-		c->st->origin_x = c->st->origin_y = px(0);
+		c->st->origin.x = c->st->origin.y = px(0);
 		return;
 	}
 	if (n->nattrs == 0 && !cell && t != TAG_li)
@@ -4563,15 +4639,20 @@ css_value(const struct style *st, const char *name, float zoom,
 		buf_str(b, st->transform != NULL ? st->transform : "none");
 	else if (p->call == call_origin || p->call == call_translate) {
 		bool o = p->call == call_origin;
+		const struct pivot *spot = o ? at : NULL;
 
 		if (!o && st->also_x.px == 0 && st->also_x.pct == 0 &&
 		    st->also_y.px == 0 && st->also_y.pct == 0) {
 			buf_str(b, "none");
 			return true;
 		}
-		len_say(b, o ? st->origin_x : st->also_x, zoom);
+		len_say(b, o ? spot->x : st->also_x, zoom);
 		buf_char(b, ' ');
-		len_say(b, o ? st->origin_y : st->also_y, zoom);
+		len_say(b, o ? spot->y : st->also_y, zoom);
+		if (o && spot->z.px != 0) {
+			buf_char(b, ' ');
+			len_say(b, spot->z, zoom);
+		}
 	} else if (p->call == call_side)
 		buf_str(b, *(const bool *)at ? p->words : p->words[0] == 'h' ?
 		    "visible" : "flat");
@@ -4625,8 +4706,8 @@ css_weight(int i)
 	if (p->handed_down && !(p->kind == K_COLOR && p->early) && p->at !=
 	    offsetof(struct style, visibility))
 		return 2;
-	return p->kind == K_COLOR || p->call == call_opacity || p->call ==
-	    call_transform || p->call == call_translate || p->call ==
+	return p->kind == K_COLOR || p->call == call_opacity || p->at ==
+	    offsetof(struct style, eye) || p->call == call_transform || p->call == call_translate || p->call ==
 	    call_origin || p->call == call_shadow || p->call == call_z ||
 	    (p->kind == K_TEXT && p->at != offsetof(struct style,
 	    grid_columns) && p->at != offsetof(struct style, grid_rows) &&
@@ -4920,9 +5001,13 @@ mix(struct ctx *c, int i, const struct style *a, const struct style *b,
 	if (p->call == call_translate)
 		return len_mix(a->also_x, b->also_x, t, &st->also_x) &&
 		    len_mix(a->also_y, b->also_y, t, &st->also_y);
-	if (p->call == call_origin)
-		return len_mix(a->origin_x, b->origin_x, t, &st->origin_x) &&
-		    len_mix(a->origin_y, b->origin_y, t, &st->origin_y);
+	if (p->call == call_origin) {
+		const struct pivot *q = x, *r = y;
+		struct pivot *o = to;
+
+		return len_mix(q->x, r->x, t, &o->x) && len_mix(q->y, r->y, t,
+		    &o->y) && len_mix(q->z, r->z, t, &o->z);
+	}
 	if (p->call == call_z) {
 		if (a->z_auto || b->z_auto)
 			return false;
@@ -4989,18 +5074,15 @@ mix(struct ctx *c, int i, const struct style *a, const struct style *b,
 		/* Different ones: by what they come to */
 		struct style l = { .transform = s, .font_size = a->font_size },
 		    r = { .transform = u, .font_size = b->font_size };
-		float m[6], n[6];
+		double m[16], n[16];
 		int k;
 
-		css_matrix(&l, 0, 0, m, NULL);
-		css_matrix(&r, 0, 0, n, NULL);
-		for (k = 0; k < 6; k++)
-			m[k] += (n[k] - m[k]) * t;
+		css_matrix(&l, 0, 0, m);
+		css_matrix(&r, 0, 0, n);
+		for (k = 0; k < 16; k++)
+			m[k] += (n[k] - m[k]) * (double)t;
 		buf_free(&out);
-		buf_printf(&out, "matrix(%.5f,%.5f,%.5f,%.5f,%.5f,%.5f)",
-		    (double)m[0], (double)m[1], (double)m[2], (double)m[3],
-		    (double)(m[4] / last_around.zoom), (double)(m[5] /
-		    last_around.zoom));
+		css_matrix_say(m, last_around.zoom, &out);
 		ok = true;
 	}
 	if (ok)
@@ -5090,7 +5172,11 @@ css_settle(struct style *s)
 	s->turns = s->turns || s->rotate != NULL || s->scale != NULL;
 	if (s->turns)
 		s->move_x = s->move_y = px(0);
-	s->stacks = s->turns || s->transform != NULL || s->filter != NULL ||
+	s->space = s->deep && s->opacity >= 1 && s->filter == NULL &&
+	    s->clip_path == NULL && s->mask_image == NULL && s->mix ==
+	    BLEND_NOT && s->overflow_x == W_visible && s->overflow_y ==
+	    W_visible && !names(s->isolation, "isolate");
+	s->stacks = s->turns || s->deep || s->eye.word == W_length || s->transform != NULL || s->filter != NULL ||
 	    s->clip_path != NULL || s->mask_image != NULL || s->opacity < 1 ||
 	    names(s->isolation, "isolate") ||
 	    names(s->will_change, "transform opacity filter position top") ||

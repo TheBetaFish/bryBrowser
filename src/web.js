@@ -2264,83 +2264,205 @@ const CAPS = ['butt', 'round', 'square'], JOINS = ['miter', 'round', 'bevel'],
 	ALIGNS = ['start', 'end', 'center', 'left', 'right'],
 	BASES = ['alphabetic', 'top', 'hanging', 'middle', 'ideographic',
 		'bottom'];
+// 16 numbers by columns; a to f are those that matter if nothing is deep.
+const FLAT = [0, 1, 4, 5, 12, 13], NOT_TURNED = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0,
+	1, 0, 0, 0, 0, 1];
+const times = (p, q) => {
+	const r = [];
+	for (let i = 0; i < 16; i += 4)
+		for (let k = 0; k < 4; k++)
+			r.push(p[k] * q[i] + p[4 + k] * q[i + 1] + p[8 + k] *
+				q[i + 2] + p[12 + k] * q[i + 3]);
+	return r;
+};
+const RAD = Math.PI / 180;
 class DOMMatrix {
-	constructor(v = [1, 0, 0, 1, 0, 0]) {
-		if (typeof v === 'string')
-			v = /^matrix\((.*)\)$/.exec(v.trim())?.[1].split(',')
-				.map(Number) ?? [1, 0, 0, 1, 0, 0];
-		v = list(v, Number);
-		if (v.length === 16)
-			v = [v[0], v[1], v[4], v[5], v[12], v[13]];
-		if (v.length !== 6)
+	#m;
+	#flat = true;
+	constructor(v) {
+		if (typeof v === 'string') {
+			const m = $.turned(v.trim() || 'none');
+			if (!m)
+				throw new DOMException(`"${v}" is no transform.`,
+					'SyntaxError');
+			v = m.split(',').map(Number);
+			if (v.every((k, i) => FLAT.includes(i) || k ===
+				NOT_TURNED[i]))
+				v = FLAT.map(k => v[k]);
+		}
+		v = v === undefined ? NOT_TURNED : list(v, Number);
+		if (v.length !== 6 && v.length !== 16)
 			throw new TypeError('It needs 6 or 16 numbers.');
-		[this.a, this.b, this.c, this.d, this.e, this.f] = v;
+		this.#flat = v.length === 6 || v === NOT_TURNED;
+		this.#m = [...NOT_TURNED];
+		if (v.length === 6)
+			FLAT.forEach((k, i) => { this.#m[k] = v[i]; });
+		else
+			this.#m = [...v];
+	}
+	static #of(m, flat) {
+		const r = new this();
+		r.#m = m;
+		r.#flat = flat;
+		return r;
 	}
 	static fromMatrix(o = {}) {
-		return new this([o.a ?? o.m11 ?? 1, o.b ?? o.m12 ?? 0, o.c ??
-			o.m21 ?? 0, o.d ?? o.m22 ?? 1, o.e ?? o.m41 ?? 0, o.f ??
-			o.m42 ?? 0]);
+		if (#m in o)
+			return DOMMatrix.#of([...o.#m], o.#flat);
+		const m = [...NOT_TURNED];
+		let flat = o.is2D ?? true;
+		for (let i = 0; i < 16; i++) {
+			const k = 'm' + ((i >> 2) + 1) + (i % 4 + 1);
+			m[i] = +(o[k] ?? m[i]);
+			if (!FLAT.includes(i) && m[i] !== NOT_TURNED[i])
+				flat = false;
+		}
+		FLAT.forEach((k, i) => { m[k] = +(o['abcdef'[i]] ?? m[k]); });
+		return DOMMatrix.#of(m, flat);
 	}
 	static fromFloat32Array(v) { return new this(v); }
 	static fromFloat64Array(v) { return new this(v); }
-	get is2D() { return true; }
-	get isIdentity() { return this.a === 1 && this.b === 0 && this.c === 0
-		&& this.d === 1 && this.e === 0 && this.f === 0; }
-	get _all() { return [this.a, this.b, this.c, this.d, this.e, this.f]; }
+	get is2D() { return this.#flat; }
+	get isIdentity() { return this.#m.every((v, i) => v === NOT_TURNED[i]); }
+	get _all() { return FLAT.map(k => this.#m[k]); }
+	_at(i) { return this.#m[i]; }
+	_put(i, v) {
+		this.#m[i] = +v;
+		if (!FLAT.includes(i) && +v !== NOT_TURNED[i])
+			this.#flat = false;
+	}
+	_same(o) {
+		this.#m = o.#m;
+		this.#flat = o.#flat;
+		return this;
+	}
 	multiply(o) {
 		o = DOMMatrix.fromMatrix(o);
-		const { a, b, c, d, e, f } = this;
-		return new DOMMatrix([a * o.a + c * o.b, b * o.a + d * o.b, a *
-			o.c + c * o.d, b * o.c + d * o.d, a * o.e + c * o.f + e,
-			b * o.e + d * o.f + f]);
+		return DOMMatrix.#of(times(this.#m, o.#m), this.#flat &&
+			o.#flat);
 	}
-	translate(x = 0, y = 0) {
-		return this.multiply({ e: x, f: y });
+	#by(m, flat) {
+		return DOMMatrix.#of(times(this.#m, m), this.#flat && flat);
 	}
-	scale(x = 1, y = x, z, ox = 0, oy = 0) {
-		return this.translate(ox, oy).multiply({ a: x, d: y })
-			.translate(-ox, -oy);
+	translate(x = 0, y = 0, z = 0) {
+		return this.#by([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, +x, +y, +z,
+			1], !z);
 	}
+	scale(x = 1, y = x, z = 1, ox = 0, oy = 0, oz = 0) {
+		return this.translate(ox, oy, oz).#by([+x, 0, 0, 0, 0, +y, 0, 0,
+			0, 0, +z, 0, 0, 0, 0, 1], z === 1 && !oz).translate(
+			-ox, -oy, -oz);
+	}
+	scale3d(v = 1, ox = 0, oy = 0, oz = 0) {
+		return this.scale(v, v, v, ox, oy, oz);
+	}
+	scaleNonUniform(x = 1, y = 1) { return this.scale(x, y); }
 	rotate(x = 0, y, z) {
-		const r = (z ?? x) * Math.PI / 180, s = Math.sin(r),
-			c = Math.cos(r);
-		return this.multiply({ a: c, b: s, c: -s, d: c });
+		if (y === undefined && z === undefined)
+			[x, y, z] = [0, 0, x];
+		let r = this;
+		if (z)
+			r = r.rotateAxisAngle(0, 0, 1, z);
+		if (y)
+			r = r.rotateAxisAngle(0, 1, 0, y);
+		return x || r === this ? r.rotateAxisAngle(1, 0, 0, x ?? 0) : r;
 	}
-	skewX(x = 0) { return this.multiply({ c: Math.tan(x * Math.PI / 180) }); }
-	skewY(x = 0) { return this.multiply({ b: Math.tan(x * Math.PI / 180) }); }
+	rotateFromVector(x = 0, y = 0) {
+		return this.rotate(Math.atan2(y, x) / RAD);
+	}
+	rotateAxisAngle(x = 0, y = 0, z = 0, by = 0) {
+		const n = Math.hypot(x, y, z), s = Math.sin(by * RAD), c =
+			Math.cos(by * RAD), u = 1 - c;
+		if (!n)
+			return DOMMatrix.fromMatrix(this);
+		x /= n;
+		y /= n;
+		z /= n;
+		return this.#by([x * x * u + c, y * x * u + z * s, z * x * u - y
+			* s, 0, x * y * u - z * s, y * y * u + c, z * y * u + x
+			* s, 0, x * z * u + y * s, y * z * u - x * s, z * z * u
+			+ c, 0, 0, 0, 0, 1], (!x && !y) || !by);
+	}
+	skewX(x = 0) {
+		return this.multiply({ c: Math.tan(x * RAD) });
+	}
+	skewY(x = 0) {
+		return this.multiply({ b: Math.tan(x * RAD) });
+	}
 	flipX() { return this.multiply({ a: -1 }); }
 	flipY() { return this.multiply({ d: -1 }); }
 	inverse() {
-		const { a, b, c, d, e, f } = this, k = a * d - b * c;
-		return new DOMMatrix(k ? [d / k, -b / k, -c / k, a / k, (c * f -
-			d * e) / k, (b * e - a * f) / k] : AP.fill.call(Array(
-			6), NaN));
+		// Make it into one that does nothing, and do the same to that.
+		const m = [...this.#m], r = [...NOT_TURNED];
+		for (let c = 0; c < 4; c++) {
+			let best = c;
+			for (let k = c + 1; k < 4; k++)
+				if (Math.abs(m[k * 4 + c]) > Math.abs(m[best * 4
+					+ c]))
+					best = k;
+			const by = m[best * 4 + c];
+			if (!by || by !== by)
+				return DOMMatrix.#of(Array(16).fill(NaN), false);
+			for (let i = 0; i < 4; i++) {
+				for (const a of [m, r]) {
+					const had = a[c * 4 + i];
+					a[c * 4 + i] = a[best * 4 + i] / by;
+					if (best !== c)
+						a[best * 4 + i] = had;
+				}
+			}
+			for (let k = 0; k < 4; k++) {
+				const f = m[k * 4 + c];
+				if (k === c || !f)
+					continue;
+				for (let i = 0; i < 4; i++) {
+					m[k * 4 + i] -= f * m[c * 4 + i];
+					r[k * 4 + i] -= f * r[c * 4 + i];
+				}
+			}
+		}
+		return DOMMatrix.#of(r.map(v => v + 0), this.#flat);
 	}
 	transformPoint({ x = 0, y = 0, z = 0, w = 1 } = {}) {
-		return new DOMPoint(this.a * x + this.c * y + this.e * w, this.b
-			* x + this.d * y + this.f * w, z, w);
+		const m = this.#m;
+		return new DOMPoint(...[0, 1, 2, 3].map(k => m[k] * x + m[4 + k]
+			* y + m[8 + k] * z + m[12 + k] * w));
 	}
-	toFloat32Array() { return new Float32Array(this._wide); }
-	toFloat64Array() { return new Float64Array(this._wide); }
-	get _wide() { return [this.a, this.b, 0, 0, this.c, this.d, 0, 0, 0, 0,
-		1, 0, this.e, this.f, 0, 1]; }
-	toString() { return `matrix(${this._all.join(', ')})`; }
-	toJSON() { return { a: this.a, b: this.b, c: this.c, d: this.d, e:
-		this.e, f: this.f, is2D: true, isIdentity: this.isIdentity }; }
+	setMatrixValue(v) { return this._same(new DOMMatrix(`${v}`)); }
+	toFloat32Array() { return new Float32Array(this.#m); }
+	toFloat64Array() { return new Float64Array(this.#m); }
+	toString() {
+		return this.#flat ? `matrix(${this._all.join(', ')})` :
+			`matrix3d(${this.#m.join(', ')})`;
+	}
+	toJSON() {
+		const o = {};
+		for (const k of [...'abcdef'])
+			o[k] = this[k];
+		for (let i = 0; i < 16; i++)
+			o['m' + ((i >> 2) + 1) + (i % 4 + 1)] = this.#m[i];
+		o.is2D = this.is2D;
+		o.isIdentity = this.isIdentity;
+		return o;
+	}
 }
-for (const k of ['multiply', 'translate', 'scale', 'rotate', 'skewX', 'skewY'])
+for (const k of ['multiply', 'translate', 'scale', 'scale3d', 'rotate',
+	'rotateFromVector', 'rotateAxisAngle', 'skewX', 'skewY'])
 	hidden(DOMMatrix.prototype, k + 'Self', function (...a) {
-		return assign(this, { ...this[k](...a) });
+		return this._same(this[k](...a));
 	});
-hidden(DOMMatrix.prototype, 'invertSelf', function () {
-	return assign(this, { ...this.inverse() });
+hidden(DOMMatrix.prototype, 'preMultiplySelf', function (o) {
+	return this._same(DOMMatrix.fromMatrix(o).multiply(this));
 });
-[['m11', 'a'], ['m12', 'b'], ['m21', 'c'], ['m22', 'd'], ['m41', 'e'], ['m42',
-	'f']].forEach(([k, n]) => get(DOMMatrix.prototype, k, function () {
-	return this[n];
-}, function (v) { this[n] = v; }));
-[13, 14, 23, 24, 31, 32, 33, 34, 43, 44].forEach(k => get(DOMMatrix.prototype,
-	'm' + k, () => +(k === 33 || k === 44)));
+hidden(DOMMatrix.prototype, 'invertSelf', function () {
+	return this._same(this.inverse());
+});
+const matrixPart = (name, i) => get(DOMMatrix.prototype, name, function () {
+	return this._at(i);
+}, function (v) { this._put(i, v); });
+FLAT.forEach((k, i) => matrixPart('abcdef'[i], k));
+for (let i = 0; i < 16; i++)
+	matrixPart('m' + ((i >> 2) + 1) + (i % 4 + 1), i);
 
 // What makes a path is the same for a Path2D, which keeps it for later.
 const PATHS = {

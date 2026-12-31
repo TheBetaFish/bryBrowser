@@ -79,6 +79,10 @@ struct len {
 enum { TOP, RIGHT, BOTTOM, LEFT };
 enum { DECO_UNDER = 1, DECO_OVER = 2, DECO_THROUGH = 4 };
 
+struct pivot {
+	struct len x, y, z;
+};
+
 struct vars;
 
 enum { COLOR_CURRENT = 0x00c0c0c1 };
@@ -130,6 +134,7 @@ struct style {
 	bool stacks;		/* what's in it is one thing for the others */
 	uint8_t mix;		/* mix-blend-mode, from blend.h */
 	bool one_sided, deep;	/* backface-visibility, transform-style */
+	bool space;		/* it's deep, and nothing makes it flat */
 	struct len line_height, valign_by;
 	struct len margin[4], padding[4], inset[4], radius[4];
 	struct len radius_down[4];	/* if the corners aren't circles */
@@ -138,7 +143,9 @@ struct style {
 	struct len basis, gap_row, gap_column, indent, letter;
 	struct len move_x, move_y;	/* transform, if it only moves things */
 	struct len also_x, also_y;	/* translate */
-	struct len origin_x, origin_y;	/* what it turns around */
+	struct pivot origin;	/* what it turns around */
+	struct len eye;		/* perspective: how far away one looks from */
+	struct pivot eye_at;
 	struct len spacing_x, spacing_y;
 	/* From here on there are addresses. */
 	const char *transform, *rotate, *scale, *filter, *clip_path;
@@ -173,11 +180,14 @@ struct style {
 					 * be otherwise */
 };
 
-/* A turned, scaled... box: where a point (x, y) of it goes, as { a, b, c, d,
- * e, f } like in CSS, around its top left corner. The depth is for things that
- * have a back: 16 numbers, or NULL. */
-void css_matrix(const struct style *st, float w, float h, float *m,
-    float *deep);
+/* A turned, scaled... box: where a point (x, y, z) of it goes, as 16 numbers by
+ * columns like in matrix3d(), around its top left corner */
+void css_matrix(const struct style *st, float w, float h, double *m);
+/* For a transform by itself. False if it isn't one */
+bool css_turned(const char *s, double *m);
+void css_matrix_say(const double *m, float zoom, struct buf *b);
+/* m times k */
+void css_times(double *m, const double *k);
 
 struct sheet;
 

@@ -25,6 +25,13 @@ aside { position: fixed; right: 8px; top: 70px; width: 170px; height: 220px;
 .half { opacity: 0.6 }
 .moved { transform: translateX(12.4px) }
 input, textarea { width: 200px }
+.scene { perspective: 300px; height: 120px; position: relative }
+.scene div { position: absolute; left: 90px; top: 20px; width: 80px;
+	height: 80px }
+.cube { transform-style: preserve-3d; transform: rotateX(-20deg)
+	rotateY(50deg) }
+.cube div { left: 0; top: 0; background: #8cf; overflow: auto }
+.cube div + div { background: #fc8c }
 .oval { overflow: auto; height: 110px; width: 300px; border-radius: 50%;
 	border: 5px solid #a53; background: #fff; margin: 8px }
 .oval p { background: #bdf; border-radius: 20px / 9px; overflow: hidden }
@@ -189,6 +196,12 @@ the all lazy there it jumps</div>
 <ul><li>it all it all<li>small old lazy dog at</ul><input value="words">
 <textarea>quick nobody brown quick small fox them them and lazy lazy houses at
 the brown the river over over a</textarea>
+<div class=scene><div class=cube>
+<div style="transform: translateZ(40px)">a river sees the small brown dog and
+it jumps over the houses</div>
+<div style="transform: rotateY(90deg) translateZ(40px)">nobody there</div>
+<div style="transform: rotateX(90deg) translateZ(40px)"><i>on</i> top</div>
+</div></div>
 <div class=oval><p>quick river and houses seven the dog nobody there</p>
 <p>lazy fox sees a small rain over them while it jumps</p><p>brown at all on
 near the old quick river dog</p><p>nobody there and them over seven</p></div>

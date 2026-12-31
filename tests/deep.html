@@ -1,0 +1,70 @@
+<!doctype html>
+<title>Turned in space</title>
+<style>
+body { margin: 10px; font: 10px sans-serif }
+.s { perspective: 500px; width: 200px; height: 200px; position: absolute;
+	left: 20px; top: 20px }
+.c { width: 120px; height: 120px; position: absolute; left: 40px; top: 40px;
+	transform-style: preserve-3d; transform: rotateX(-25deg)
+	rotateY(35deg) }
+.c div { position: absolute; width: 120px; height: 120px }
+.f1 { background: #d33; transform: translateZ(60px) }
+.f2 { background: #3a3; transform: rotateY(90deg) translateZ(60px) }
+.f3 { background: #33d; transform: rotateY(180deg) translateZ(60px) }
+.f4 { background: #a3a; transform: rotateY(-90deg) translateZ(60px) }
+.f5 { background: #aa3; transform: rotateX(90deg) translateZ(60px) }
+.f6 { background: #3aa; transform: rotateX(-90deg) translateZ(60px) }
+.card div { backface-visibility: hidden }
+</style>
+<div class=s><div class=c id=a><div class=f1></div><div class=f2></div><div
+class=f3></div><div class=f4></div><div class=f5></div><div
+class=f6></div></div></div>
+<div class=s style="left: 300px; perspective-origin: 0 100%"><div class=c id=b
+style="transform: rotateY(200deg)"><div class=f3></div><div class=f1
+></div></div></div>
+<div class=s style="left: 580px"><div class="c card" id=k style="transform:
+rotateY(150deg)"><div class=f1 style="transform: none"></div><div class=f3
+style="transform: rotateY(180deg)"></div></div></div>
+<div class=s style="top: 280px"><div class=c id=o style="overflow: hidden"><div
+class=f1></div></div></div>
+<pre id=out style="position: absolute; top: 600px"></pre>
+<script>
+let n = 0, text = '';
+const say = v => { text += `${++n} ${v}\n`; };
+const f = v => Math.round(v * 10) / 10 + 0;
+const nums = s => s.replace(/-?[\d.]+(e-?\d+)?/g, x => f(+x));
+onload = () => {
+	for (const e of document.querySelectorAll('.s, .s *')) {
+		const r = e.getBoundingClientRect();
+		say([r.x, r.y, r.width, r.height].map(f).join(' '));
+	}
+	for (const id of 'abko') {
+		const c = getComputedStyle(document.getElementById(id));
+		say(nums(c.transform) + ' ' + c.transformStyle + ' ' +
+			c.transformOrigin);
+	}
+	const s = getComputedStyle(document.querySelectorAll('.s')[1]);
+	say(s.perspective + ' ' + s.perspectiveOrigin);
+	const at = (x, y) => document.elementFromPoint(x, y)?.className;
+	say([at(140, 170), at(60, 130), at(140, 70), at(400, 120), at(680, 120),
+		at(120, 380), at(500, 300) ?? 'none'].join(' '));
+	const m = (k) => say([...k.toFloat64Array()].map(f) + ' ' + k.is2D);
+	m(new DOMMatrix('rotateX(30deg) translate3d(5px, 6px, 7px) ' +
+		'perspective(100px)'));
+	m(new DOMMatrix('matrix(1, 2, 3, 4, 5, 6)').inverse());
+	m(new DOMMatrix().rotate(10, 20, 30).scale(2, 3, 4).translate(1, 2, 3)
+		.inverse());
+	m(new DOMMatrix([1, 2, 3, 4, 5, 6]).skewX(20).rotateAxisAngle(1, 2, 3,
+		40));
+	say(new DOMMatrix('translateZ(3px)'));
+	const p = new DOMMatrix('perspective(100px) rotateY(40deg)')
+		.transformPoint({ x: 10, y: 20, z: 3 });
+	say([p.x, p.y, p.z, p.w].map(f));
+	try {
+		new DOMMatrix('nothing like it');
+	} catch (e) {
+		say(e.name);
+	}
+	out.textContent = text;
+};
+</script>

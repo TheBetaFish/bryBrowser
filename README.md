@@ -19,7 +19,7 @@ It isn't built on WebKit, Chromium or Firefox. All of this is its own code:
 - things that move: transitions, animations, turning, scaling, blur and clipping
 - layout: blocks, lines, floats, tables, flexbox, grid, things placed freely, and
   things that stick
-- pictures: PNG, JPEG, GIF, WebP and SVG, moving ones too
+- pictures: PNG, JPEG, GIF, WebP, BMP, ICO and SVG, moving ones too
 - forms, tabs, bookmarks, history, downloads, search on the page, zoom, dark
   pages, selecting and copying
 - saved passwords, private windows, blocking ads, and printing, also into PDF
@@ -156,6 +156,6 @@ gone when you close it. The sites and your network still see that you were there
 - For scripts: WebGL, WebAssembly, and service workers. A `var` that's new in an
   `eval()` is a global one. What scripts do often is compiled only on amd64;
   on other processors everything is interpreted.
-- CSS: turning in 3D, and right-to-left text
+- CSS: right-to-left text; things in 3D that go through each other aren't cut
 - Frames aren't printed, and neither is what has to be scrolled inside of a page
 - In what pages let you edit: input methods for other scripts, and dragging text

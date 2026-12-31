@@ -93,7 +93,9 @@ struct bundle {
 	struct box *box;
 	int outer;		/* + 1, or 0 */
 	bool fixed, flat;	/* flat: there's nothing to see of it */
-	float m[6], back[6];	/* from inside to outside, and back */
+	double m[9], back[9];	/* from inside to outside, and back */
+	float corner[4][3];	/* outside, with how near they are */
+	int space;		/* + 1: the group it shares its depth with */
 	float clip[4];		/* outside */
 	float x, y, w, h;	/* the box, inside */
 	float opacity;
@@ -139,7 +141,14 @@ bool layout_rect(const struct node *n, float *r, bool *fixed);
 /* Where a point of the page is in what a group shows. False if it's cut off */
 bool layout_into(const struct layout *l, int group, float x, float y,
     float scroll_x, float scroll_y, float *to_x, float *to_y);
-void matrix_at(const float *m, float x, float y, float *to_x, float *to_y);
+/* m is { a, b, c, d, e, f } like in CSS, and three more that say how far away it
+ * is. False if it's behind the one who looks. */
+bool matrix_at(const double *m, float x, float y, float *to_x, float *to_y);
+/* Make r = { left, top, right, bottom } large enough for where that goes */
+void matrix_rect(const double *m, float x0, float y0, float x1, float y1,
+    float *r);
+/* How much larger it gets around there, at most */
+float matrix_grows(const double *m, float x, float y);
 void layout_free(struct layout *l);
 /* For each byte of a text as it's shown, and its end: which one of the
  * document it's from. free() it; NULL if that has changed meanwhile */
