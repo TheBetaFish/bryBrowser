@@ -15,4 +15,7 @@
 /tests/keep
 /tests/shelf
 /tests/ads
+/tests/seen
+/seen.is.ppm
+/seen.not.ppm
 /tests/pack

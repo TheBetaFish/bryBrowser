@@ -17,6 +17,7 @@ struct picture {
 	int loops;		/* 0 is forever */
 	struct svg *svg;	/* drawn at the size that's needed */
 	bool no_size;		/* an SVG that doesn't say how big it is */
+	uint64_t id;		/* from seen.c: addresses can come again */
 	/* The last one that was scaled */
 	uint32_t *scaled;
 	int scaled_w, scaled_h, scaled_frame;

@@ -171,7 +171,7 @@ as_page(const char *data, size_t n)
 	im.w = im.stride = 320;
 	im.h = 400;
 	im.px = calloc((size_t)im.w * (size_t)im.h, 4);
-	page_draw(p, &im, true, true, &places);
+	page_draw(p, &im, true, true, &places, NULL, NULL);
 	wire_empty(&to);
 	page_scroll(p, 0, (float)roll(3000));
 	for (i = 0; i < 5; i++) {
@@ -186,7 +186,7 @@ as_page(const char *data, size_t n)
 		page_ready(p, now_ms() + 1000 * i);
 	}
 	page_find(p, "a");
-	page_draw(p, &im, true, true, &places);
+	page_draw(p, &im, true, true, &places, NULL, NULL);
 	if (roll(6) == 0 && p->doc != NULL) {
 		struct paper paper = { 200 + (float)roll(300), 200 + (float)
 		    roll(300), roll(2) == 0 };
@@ -196,7 +196,7 @@ as_page(const char *data, size_t n)
 		if (p->layout == NULL || p->layout->h < 10 * p->h)
 			print_do(p, &paper, no_paper);
 		print_end(p);
-		page_draw(p, &im, true, true, &places);
+		page_draw(p, &im, true, true, &places, NULL, NULL);
 	}
 	wire_empty(&to);
 	free(im.px);

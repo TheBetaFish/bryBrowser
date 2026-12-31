@@ -8,6 +8,7 @@
 #include "net.h"
 #include "paint.h"
 #include "picture.h"
+#include "seen.h"
 #include "motion.h"
 
 /* A picture, a style sheet or a font. It's kept for a while after it was used. */
@@ -115,6 +116,7 @@ struct page {
 	int refreshed;
 
 	float zoom, w, h, x, y;	/* the window's part, and where it's at */
+	struct seen *seen;	/* what the last picture was made of */
 	float wide, bar;	/* that and the scroll bar; how wide that is */
 	bool barred;		/* there is one now */
 	char *want;		/* the #part to go to */
@@ -193,8 +195,10 @@ void page_size(struct page *p, float w, float h, float zoom);
 void page_scroll(struct page *p, float x, float y);	/* to there */
 void page_to(struct page *p, const char *frag);
 /* Where frames are seen, if places isn't NULL */
-void page_draw(struct page *p, struct image *im, bool cursor, bool focused,
-    struct places *places);
+/* With "at": only what's different from "was", see seen.h. False if nothing
+ * is. Then that says which part is. */
+bool page_draw(struct page *p, struct image *im, bool cursor, bool focused,
+    struct places *places, const struct image *was, int *at);
 struct sight page_sight(struct page *p);
 bool page_edits(const struct page *p);	/* the focus is on what's edited */
 void page_find(struct page *p, const char *what);

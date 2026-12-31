@@ -368,8 +368,8 @@ rect(struct image *im, float x, float y, float w, float h, uint32_t color)
 {
 	struct bde_image to = { im->px, im->w, im->h, im->stride };
 
-	bde_fill(&to, (int)roundf(x), (int)roundf(y), (int)roundf(w),
-	    (int)roundf(h), color);
+	bde_fill(&to, (int)whole(x), (int)whole(y), (int)whole(w),
+	    (int)whole(h), color);
 }
 
 void

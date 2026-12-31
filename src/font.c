@@ -311,8 +311,8 @@ page_draw_one(struct image *im, const struct glyph_of *g, float size, float x,
 {
 	static struct cut cache[4096];
 	struct cut one = { 0 }, *c;
-	float left = floorf(x + 0.125f);
-	int shift = (int)((x + 0.125f - left) * 4), i, k, px, py;
+	float left = floorf(x + 0.129f);
+	int shift = (int)((x + 0.129f - left) * 4), i, k, px, py;
 	uint32_t p = premultiply(color);
 	unsigned id = typeface_id(g->font);
 
@@ -327,7 +327,7 @@ page_draw_one(struct image *im, const struct glyph_of *g, float size, float x,
 	    c->shift != shift || c->how != (g->bold | g->slant << 1))
 		cut_make(c, g, size, shift);
 	px = (int)left + c->x;
-	py = (int)roundf(y) + c->y;
+	py = (int)whole(y) + c->y;
 	for (k = py < 0 ? -py : 0; k < c->h && py + k < im->h; k++) {
 		uint32_t *row = im->px + (size_t)(py + k) * (size_t)im->stride +
 		    px;
@@ -426,7 +426,7 @@ upright(struct image *im, float x, float y, const char *s, int n,
 	int size = size_of(st), style = style_of(st), shape;
 	float more = st->letter.word == W_length ? st->letter.px : 0;
 	struct buf b = { 0 };
-	int py = (int)roundf(y);
+	int py = (int)whole(y);
 
 	while (s < end) {
 		float w = 0, one;
@@ -455,7 +455,7 @@ upright(struct image *im, float x, float y, const char *s, int n,
 				break;
 		}
 		if (b.n > 0 && x < (float)im->w)
-			bde_text(&to, (int)roundf(x), py, b.p, size, style,
+			bde_text(&to, (int)whole(x), py, b.p, size, style,
 			    color);
 		x += w;
 	}
@@ -487,11 +487,11 @@ own_draw(struct image *im, float x, float y, const char *s, int n,
 	t = (struct image){ xcalloc((size_t)w * (size_t)h, 4), w, h, w };
 	upright(&t, (float)(size / 4), (float)up, s, n, st, color);
 	for (i = 0; i < h; i++) {
-		int ty = (int)roundf(y) - up + i;
+		int ty = (int)whole(y) - up + i;
 		float push = (float)(up - i) * 0.2f - (float)size * 0.06f;
-		int whole = (int)floorf(push);
-		unsigned part = (unsigned)((push - (float)whole) * 256);
-		int tx = (int)roundf(x) - size / 4 + whole;
+		int full = (int)floorf(push);
+		unsigned part = (unsigned)((push - (float)full) * 256);
+		int tx = (int)whole(x) - size / 4 + full;
 		uint32_t before = 0;
 
 		if (ty < 0 || ty >= im->h)

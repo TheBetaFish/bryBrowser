@@ -130,6 +130,8 @@ extern struct tabs {
 	struct request *given;	/* the file that the browser was started with */
 	int64_t acted;		/* the last click or key in a page */
 	bool changed;		/* there's something else to draw */
+	bool some;		/* only a part of the page is new: */
+	int part[4];		/* left, top, right, bottom */
 	bool moved;		/* the pointer may be another one */
 	bool told_open;
 	void (*notice)(const char *text);

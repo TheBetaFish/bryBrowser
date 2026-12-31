@@ -1,0 +1,183 @@
+<!doctype html>
+<title>Things that stay, stick, scroll and overlap</title>
+<!-- For tests/seen.c: whatever is moved over or under something else -->
+<style>
+body { margin: 0; background: #f4f4f8; font: 15px sans-serif }
+header { position: fixed; top: 0; left: 0; right: 0; height: 40px;
+	background: #234c; color: white; padding: 8px; box-sizing: border-box }
+main { padding: 50px 20px; width: 460px }
+h2 { position: sticky; top: 40px; background: #dfe8ff; margin: 0; padding: 4px
+}
+aside { position: fixed; right: 8px; top: 70px; width: 170px; height: 220px;
+	overflow: auto; border: 2px solid #888; border-radius: 16px;
+	background: white; padding: 6px; box-sizing: border-box }
+.wash { background: linear-gradient(#fdd, #ddf); border-radius: 14px;
+	height: 150px; overflow: auto; padding: 8px }
+.plain { background: #efe; border-radius: 18px; height: 130px; overflow: auto;
+	box-shadow: 0 3px 9px #0006; position: relative }
+.plain b { position: sticky; top: 6px; background: #cec }
+.over { position: absolute; margin: -70px 0 0 260px; width: 90px; height: 40px;
+	background: #fa08; border-radius: 9px }
+.in { overflow: hidden; height: 34px; background: #ccd; margin: 5px 30px }
+.turn { transform: translate(5.5px, 2px) rotate(-3deg); background: #fff;
+	margin: 20px 60px }
+.haze { filter: blur(1px); opacity: 0.8 }
+.half { opacity: 0.6 }
+.moved { transform: translateX(12.4px) }
+input, textarea { width: 200px }
+</style>
+<header>Always here <a href="#a">A link</a></header>
+<aside><p>lazy while fox them on houses jumps brown brown</p>
+<p>the on the while at there quick lazy near</p>
+<p>the rains dog there over all fox dog a</p>
+<p>the all and at dog at dog a over</p>
+<p>while while and them rains brown river it nobody</p>
+<p>on near lazy over lazy houses dog brown all</p>
+<p>the all while the while old sees while there</p>
+<p>near a seven seven river while seven small over</p>
+<p>lazy while dog all at quick brown quick small</p></aside>
+<main>
+<h2>Part 1</h2>
+<p>and dog near the and houses sees it jumps nobody a brown seven a and and
+small dog over rains seven them old it and the a it fox all quick sees lazy dog
+there old river lazy fox it</p>
+<div class=wash><p>over while small the quick rains sees brown while them
+nobody it the it</p>
+<p>while it jumps there and seven river nobody all brown while river a
+small</p>
+<p>while jumps dog on river over it old the rains quick small over rains</p>
+<p>at at rains while old fox small a seven a fox quick quick quick</p>
+<p>them over river nobody jumps river quick the houses old lazy it quick
+fox</p>
+<p>all near while there seven and a houses a lazy small seven houses
+quick</p></div><div class=over></div>
+<div class="turn">lazy seven small lazy and seven all a houses a quick quick
+dog dog lazy near a there</div>
+<ul><li>lazy seven dog jumps<li>it quick it old fox</ul><input value="words">
+<textarea>old on and and at sees them quick houses on brown seven a old over it
+while nobody houses at</textarea>
+<h2>Part 2</h2>
+<p>and it all seven near a and at nobody at dog it on houses brown dog and
+nobody a quick on river jumps there dog nobody quick over sees and small old
+houses them on on a at the a</p>
+<div class=plain><b>Stays</b><p>over the river dog fox on at there at on lazy
+the</p><div class=in>quick a over nobody river it all the there at houses near
+small the</div>
+<p>brown quick sees river fox houses the dog river there jumps quick</p><div
+class=in>rains brown there near the while all rains all brown brown the small
+on</div>
+<p>a at while on lazy there houses on fox brown fox river</p><div class=in>at
+rains near seven seven sees there small brown and a and while all</div>
+<p>houses seven fox at the over rains over over sees jumps it</p><div
+class=in>houses it dog the the sees over the and while fox the fox houses</div>
+<p>at sees river houses near brown near lazy seven while rains lazy</p><div
+class=in>there over and the nobody quick river it the small at old while
+near</div></div><div class=over></div>
+<div class="haze">at small river river small on jumps dog there river rains
+nobody it jumps seven brown river jumps</div>
+<ul><li>nobody at river over<li>while rains a old at</ul><input value="words">
+<textarea>rains nobody river brown brown on and over it and rains it over while
+the river the near there all</textarea>
+<h2>Part 3</h2>
+<p>brown at rains at all fox over over old houses nobody old brown there fox
+over and houses nobody them lazy river at all nobody while sees on river lazy
+houses sees lazy while rains lazy them it the and</p>
+<div class=wash><p>near small at on near on all it while small seven old the
+dog</p>
+<p>over the small sees the river all rains on on river the jumps near</p>
+<p>brown small and rains river at while brown there dog houses lazy and
+houses</p>
+<p>river there brown jumps lazy brown while jumps quick over on at old
+nobody</p>
+<p>river the sees the dog the near lazy over there fox a quick it</p>
+<p>brown fox dog quick and while river and sees over them jumps and
+seven</p></div><div class=over></div>
+<div class="half">jumps sees them brown the rains sees the them the jumps near
+seven jumps a while houses near</div>
+<ul><li>brown on over over<li>dog near on the nobody</ul><input value="words">
+<textarea>while on it over on quick seven the dog nobody the while at jumps
+brown over fox river all the</textarea>
+<h2>Part 4</h2>
+<p>lazy lazy the the houses sees the over all small them sees nobody sees on it
+over all near old a fox houses river rains while and all seven river them quick
+all and a dog old at nobody old</p>
+<div class=plain><b>Stays</b><p>while at houses and all it at all brown lazy it
+fox</p><div class=in>nobody sees quick river it near houses rains brown over
+sees quick houses near</div>
+<p>the all river sees lazy quick a nobody brown it at river</p><div
+class=in>jumps sees while fox near all all near all the brown lazy river
+dog</div>
+<p>river the them quick the houses sees jumps a rains lazy them</p><div
+class=in>them rains all while on and river on quick over seven houses brown
+there</div>
+<p>near near while the sees while at a sees sees seven it</p><div class=in>over
+a the houses seven dog it there seven and all seven it there</div>
+<p>river a dog dog near brown the on dog river while nobody</p><div
+class=in>and jumps river there it brown at over river brown sees a dog
+nobody</div></div><div class=over></div>
+<div class="moved">a and houses there fox and it the small old a over brown
+lazy near all fox fox</div>
+<ul><li>at it while old<li>old nobody jumps them brown</ul><input
+value="words"> <textarea>nobody over sees them the there there at over nobody a
+dog quick old it and it them there river</textarea>
+<h2>Part 5</h2>
+<p>rains over over there a quick quick over nobody quick nobody dog sees nobody
+nobody all houses fox a at jumps on houses river the houses the it rains seven
+them on all quick there quick over jumps rains lazy</p>
+<div class=wash><p>while lazy rains old a river nobody rains on rains the sees
+fox lazy</p>
+<p>a rains over the a the the fox a while all sees them it</p>
+<p>the houses quick while at them at on over jumps on river small rains</p>
+<p>rains the small sees jumps small the them at them sees seven a fox</p>
+<p>it while river the quick brown houses over nobody near quick over all
+river</p>
+<p>lazy river it river the them nobody the on seven lazy at old
+jumps</p></div><div class=over></div>
+<div class="turn">river quick jumps over river while lazy seven them it the and
+rains over them rains nobody all</div>
+<ul><li>the nobody old rains<li>dog river it the quick</ul><input
+value="words"> <textarea>the jumps rains old a houses houses all fox brown and
+river a over jumps the sees jumps river all</textarea>
+<h2>Part 6</h2>
+<p>quick the all rains brown sees quick at all river jumps the over dog river
+quick while houses dog a and houses there while near sees there quick jumps
+while seven quick the rains near river rains brown a seven</p>
+<div class=plain><b>Stays</b><p>nobody brown at seven at quick while a nobody a
+all over</p><div class=in>a sees them brown brown the the while near near near
+seven brown brown</div>
+<p>near and it nobody over and a near sees the quick sees</p><div
+class=in>quick brown jumps seven jumps fox there near it near it nobody dog
+jumps</div>
+<p>old old fox old and river brown river the over quick there</p><div
+class=in>dog the and seven there while old rains there jumps near rains the
+small</div>
+<p>lazy river small over houses and old the the old the old</p><div class=in>a
+dog old nobody old them river sees small it over while over it</div>
+<p>while it sees a the houses river while dog rains nobody over</p><div
+class=in>it fox lazy at it and all a over small fox while quick
+near</div></div><div class=over></div>
+<div class="haze">the quick the and nobody the over lazy lazy rains and on on
+lazy and small them seven</div>
+<ul><li>while near brown it<li>at quick fox over quick</ul><input
+value="words"> <textarea>seven the on over seven nobody them quick the lazy
+rains it near rains nobody jumps the rains rains fox</textarea>
+<h2>Part 7</h2>
+<p>there on old a houses rains old seven the them brown on over brown small on
+near a there the brown while fox jumps jumps small small them rains there seven
+it on nobody while at on them fox at</p>
+<div class=wash><p>it on near all brown sees houses seven sees rains lazy old
+river over</p>
+<p>seven while fox it the quick near there and all nobody nobody lazy river</p>
+<p>over there houses lazy near rains seven small seven the nobody fox houses
+the</p>
+<p>all sees seven there rains houses them them dog a jumps it rains jumps</p>
+<p>dog the sees old nobody houses there river at jumps houses on them
+houses</p>
+<p>rains river near all there at quick them at nobody seven dog old
+river</p></div><div class=over></div>
+<div class="half">sees over and the over the small nobody old while jumps quick
+the all lazy there it jumps</div>
+<ul><li>it all it all<li>small old lazy dog at</ul><input value="words">
+<textarea>quick nobody brown quick small fox them them and lazy lazy houses at
+the brown the river over over a</textarea>
+</main>

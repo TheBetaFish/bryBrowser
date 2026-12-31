@@ -33,6 +33,7 @@ static struct {
 	size_t room;			/* bytes in each of them */
 	int which;			/* that's the memory's number */
 	bool taken[2];			/* the window looks at it */
+	int drew, drew_w, drew_h;	/* where the last picture is, or -1 */
 	bool shown;			/* the tab can be seen */
 	bool awake;			/* it can't, but has things to do */
 	bool sent;			/* there was a picture since then */
@@ -2156,6 +2157,7 @@ hear(struct msg *m)
 			me.px = NULL;
 		close(i);
 		me.taken[0] = me.taken[1] = false;
+		me.drew = -1;
 		me.dirty = true;
 		break;
 	case TO_FREE:
@@ -2492,7 +2494,7 @@ dump(void)
 		    4), me.dump_w, h, me.dump_w };
 		me.w = me.dump_w;
 		me.h = h;
-		page_draw(p, &im, false, false, &me.places);
+		page_draw(p, &im, false, false, &me.places, NULL, NULL);
 		places_tell();
 		buf_add(&b, im.px, (size_t)im.w * (size_t)h * 4);
 		free(im.px);
@@ -2540,8 +2542,8 @@ static void
 draw(void)
 {
 	size_t n = (size_t)me.w * (size_t)me.h * 4;
-	int i = me.taken[0] ? 1 : 0;
-	struct image im;
+	int i = me.taken[0] || (me.drew == 0 && !me.taken[1]) ? 1 : 0, at[4];
+	struct image im, was;
 	struct buf *b;
 	bool blink = (now_ms() - me.blink) / BLINK % 2 == 0;
 
@@ -2550,18 +2552,28 @@ draw(void)
 		return;
 	im = (struct image){ me.px + (size_t)i * (me.room / 4), me.w, me.h,
 	    me.w };
-	page_draw(me.p, &im, blink && me.in_use && me.focused, me.focused,
-	    &me.places);
+	was = im;
+	was.px = me.px + (size_t)me.drew * (me.room / 4);
+	me.dirty = false;
+	/* What's in the last one is still there, if that wasn't this one. */
+	if (!page_draw(me.p, &im, blink && me.in_use && me.focused, me.focused,
+	    &me.places, me.drew >= 0 && me.drew != i && me.drew_w == me.w &&
+	    me.drew_h == me.h ? &was : NULL, at))
+		return;
 	bar_draw(&im);
 	places_tell();
 	me.taken[i] = true;
-	me.dirty = false;
+	me.drew = i;
+	me.drew_w = me.w;
+	me.drew_h = me.h;
 	me.sent = true;
 	b = wire_begin(&me.to, FROM_FRAME);
 	put_int(b, me.which);
 	put_int(b, i);
 	put_int(b, me.w);
 	put_int(b, me.h);
+	for (i = 0; i < 4; i++)
+		put_int(b, at[i]);
 	wire_end(&me.to);
 }
 
@@ -2734,6 +2746,7 @@ view_run(int fd)
 	about.to = &me.to;
 	about.load = load;
 	me.places.there = frame_there;
+	me.drew = -1;
 	if (!cell_lock(fd))
 		wire_say(&me.to, FROM_OPEN);
 	about.want = want;

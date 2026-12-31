@@ -60,7 +60,7 @@ static struct {
 	bool in_page;			/* or in the page */
 	bool inside;			/* the page knows where the mouse is */
 	float grab;
-	bool draw;
+	bool draw, whole;		/* all of it, and that was asked for */
 	int64_t blink;			/* when it was last typed */
 	int menu_tab;			/* the page that a menu is about */
 	char *menu_link, *menu_pic;
@@ -683,6 +683,30 @@ draw(struct image *im)
 	draw_bar(im);
 	if (ui.find_open)
 		draw_find(im);
+}
+
+/* Only a part of the page is new, and nothing is over it. */
+static bool
+draw_some(struct image *im)
+{
+	struct area v = view();
+	struct tab *t = tab();
+	const uint32_t *front = tab_front(t);
+	int x = tabs.part[0], y = tabs.part[1], x1 = tabs.part[2], y1 =
+	    tabs.part[3], i;
+
+	if (front == NULL || t->kids != NULL || card_seen() || note() != NULL ||
+	    tab_under(t)->over != NULL || t->front_w > v.w || t->front_h > v.h
+	    || v.x + v.w > im->w || v.y + v.h > im->h || ui.w != im->w ||
+	    ui.h != im->h)
+		return false;
+	for (i = y; i < y1 && x1 > x; i++)
+		memcpy(im->px + (size_t)(v.y + i) * (size_t)im->stride + v.x +
+		    x, front + (size_t)i * (size_t)t->front_w + x, (size_t)(x1 -
+		    x) * 4);
+	bde_only(ui.win, v.x + x, v.y + y, x1 - x, y1 - y);
+	tab_drawn(t);
+	return true;
 }
 
 /* What a page sent to sign in, or that there's a place for it */
@@ -1953,8 +1977,9 @@ event(const struct bde_event *e)
 			ui.h = im.h;
 			place();
 		}
-		draw(&im);
-		ui.draw = false;
+		if (e->fresh || ui.draw || ui.whole || !tabs.some || !draw_some(&im))
+			draw(&im);
+		ui.draw = ui.whole = tabs.some = false;
 		break;
 	case BDE_CLOSE:
 		ui.quit = true;
@@ -2104,6 +2129,8 @@ run(const char *url)
 			when = sooner(when, ui.blink + ((now - ui.blink) /
 			    BLINK + 1) * BLINK);
 		if (ui.draw)
+			ui.whole = true;
+		if (ui.draw || tabs.some)
 			bde_redraw(ui.win);
 		ui.draw = false;
 		tabs_flush();

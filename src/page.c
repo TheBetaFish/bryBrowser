@@ -224,6 +224,7 @@ doc_drop(struct page *p)
 	p->moves = NULL;
 	typecase_free(p->letters);
 	p->letters = NULL;
+	seen_free(&p->seen);
 	css_free(p->own_faces);
 	p->own_faces = NULL;
 	css_kept_free(p->styles);
@@ -1045,6 +1046,7 @@ got_entry(struct entry *e, struct request *r, struct page *p)
 			return;
 		if (e->what == WHAT_FONT) {
 			typecase_came(p->letters, e, e->font);
+			seen_free(&p->seen);
 			p->need_layout = true;
 			return;
 		}
@@ -1226,6 +1228,7 @@ letters_want(struct page *p)
 		face_wait(f, e);
 		if (e != NULL && !e->loading) {
 			typecase_came(p->letters, e, e->font);
+			seen_free(&p->seen);
 			here = here || e->font != NULL;
 		}
 	}
@@ -1529,13 +1532,14 @@ page_edits(const struct page *p)
 	return p->focus != NULL && edit_host(p->focus) == p->focus;
 }
 
-void
+bool
 page_draw(struct page *p, struct image *im, bool cursor, bool focused,
-    struct places *places)
+    struct places *places, const struct image *was, int *at)
 {
 	struct sight s = page_sight(p);
 	struct range *g = xmalloc(sizeof(*g) * (size_t)(p->nfound + 1));
 	int n = 0, i;
+	bool some = true;
 
 	keep_up(p);
 	choose_spots(p);
@@ -1563,9 +1567,14 @@ page_draw(struct page *p, struct image *im, bool cursor, bool focused,
 	/* What's behind a frame is seen through it, but if that can be dark and
 	 * this page doesn't know of such things, it has to be white. */
 	s.clear = about.kin.kind == KIN_FRAME && p->dark == about.dark;
-	paint(im, &s);
+	if (at != NULL)
+		some = seen_paint(im, was, &s, &p->seen, about.kin.kind ==
+		    KIN_FRAME ? (int)p->bar : 0, at);
+	else
+		paint(im, &s);
 	p->next = s.next;
 	free(g);
+	return some;
 }
 
 /* ---- Looking for words ---- */

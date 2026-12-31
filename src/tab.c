@@ -1242,11 +1242,17 @@ static void
 hear_frame(struct tab *t, struct reader *r)
 {
 	int number = (int)get_int(r), which = get_num(r, 0, 1), w = get_num(r,
-	    1, 20000), h = get_num(r, 1, 20000);
+	    1, 20000), h = get_num(r, 1, 20000), at[4], i;
+	bool part;
+
+	for (i = 0; i < 4; i++)
+		at[i] = get_num(r, 0, i & 1 ? h : w);
 
 	if (r->bad || number != t->room.number || t->room.px == NULL ||
 	    (size_t)w * (size_t)h * 4 > t->room.size)
 		return;
+	part = t->front >= 0 && !t->front_old && t->front_w == w &&
+	    t->front_h == h && !t->crashed && t->up == NULL && t->kids == NULL;
 	/* The one before stays until this one is drawn. */
 	t->before = t->front >= 0 && !t->front_old && t->front != which ?
 	    t->front : -1;
@@ -1256,7 +1262,13 @@ hear_frame(struct tab *t, struct reader *r)
 	t->front_h = h;
 	room_free(&t->old);
 	t->crashed = false;
-	if (tab_in_use(t))
+	if (tab_in_use(t) && part) {
+		for (i = 0; i < 4; i++)
+			if (!tabs.some || (i < 2 ? at[i] < tabs.part[i] : at[i]
+			    > tabs.part[i]))
+				tabs.part[i] = at[i];
+		tabs.some = true;
+	} else if (tab_in_use(t))
 		tabs.changed = true;
 	if (tabs.dump >= 0)
 		tab_drawn(t);

@@ -10,6 +10,12 @@ struct image {			/* the same as BDE's */
 	int w, h, stride;
 };
 
+/* The nearest whole pixel. What's half way goes to the right, and so does what
+ * would be there if the numbers were exact: so it's the same if everything is
+ * moved by some pixels, as when only a part of the page is drawn. */
+#define HALF 0.50390625f
+#define whole(v) floorf((v) + HALF)
+
 struct corner {
 	float x, y;
 	bool up;		/* the pen is up: a new part begins here */

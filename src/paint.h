@@ -31,6 +31,8 @@ struct places {
 	bool (*there)(const struct node *n);
 };
 
+struct seen;
+
 struct sight {
 	struct layout *l;
 	struct doc *d;
@@ -53,6 +55,9 @@ struct sight {
 	struct places *places;	/* out, or NULL: no holes */
 	struct holes *holes;	/* those of the part that's drawn now */
 	bool clear;		/* without white below it */
+	float view_w, view_h;	/* of all, if this is only a part; or 0 */
+	struct seen *seen;	/* what to keep from one time to the next, or
+				 * NULL */
 	bool bare;		/* no backgrounds, and dark letters: for paper */
 };
 
@@ -63,6 +68,15 @@ struct item *paint_at(const struct sight *s, float x, float y);
 bool paint_spot(const struct sight *s, float x, float y, struct spot *spot);
 /* The text part of a field, on the page */
 void paint_inner(const struct item *t, float *x, float *y, float *w, float *h);
+/* ---- For seen.c ---- */
+/* How much space some items need: left, top, right, bottom are made wider. */
+void paint_space(const struct layout *l, int from, int to, float *r);
+int paint_shut(const struct layout *l, int item);	/* its group's end */
+float paint_reach(const struct shadows *s);	/* how far out they go */
+float paint_filter_space(const struct style *st);
+bool paint_moved(const struct bundle *g, float ox, float oy, float *x,
+    float *y);
+bool paint_still(const struct style *st);
 /* What's selected, as text */
 void paint_text(const struct layout *l, struct spot a, struct spot b,
     struct buf *out);
