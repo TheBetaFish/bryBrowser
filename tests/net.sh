@@ -63,12 +63,15 @@ case $got in
 "4"[0-9]" tried, 0 bad") ;;
 *) echo "not ok: bit by bit: $got"; bad=$((bad + 1));;
 esac
+# Films and sound work on pages without a script, too.
+"$prog" -w 500 -t "http://127.0.0.1:$port/plays" > /dev/null 2>&1
+try /plays/asked True
 # Of a long sound only the part that's played comes.
-got=$("$prog" -w 2500 -t "http://127.0.0.1:$port/long" 2>&1)
+got=$("$prog" -w 2500 -t "http://127.0.0.1:$port/hour" 2>&1)
 n=$((n + 1))
 case $got in
 *"3600 s, at 3000, a part of it loaded"*) ;;
-*) echo "not ok: /long: $got"; bad=$((bad + 1));;
+*) echo "not ok: /hour: $got"; bad=$((bad + 1));;
 esac
 # A picture's text has to go when the picture comes, even if nothing moves.
 got=$("$prog" -t "http://127.0.0.1:$port/late" 2>&1)

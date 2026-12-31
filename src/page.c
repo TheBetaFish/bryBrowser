@@ -849,7 +849,10 @@ doc_set(struct page *p, char *text, size_t len, bool plain)
 	    !starts(p->url, "about:")) && (find_in(text,
 	    "<script") != NULL || find_in(text,
 	    "javascript:") != NULL || find_in(text, " onclick=") != NULL ||
-	    find_in(text, " onload=") != NULL));
+	    find_in(text, " onload=") != NULL ||
+	    /* What's written in JavaScript of our own */
+	    find_in(text, "<video") != NULL || find_in(text, "<audio") !=
+	    NULL));
 	p->doc = html_parse(text, len, about.kin.base != NULL ? about.kin.base :
 	    p->url, p->world_on);
 	if (about.kin.base != NULL) {

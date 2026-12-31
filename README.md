@@ -51,7 +51,7 @@ It also works without a window:
     ./bryBrowser -c -t page.html                also print what its scripts say
 
 `-w 2000` gives scripts two seconds before that, and `-j` leaves them out. In the
-app's menu, scripts can be turned off too.
+app's menu, scripts can be turned off too, and films and sound with them.
 
 Some sites turn away browsers they don't know. *Compatibility mode* in the menu
 tells the site you're at that this is Firefox, until you uncheck it there.

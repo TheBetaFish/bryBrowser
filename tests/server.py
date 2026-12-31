@@ -85,7 +85,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                         (self.headers.get('Cookie') or 'none') +
                         '<p><a href="/cookie">Again</a>',
                         Set_Cookie='taste=sweet; Path=/; HttpOnly')
-        elif p == '/long.wav':
+        elif p == '/hour.wav':
             # An hour of silence: 28 MB that nobody should have to load
             most = 3600 * 8000
             head = (b'RIFF' + struct.pack('<I', most + 36) + b'WAVEfmt ' +
@@ -106,20 +106,31 @@ class Handler(http.server.BaseHTTPRequestHandler):
             while a <= b:
                 part = (head[a:] if a < len(head) else
                         bytes([128]) * 65536)[:b + 1 - a]
-                self.wfile.write(part)
+                try:
+                    self.wfile.write(part)
+                except ConnectionError:      # it has enough
+                    return
                 a += len(part)
                 Handler.sent += len(part)
-        elif p == '/long':
+        elif p == '/plays':
+            # Without a script
+            self.answer('<p>Listen<audio src=/plays.wav></audio>')
+        elif p == '/plays.wav':
+            Handler.heard = True
+            self.answer('', code=404)
+        elif p == '/plays/asked':
+            self.answer(str(getattr(Handler, 'heard', False)), 'text/plain')
+        elif p == '/hour':
             self.answer('''<p id=o>Waiting<script>
-const a = new Audio('/long.wav');
+const a = new Audio('/hour.wav');
 a.onloadedmetadata = () => { a.currentTime = 3000; };
 a.onseeked = async () => {
-    const n = await (await fetch('/long/sent')).text();
+    const n = await (await fetch('/hour/sent')).text();
     o.textContent = `${a.duration} s, at ${a.currentTime}, ` + (n < 2e7 ?
         'a part' : 'all') + ' of it loaded';
 };
 </script>''')
-        elif p == '/long/sent':
+        elif p == '/hour/sent':
             self.answer(str(Handler.sent), 'text/plain')
         elif p == '/file.bin':
             self.answer(bytes(range(256)) * 300, 'application/octet-stream',
