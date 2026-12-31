@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: 0BSD */
 #include "canvas.h"
+#include "blend.h"
 #include "pack.h"
 #include "font.h"
 #include "page.h"
@@ -28,8 +29,7 @@ enum number {
 enum mix {
 	MIX_OVER, MIX_IN, MIX_OUT, MIX_ATOP, MIX_UNDER, MIX_KEEP_IN,
 	MIX_KEEP_OUT, MIX_KEEP_ATOP, MIX_XOR, MIX_LIGHTER, MIX_COPY,
-	MIX_MULTIPLY, MIX_SCREEN, MIX_OVERLAY, MIX_DARKEN, MIX_LIGHTEN,
-	MIX_DODGE, MIX_BURN, MIX_HARD, MIX_SOFT, MIX_DIFFERENCE, MIX_EXCLUDE,
+	MIX_BLEND,			/* from here on as in blend.h */
 };
 enum { MOST = 300 << 20, DASHES = 32, STATES = 4096 };
 
@@ -336,41 +336,6 @@ color_at(const struct paint *p, const float *back, float px, float py)
 	return p->steps[(int)(fminf(fmaxf(t, 0), 1) * 255 + 0.5f)];
 }
 
-/* How two colors mix, 0 to 1 */
-static float
-mixed(enum mix how, float b, float s)
-{
-	switch (how) {
-	case MIX_MULTIPLY:
-		return b * s;
-	case MIX_SCREEN:
-		return b + s - b * s;
-	case MIX_OVERLAY:
-		return mixed(MIX_HARD, s, b);
-	case MIX_DARKEN:
-		return fminf(b, s);
-	case MIX_LIGHTEN:
-		return fmaxf(b, s);
-	case MIX_DODGE:
-		return b == 0 ? 0 : s >= 1 ? 1 : fminf(1, b / (1 - s));
-	case MIX_BURN:
-		return b >= 1 ? 1 : s <= 0 ? 0 : 1 - fminf(1, (1 - b) / s);
-	case MIX_HARD:
-		return s <= 0.5f ? b * 2 * s : mixed(MIX_SCREEN, b, 2 * s - 1);
-	case MIX_SOFT:
-		if (s <= 0.5f)
-			return b - (1 - 2 * s) * b * (1 - b);
-		return b + (2 * s - 1) * ((b <= 0.25f ? ((16 * b - 12) * b + 4)
-		    * b : sqrtf(b)) - b);
-	case MIX_DIFFERENCE:
-		return fabsf(b - s);
-	case MIX_EXCLUDE:
-		return b + s - 2 * b * s;
-	default:
-		return s;
-	}
-}
-
 static uint32_t
 mix(enum mix how, uint32_t b, uint32_t s)
 {
@@ -414,22 +379,8 @@ mix(enum mix how, uint32_t b, uint32_t s)
 		break;
 	case MIX_COPY:
 		return s;
-	default: {
-		float cs, cb, a = (float)as / 255, z = (float)ab / 255, all = a
-		    + z - a * z, v;
-
-		if (as == 0 || ab == 0)
-			return over(b, s, 255);
-		for (k = 0; k < 24; k += 8) {
-			cs = (float)(s >> k & 255) / (float)as;
-			cb = (float)(b >> k & 255) / (float)ab;
-			v = (1 - z) * a * cs + (1 - a) * z * cb + a * z *
-			    mixed(how, fminf(cb, 1), fminf(cs, 1));
-			r |= (uint32_t)(fminf(fmaxf(v, 0), all) * 255 + 0.5f)
-			    << k;
-		}
-		return r | (uint32_t)(all * 255 + 0.5f) << 24;
-	}
+	default:
+		return blend_one((enum blend)(how - MIX_BLEND + 1), b, s);
 	}
 	x = fade(s, fs);
 	y = fade(b, fb);

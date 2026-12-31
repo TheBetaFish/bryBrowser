@@ -16,12 +16,12 @@ JS	= src/jsheap.o src/jsparse.o src/jscode.o src/jsrun.o src/jslib.o \
 OBJS	= src/base.o src/url.o src/inflate.o src/net.o src/shelf.o src/h2.o src/sock.o \
 	  src/tls.o src/cert.o \
 	  src/hash.o src/cipher.o src/public.o src/picture.o src/jpeg.o \
-	  src/webp.o src/shape.o src/svg.o src/brotli.o src/typeface.o src/cff.o src/letters.o src/html.o src/css.o src/style.o src/boxes.o \
+	  src/webp.o src/bmp.o src/shape.o src/blend.o src/svg.o src/brotli.o src/typeface.o src/cff.o src/letters.o src/html.o src/css.o src/style.o src/boxes.o \
 	  src/layout.o src/lines.o src/flex.o src/grid.o src/table.o src/font.o \
 	  src/edit.o src/paint.o src/seen.o src/page.o src/choose.o src/jsdom.o src/world.o src/motion.o src/canvas.o \
 	  src/keeper.o src/wire.o src/cell.o src/cookies.o src/fetch.o \
 	  src/recall.o src/ads.o src/logins.o src/pack.o src/pdf.o src/print.o src/own.o src/view.o src/tab.o src/kin.o src/vault.o src/inner.o $(JS)
-HDRS	= src/base.h src/cert.h src/colors.h src/crypto.h src/css.h src/cssint.h \
+HDRS	= src/base.h src/blend.h src/cert.h src/colors.h src/crypto.h src/css.h src/cssint.h \
 	  src/curves.h src/dom.h src/edit.h src/entities.h src/font.h src/keeper.h src/letters.h src/typeface.h src/layout.h src/layoutint.h \
 	  src/net.h src/shelf.h src/h2.h src/page.h src/paint.h src/seen.h src/picture.h src/roots.h src/shape.h \
 	  src/js.h src/jsint.h src/tls.h src/unicode.h src/usual.h src/webptab.h \

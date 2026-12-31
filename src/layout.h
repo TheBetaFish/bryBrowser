@@ -58,6 +58,7 @@ struct box {
 	int column, row;	/* where a cell or a grid's item begins */
 	float want_h;		/* the height it was told to have, or -1 */
 	bool done;
+	bool mixes;		/* something in it mixes with what's below */
 };
 
 /* Things to draw, in order. Positions are on the page, or in the window for
@@ -77,6 +78,15 @@ struct item {
 	int text_order;		/* for selecting: among all texts */
 	int group;		/* + 1, that it's in, or 0; of an ITEM_OPEN and
 				 * an ITEM_SHUT their own */
+	int round;		/* + 1, of what cuts it off, or 0 */
+};
+
+/* A box with round corners that cuts off what's in it */
+struct rounded {
+	const struct box *box;
+	int outer;		/* + 1, or 0: another one around it */
+	bool fixed;
+	float x, y;
 };
 
 struct bundle {
@@ -87,6 +97,9 @@ struct bundle {
 	float clip[4];		/* outside */
 	float x, y, w, h;	/* the box, inside */
 	float opacity;
+	uint8_t mix;		/* with what's below, from blend.h */
+	bool apart;		/* what's in it only mixes with the rest that's
+				 * in it */
 };
 
 struct layout {
@@ -95,6 +108,8 @@ struct layout {
 	struct item *items;
 	int nitems, room;
 	struct bundle *groups;
+	struct rounded *rounds;
+	int nrounds, rounds_room;
 	float x, y;		/* how far the page is scrolled */
 	bool sticks;		/* something moves along with that */
 	int ngroups, groups_room;

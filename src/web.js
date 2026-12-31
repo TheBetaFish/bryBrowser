@@ -2258,7 +2258,8 @@ const MIXES = ['source-over', 'source-in', 'source-out', 'source-atop',
 	'destination-over', 'destination-in', 'destination-out',
 	'destination-atop', 'xor', 'lighter', 'copy', 'multiply', 'screen',
 	'overlay', 'darken', 'lighten', 'color-dodge', 'color-burn',
-	'hard-light', 'soft-light', 'difference', 'exclusion'];
+	'hard-light', 'soft-light', 'difference', 'exclusion', 'hue',
+	'saturation', 'color', 'luminosity'];
 const CAPS = ['butt', 'round', 'square'], JOINS = ['miter', 'round', 'bevel'],
 	ALIGNS = ['start', 'end', 'center', 'left', 'right'],
 	BASES = ['alphabetic', 'top', 'hanging', 'middle', 'ideographic',

@@ -32,6 +32,7 @@ struct places {
 };
 
 struct seen;
+struct image;
 
 struct sight {
 	struct layout *l;
@@ -72,6 +73,10 @@ void paint_inner(const struct item *t, float *x, float *y, float *w, float *h);
 /* How much space some items need: left, top, right, bottom are made wider. */
 void paint_space(const struct layout *l, int from, int to, float *r);
 int paint_shut(const struct layout *l, int item);	/* its group's end */
+/* The corners that something with round ones cuts off, as left, top, right and
+ * bottom. x and y are where the page's corner is in the picture. Returns how
+ * many there are: up to 4, or 1 with all of it */
+int paint_corners(const struct rounded *o, float x, float y, int at[4][4]);
 float paint_reach(const struct shadows *s);	/* how far out they go */
 float paint_filter_space(const struct style *st);
 bool paint_moved(const struct bundle *g, float ox, float oy, float *x,

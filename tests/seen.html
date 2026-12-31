@@ -25,6 +25,15 @@ aside { position: fixed; right: 8px; top: 70px; width: 170px; height: 220px;
 .half { opacity: 0.6 }
 .moved { transform: translateX(12.4px) }
 input, textarea { width: 200px }
+.oval { overflow: auto; height: 110px; width: 300px; border-radius: 50%;
+	border: 5px solid #a53; background: #fff; margin: 8px }
+.oval p { background: #bdf; border-radius: 20px / 9px; overflow: hidden }
+.mix { mix-blend-mode: multiply; background: #fb7; position: absolute;
+	width: 120px; height: 60px; margin: -50px 0 0 200px }
+.alone { isolation: isolate; position: relative; overflow: auto;
+	height: 90px; border-radius: 0 30px }
+.alone i { mix-blend-mode: difference; background: conic-gradient(red, blue,
+	red); display: block; height: 50px; width: 90px }
 </style>
 <header>Always here <a href="#a">A link</a></header>
 <aside><p>lazy while fox them on houses jumps brown brown</p>
@@ -180,4 +189,10 @@ the all lazy there it jumps</div>
 <ul><li>it all it all<li>small old lazy dog at</ul><input value="words">
 <textarea>quick nobody brown quick small fox them them and lazy lazy houses at
 the brown the river over over a</textarea>
+<div class=oval><p>quick river and houses seven the dog nobody there</p>
+<p>lazy fox sees a small rain over them while it jumps</p><p>brown at all on
+near the old quick river dog</p><p>nobody there and them over seven</p></div>
+<div class=mix></div>
+<div class=alone>the old dog sees a river<i></i>while nobody jumps over it<i
+style="opacity: 0.7"></i>and all the houses are small</div>
 </main>

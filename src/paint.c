@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: 0BSD */
 #include "paint.h"
+#include "blend.h"
 #include "edit.h"
 #include "font.h"
 #include "letters.h"
@@ -16,6 +17,7 @@
 struct round {
 	float x0, y0, x1, y1;
 	float r[4];		/* top left, and around */
+	float down[4];		/* how high they are, or 0 for circles */
 	bool any;
 };
 
@@ -46,6 +48,25 @@ round_new(float x, float y, float w, float h)
 	return r;
 }
 
+/* How high a corner is */
+static inline float
+corner_down(const struct round *r, int i)
+{
+	return r->down[i] > 0 ? r->down[i] : r->r[i];
+}
+
+/* The largest corner, in any direction */
+static float
+round_most(const struct round *r)
+{
+	float most = 0;
+	int i;
+
+	for (i = 0; i < 4 && r->any; i++)
+		most = fmaxf(most, fmaxf(r->r[i], r->down[i]));
+	return most;
+}
+
 static void
 round_fit(struct round *r)
 {
@@ -53,8 +74,9 @@ round_fit(struct round *r)
 	int i;
 
 	for (i = 0; i < 4; i++) {
-		float side = i % 2 == 0 ? w : h, sum = r->r[i] + r->r[(i + 1) %
-		    4];
+		int k = (i + 1) % 4;
+		float side = i % 2 == 0 ? w : h, sum = i % 2 == 0 ? r->r[i] +
+		    r->r[k] : corner_down(r, i) + corner_down(r, k);
 
 		if (sum > side && sum > 0)
 			by = fminf(by, fmaxf(side, 0) / sum);
@@ -62,7 +84,29 @@ round_fit(struct round *r)
 	r->any = false;
 	for (i = 0; i < 4; i++) {
 		r->r[i] *= by;
+		r->down[i] *= by;
 		r->any = r->any || r->r[i] > 0.5f;
+	}
+}
+
+/* Make the corners smaller by what's between two edges, or larger. */
+static void
+round_by(struct round *r, const float *w, float sign)
+{
+	int i;
+
+	for (i = 0; i < 4; i++) {
+		float x = w[i == 0 || i == 3 ? LEFT : RIGHT] * sign, y = w[i <
+		    2 ? TOP : BOTTOM] * sign, down;
+
+		if (r->r[i] <= 0)
+			continue;
+		down = corner_down(r, i) + y;
+		r->r[i] += x;
+		if (r->r[i] <= 0 || down <= 0)
+			r->r[i] = r->down[i] = 0;
+		else
+			r->down[i] = fabsf(down - r->r[i]) < 0.01f ? 0 : down;
 	}
 }
 
@@ -72,10 +116,42 @@ round_of(const struct style *st, float x, float y, float w, float h)
 	struct round r = round_new(x, y, w, h);
 	int i;
 
-	for (i = 0; i < 4; i++)
-		r.r[i] = fmaxf(len_px(st->radius[i], fminf(w, h)), 0);
+	for (i = 0; i < 4; i++) {
+		float across = len_px(st->radius[i], w), down = len_px(st->ovals
+		    ? st->radius_down[i] : st->radius[i], h);
+
+		if (across <= 0 || down <= 0)
+			continue;
+		r.r[i] = across;
+		r.down[i] = fabsf(down - across) < 0.01f ? 0 : down;
+	}
 	round_fit(&r);
 	return r;
+}
+
+/* The same without its border */
+static struct round
+round_within(struct round r, const float *w)
+{
+	r.x0 += w[LEFT];
+	r.y0 += w[TOP];
+	r.x1 -= w[RIGHT];
+	r.y1 -= w[BOTTOM];
+	round_by(&r, w, -1);
+	round_fit(&r);
+	return r;
+}
+
+/* About how far (dx, dy) is from an oval, with a and b from its middle */
+static inline float
+from_oval(float dx, float dy, float a, float b)
+{
+	float x = dx / a, y = dy / b, f = sqrtf(x * x + y * y), g;
+
+	x /= a;
+	y /= b;
+	g = sqrtf(x * x + y * y);
+	return g > 0 ? f * (f - 1) / g : -fminf(a, b);
 }
 
 /* How much of the pixel is inside, from 0 to 1 */
@@ -83,7 +159,7 @@ static float
 inside(const struct round *r, int x, int y)
 {
 	float px = (float)x + 0.5f, py = (float)y + 0.5f, cx, cy, dx, dy, d,
-	    v;
+	    v, u;
 	int i;
 
 	if (px < r->x0 || px > r->x1 || py < r->y0 || py > r->y1)
@@ -94,13 +170,15 @@ inside(const struct round *r, int x, int y)
 		v = r->r[i];
 		if (v <= 0)
 			continue;
+		u = corner_down(r, i);
 		cx = i == 0 || i == 3 ? r->x0 + v : r->x1 - v;
-		cy = i < 2 ? r->y0 + v : r->y1 - v;
+		cy = i < 2 ? r->y0 + u : r->y1 - u;
 		dx = i == 0 || i == 3 ? cx - px : px - cx;
 		dy = i < 2 ? cy - py : py - cy;
 		if (dx <= 0 || dy <= 0)
 			continue;
-		d = v + 0.5f - sqrtf(dx * dx + dy * dy);
+		d = u != v ? 0.5f - from_oval(dx, dy, v, u) : v + 0.5f -
+		    sqrtf(dx * dx + dy * dy);
 		return d <= 0 ? 0 : d >= 1 ? 1 : d;
 	}
 	return 1;
@@ -127,8 +205,7 @@ fill_round(struct image *im, const struct round *r, uint32_t color)
 {
 	struct limits l = limit(im, r->x0, r->y0, r->x1, r->y1);
 	uint32_t p = premultiply(color);
-	float edge = r->any ? fmaxf(fmaxf(r->r[0], r->r[1]), fmaxf(r->r[2],
-	    r->r[3])) + 1 : 0;
+	float edge = r->any ? round_most(r) + 1 : 0;
 	int x, y, in0 = (int)fmaxf(ceilf(r->x0 + edge), (float)l.x0), in1 =
 	    (int)fminf(floorf(r->x1 - edge), (float)l.x1);
 
@@ -187,24 +264,16 @@ static void
 borders(struct image *im, const struct round *out, const float *w,
     const uint32_t *color, const uint8_t *style, float opacity)
 {
-	struct round in = *out;
+	struct round in = round_within(*out, w);
 	struct limits l = limit(im, out->x0, out->y0, out->x1, out->y1);
 	int x, y, i;
 
 	if (w[0] + w[1] + w[2] + w[3] <= 0)
 		return;
-	in.x0 += w[LEFT];
-	in.y0 += w[TOP];
-	in.x1 -= w[RIGHT];
-	in.y1 -= w[BOTTOM];
-	for (i = 0; i < 4; i++)
-		in.r[i] = fmaxf(out->r[i] - fmaxf(w[i == 0 || i == 3 ? LEFT :
-		    RIGHT], w[i < 2 ? TOP : BOTTOM]), 0);
 	for (y = l.y0; y < l.y1; y++) {
 		uint32_t *row = im->px + (size_t)y * (size_t)im->stride;
 		float py = (float)y + 0.5f;
-		float round = out->any ? fmaxf(out->r[0], fmaxf(out->r[1],
-		    fmaxf(out->r[2], out->r[3]))) : 0;
+		float round = round_most(out);
 		bool middle = py > in.y0 + round && py < in.y1 - round;
 
 		for (x = l.x0; x < l.x1; x++) {
@@ -273,11 +342,14 @@ away(const struct round *r, float x, float y)
 {
 	int i = y < (r->y0 + r->y1) / 2 ? (x < (r->x0 + r->x1) / 2 ? 0 : 1) :
 	    x < (r->x0 + r->x1) / 2 ? 3 : 2;
-	float v = r->r[i];
+	float v = r->r[i], u = corner_down(r, i);
 	float dx = fmaxf(r->x0 - x, x - r->x1) + v;
-	float dy = fmaxf(r->y0 - y, y - r->y1) + v;
+	float dy = fmaxf(r->y0 - y, y - r->y1) + u;
 	float ox = fmaxf(dx, 0), oy = fmaxf(dy, 0);
 
+	if (u != v)
+		return dx > 0 && dy > 0 ? from_oval(dx, dy, v, u) : fmaxf(dx -
+		    v, dy - u);
 	return sqrtf(ox * ox + oy * oy) + fminf(fmaxf(dx, dy), 0) - v;
 }
 
@@ -312,18 +384,16 @@ shadow(struct image *im, const struct round *r, const struct shadow *k,
 	struct round o = *r;
 	struct limits l;
 	uint32_t p = premultiply(color);
-	float *across, edge = r->any ? fmaxf(fmaxf(r->r[0], r->r[1]), fmaxf(
-	    r->r[2], r->r[3])) + 1 : 1, turn = 0, reach = blur < 1 ? 1 :
-	    root * 2.2f + 1;
+	float *across, edge = r->any ? round_most(r) + 1 : 1, turn, reach =
+	    blur < 1 ? 1 : root * 2.2f + 1;
 	bool round;
-	int x, y, i;
+	int x, y;
 
 	o.x0 += k->x - s;
 	o.y0 += k->y - s;
 	o.x1 += k->x + s;
 	o.y1 += k->y + s;
-	for (i = 0; i < 4; i++)
-		o.r[i] = o.r[i] > 0 ? fmaxf(o.r[i] + s, 0) : 0;
+	round_by(&o, (float[]){ s, s, s, s }, 1);
 	if (p >> 24 == 0)
 		return;
 	if (o.x1 <= o.x0 || o.y1 <= o.y0) {
@@ -334,8 +404,7 @@ shadow(struct image *im, const struct round *r, const struct shadow *k,
 	round_fit(&o);
 	/* Where it's round the distance to the edge says it well enough,
 	 * unless there's more blur than box. */
-	for (i = 0; i < 4 && o.any; i++)
-		turn = fmaxf(turn, o.r[i] + 1);
+	turn = o.any ? round_most(&o) + 1 : 0;
 	round = o.any && blur >= 1 && fminf(o.x1 - o.x0, o.y1 - o.y0) > blur *
 	    1.5f;
 	l = k->inside ? limit(im, r->x0, r->y0, r->x1, r->y1) : limit(im, o.x0
@@ -459,8 +528,7 @@ pixels_draw(struct image *im, const uint32_t *px, int w, int h, float x,
 	struct limits l = limit(im, r->x0, r->y0, r->x1, r->y1);
 	int ox = (int)whole(x), oy = (int)whole(y), i, k;
 	unsigned most = (unsigned)(opacity * 255 + 0.5f);
-	float edge = r->any ? fmaxf(fmaxf(r->r[0], r->r[1]), fmaxf(r->r[2],
-	    r->r[3])) + 1 : 0;
+	float edge = r->any ? round_most(r) + 1 : 0;
 
 	if (px == NULL || w <= 0 || h <= 0)
 		return;
@@ -509,8 +577,41 @@ struct wash {
 	unsigned used;
 };
 
+/* How a gradient goes on: v[0] and v[1] are from its middle to the first pixel,
+ * v[2] is its kind, and v[3] and v[4] how fast it goes. v[5] and v[6] are for
+ * those that begin again. Returns where a place is between its ends. */
+enum { GO_STRAIGHT, GO_OUT, GO_AROUND };
+
+static inline float
+wash_at(const float *v, float a, float b)
+{
+	float t;
+
+	if (v[2] == GO_STRAIGHT)
+		t = a * v[3] + b * v[4] + 0.5f;
+	else if (v[2] == GO_OUT) {
+		a *= v[3];
+		b *= v[4];
+		t = sqrtf(a * a + b * b);
+	} else {
+		t = atan2f(a, -b) / (2 * (float)M_PI) - v[3];
+		t -= floorf(t);
+	}
+	if (v[6] != 0) {
+		t = (t - v[5]) / v[6];
+		t -= floorf(t);
+	}
+	return t;
+}
+
+static inline uint32_t
+step_at(const uint32_t *steps, float t)
+{
+	return steps[t <= 0 ? 0 : t >= 1 ? 1023 : (int)(t * 1023)];
+}
+
 static const uint32_t *
-wash_of(const uint32_t *steps, const float *v, bool radial, int w, int h)
+wash_of(const uint32_t *steps, const float *v, int w, int h)
 {
 	static struct wash all[6];
 	static unsigned now;
@@ -538,51 +639,55 @@ wash_of(const uint32_t *steps, const float *v, bool radial, int w, int h)
 	k->used = ++now;
 	k->px = xmalloc((size_t)w * (size_t)h * 4);
 	for (y = 0; y < h; y++)
-		for (x = 0; x < w; x++) {
-			float a = (float)x + v[0], b = (float)y + v[1], t;
-
-			t = radial ? sqrtf(a * a * v[3] + b * b * v[4]) : a *
-			    v[2] + b * v[3] + 0.5f;
-			if (v[6] != 0) {
-				t = (t - v[5]) / v[6];
-				t -= floorf(t);
-			}
-			k->px[(size_t)y * (size_t)w + (size_t)x] = steps[t <= 0
-			    ? 0 : t >= 1 ? 1023 : (int)(t * 1023)];
-		}
+		for (x = 0; x < w; x++)
+			k->px[(size_t)y * (size_t)w + (size_t)x] = step_at(
+			    steps, wash_at(v, (float)x + v[0], (float)y +
+			    v[1]));
 	return k->px;
 }
 
+/* How far a radial one reaches, across and down. (x, y) is its middle. */
 static void
-gradient_draw(struct image *im, const struct round *r, const struct gradient *g,
-    float x, float y, float w, float h, float opacity)
+gradient_size(const struct gradient *g, float x, float y, float w, float h,
+    float *rx, float *ry)
 {
-	struct limits l = limit(im, r->x0, r->y0, r->x1, r->y1);
-	uint32_t *steps;
-	float at[16], a, dx, dy, len, from = 0, all = 1;
-	int i, k, n = g->n, j;
+	float near_x = fminf(fabsf(x), fabsf(w - x)), near_y = fminf(fabsf(y),
+	    fabsf(h - y)), far_x = fmaxf(fabsf(x), fabsf(w - x)), far_y =
+	    fmaxf(fabsf(y), fabsf(h - y));
+	bool near = g->up_to == UP_TO_NEAR_SIDE || g->up_to ==
+	    UP_TO_NEAR_CORNER, corner = g->up_to == UP_TO_FAR_CORNER ||
+	    g->up_to == UP_TO_NEAR_CORNER;
+	float a = near ? near_x : far_x, b = near ? near_y : far_y;
 
-	/* Where the colors are, from 0 to 1 */
-	a = g->angle * (float)M_PI / 180;
-	dx = sinf(a);
-	dy = -cosf(a);
-	if (g->to_x != 0 || g->to_y != 0) {
-		dx = (float)g->to_x * h;	/* the middle goes corner to */
-		dy = (float)g->to_y * w;	/* corner */
-		len = sqrtf(dx * dx + dy * dy);
-		if (len > 0) {
-			dx /= len;
-			dy /= len;
-		}
+	if (g->up_to == UP_TO_THIS) {
+		a = len_px(g->w, w);
+		b = len_px(g->h, h);
+	} else if (g->circle)
+		a = b = corner ? sqrtf(a * a + b * b) : near ? fminf(a, b) :
+		    fmaxf(a, b);
+	else if (corner) {
+		a *= 1.41421356f;
+		b *= 1.41421356f;
 	}
-	len = fabsf(w * dx) + fabsf(h * dy);
-	if (g->radial)
-		len = sqrtf(w * w + h * h) / 2;
-	if (len <= 0)
-		return;
-	for (i = 0; i < n; i++)
+	*rx = fmaxf(a, 0.01f);
+	*ry = fmaxf(b, 0.01f);
+}
+
+/* The 1024 colors that it goes through. from and all: if it begins again, what
+ * part of it does. len is how long it is in pixels. */
+static uint32_t *
+gradient_steps(const struct gradient *g, float len, float *from, float *all)
+{
+	uint32_t *steps, color[COUNT(g->stop)];
+	float at[COUNT(g->stop)], v;
+	int n = g->n, i, k, j;
+
+	*from = *all = 0;
+	for (i = 0; i < n; i++) {
 		at[i] = g->stop[i].at.word == W_length ? len_px(g->stop[i].at,
 		    len) / len : i == 0 ? 0 : i == n - 1 ? 1 : -1e9f;
+		color[i] = premultiply(g->stop[i].color);
+	}
 	for (i = 1; i < n; i++) {
 		if (at[i] == -1e9f) {
 			for (k = i; at[k] == -1e9f; k++)
@@ -593,87 +698,116 @@ gradient_draw(struct image *im, const struct round *r, const struct gradient *g,
 		}
 		at[i] = fmaxf(at[i], at[i - 1]);
 	}
+	for (i = 1; i < n - 1; i++)
+		if (g->stop[i].hint)
+			color[i] = blend(color[i - 1], color[i + 1], 0.5f);
 	if (g->again && at[n - 1] > at[0]) {
 		/* What's between the first and the last, over and over */
-		from = at[0];
-		all = at[n - 1] - at[0];
+		*from = at[0];
+		*all = at[n - 1] - at[0];
 		for (i = 0; i < n; i++)
-			at[i] = (at[i] - from) / all;
+			at[i] = (at[i] - *from) / *all;
 	}
 	steps = xmalloc(sizeof(*steps) * 1024);
 	for (i = 0, k = 0; i < 1024; i++) {
-		float t = (float)i / 1023, v;
+		float t = (float)i / 1023;
 
 		while (k < n - 1 && at[k + 1] <= t)
 			k++;
 		if (t <= at[0])
-			steps[i] = premultiply(g->stop[0].color);
+			steps[i] = color[0];
 		else if (k >= n - 1)
-			steps[i] = premultiply(g->stop[n - 1].color);
+			steps[i] = color[n - 1];
 		else {
-			v = (t - at[k]) / (at[k + 1] - at[k]);
-			steps[i] = blend(premultiply(g->stop[k].color),
-			    premultiply(g->stop[k + 1].color), fminf(fmaxf(v,
-			    0), 1));
+			v = fminf(fmaxf((t - at[k]) / (at[k + 1] - at[k]), 0),
+			    1);
+			steps[i] = g->space == MIX_IN_RGB || g->stop[k].hint ||
+			    g->stop[k + 1].hint ? blend(color[k], color[k + 1],
+			    v) : premultiply(css_blend(g->space, g->stop[k].color,
+			    g->stop[k + 1].color, 1 - v, v));
 		}
 	}
-	if ((g->radial || fabsf(dx) >= 1e-6f) && w * h > 64 * 64 && w * h <
-	    1 << 21 && w < 4096 && h < 4096 && (float)(l.x1 - l.x0) * (float)(
-	    l.y1 - l.y0) > w * h / 3) {
-		float left = floorf(x), high = floorf(y), v[9] = { left + 0.5f -
-		    x - w / 2, high + 0.5f - y - h / 2, dx / len, dy / len, 0,
-		    from, g->again ? all : 0, w, h };
+	return steps;
+}
+
+static void
+gradient_draw(struct image *im, const struct round *r, const struct gradient *g,
+    float x, float y, float w, float h, float opacity)
+{
+	struct limits l = limit(im, r->x0, r->y0, r->x1, r->y1);
+	uint32_t *steps;
+	float a = g->angle * (float)M_PI / 180, dx = sinf(a), dy = -cosf(a),
+	    len, mx = w / 2, my = h / 2, v[9] = { 0 };
+	int i, k;
+
+	if (g->radial || g->conic) {
+		mx = len_px(g->x, w);
+		my = len_px(g->y, h);
+	}
+	if (g->radial) {
+		gradient_size(g, mx, my, w, h, &dx, &dy);
+		len = dx;
+		v[2] = GO_OUT;
+		v[3] = 1 / dx;
+		v[4] = 1 / dy;
+	} else if (g->conic) {
+		len = 1;
+		v[2] = GO_AROUND;
+		v[3] = g->angle / 360;
+	} else {
+		if (g->to_x != 0 || g->to_y != 0) {
+			/* The color of the middle goes corner to corner. */
+			dx = (float)g->to_x * h;
+			dy = (float)g->to_y * w;
+			len = sqrtf(dx * dx + dy * dy);
+			if (len > 0) {
+				dx /= len;
+				dy /= len;
+			}
+		}
+		len = fabsf(w * dx) + fabsf(h * dy);
+		if (len <= 0)
+			return;
+		v[2] = GO_STRAIGHT;
+		v[3] = dx / len;
+		v[4] = dy / len;
+	}
+	steps = gradient_steps(g, len, &v[5], &v[6]);
+	if ((v[2] != GO_STRAIGHT || fabsf(dx) >= 1e-6f) && w * h > 64 * 64 &&
+	    w * h < 1 << 21 && w < 4096 && h < 4096 && (float)(l.x1 - l.x0) *
+	    (float)(l.y1 - l.y0) > w * h / 3) {
+		float left = floorf(x), high = floorf(y);
 		int many_w = (int)ceilf(x + w - left), many_h = (int)ceilf(y +
 		    h - high);
 
-		if (g->radial) {
-			v[2] = 1;
-			v[3] = 2 / (w * w);
-			v[4] = 2 / (h * h);
-		}
-		pixels_draw(im, wash_of(steps, v, g->radial, many_w, many_h),
-		    many_w, many_h, left, high, false, false, r, opacity);
+		v[0] = left + 0.5f - x - mx;
+		v[1] = high + 0.5f - y - my;
+		pixels_draw(im, wash_of(steps, v, many_w, many_h), many_w,
+		    many_h, left, high, false, false, r, opacity);
 		free(steps);
 		return;
 	}
 	for (k = l.y0; k < l.y1; k++) {
 		uint32_t *row = im->px + (size_t)k * (size_t)im->stride;
-		float v = (float)k + 0.5f - y - h / 2;
+		float down = (float)k + 0.5f - y - my;
 
 		/* Up or down, a row is all the same. */
-		if (!g->radial && fabsf(dx) < 1e-6f && !r->any) {
-			float t = v * dy / len + 0.5f;
-			uint32_t c;
-
-			if (g->again) {
-				t = (t - from) / all;
-				t -= floorf(t);
-			}
-			c = steps[t <= 0 ? 0 : t >= 1 ? 1023 : (int)(t *
-			    1023)];
+		if (v[2] == GO_STRAIGHT && fabsf(dx) < 1e-6f && !r->any) {
 			if (l.x1 > l.x0)
-				over_row(row + l.x0, c, (unsigned)(opacity *
-				    255 + 0.5f), l.x1 - l.x0);
+				over_row(row + l.x0, step_at(steps, wash_at(v,
+				    0, down)), (unsigned)(opacity * 255 + 0.5f),
+				    l.x1 - l.x0);
 			continue;
 		}
 		for (i = l.x0; i < l.x1; i++) {
-			float u = (float)i + 0.5f - x - w / 2, t, c = opacity;
+			float c = opacity;
 
-			if (g->radial)
-				t = sqrtf(u * u * h / w + v * v * w / h) /
-				    sqrtf(w * h) * 1.41421f;
-			else
-				t = (u * dx + v * dy) / len + 0.5f;
-			if (g->again) {
-				t = (t - from) / all;
-				t -= floorf(t);
-			}
 			if (r->any)
 				c *= inside(r, i, k);
 			if (c > 0)
-				row[i] = over(row[i], steps[t <= 0 ? 0 : t >=
-				    1 ? 1023 : (int)(t * 1023)], (unsigned)(c *
-				    255 + 0.5f));
+				row[i] = over(row[i], step_at(steps, wash_at(v,
+				    (float)i + 0.5f - x - mx, down)),
+				    (unsigned)(c * 255 + 0.5f));
 		}
 	}
 	free(steps);
@@ -758,6 +892,50 @@ back_draw(struct image *im, struct sight *s, const struct style *st,
 	    W_repeat || k->repeat == W_repeat_y, r, opacity);
 }
 
+/* Its pictures mix with each other, and the color below them. */
+static void
+background_mixed(struct image *im, struct sight *s, const struct style *st,
+    const struct round *r, float x, float y, float w, float h, float opacity)
+{
+	struct limits l = limit(im, r->x0, r->y0, r->x1, r->y1);
+	int many_w = l.x1 - l.x0, many_h = l.y1 - l.y0, i, k, n;
+	size_t size;
+	uint32_t *all, *one;
+	struct image to;
+	struct round here = *r;
+	struct span names, name;
+	enum blend how[32];
+
+	if (many_w <= 0 || many_h <= 0)
+		return;
+	size = (size_t)many_w * (size_t)many_h;
+	all = xcalloc(size, 4);
+	one = xmalloc(size * 4);
+	here.x0 -= (float)l.x0;
+	here.x1 -= (float)l.x0;
+	here.y0 -= (float)l.y0;
+	here.y1 -= (float)l.y0;
+	names = (struct span){ st->bg_mixed, strlen(st->bg_mixed) };
+	for (n = 0; n < COUNT(how) && span_next(&names, &name, ','); n++)
+		how[n] = blend_named(name.s, name.n);
+	to = (struct image){ all, many_w, many_h, many_w };
+	fill_round(&to, &here, st->bg);
+	to.px = one;
+	for (i = st->nback - 1; i >= 0; i--) {
+		memset(one, 0, size * 4);
+		back_draw(&to, s, st, &st->back[i], &here, x - (float)l.x0, y -
+		    (float)l.y0, w, h, 1);
+		blend_pixels(n > 0 ? how[i % n] : BLEND_NOT, all, one, 255,
+		    (int)size);
+	}
+	for (k = 0; k < many_h; k++)
+		over_pixels(im->px + (size_t)(l.y0 + k) * (size_t)im->stride +
+		    l.x0, all + (size_t)k * (size_t)many_w, (unsigned)(opacity *
+		    255 + 0.5f), many_w);
+	free(all);
+	free(one);
+}
+
 static void
 background(struct image *im, struct sight *s, const struct style *st,
     const struct round *r, float x, float y, float w, float h, float opacity)
@@ -766,6 +944,11 @@ background(struct image *im, struct sight *s, const struct style *st,
 
 	if (st->bg_clip == W_text || s->bare)
 		return;
+	if (st->bg_mixed != NULL && st->nback > 0 && strcmp(st->bg_mixed,
+	    "normal") != 0) {
+		background_mixed(im, s, st, r, x, y, w, h, opacity);
+		return;
+	}
 	fill_round(im, r, fainter(st->bg, opacity));
 	for (i = st->nback - 1; i >= 0; i--)
 		back_draw(im, s, st, &st->back[i], r, x, y, w, h, opacity);
@@ -1525,7 +1708,6 @@ item_draw(struct image *im, struct sight *s, const struct item *t)
 	struct image part;
 	struct round r;
 	float w = t->w, h = t->h, far;
-	int i;
 
 	if (l.x1 <= l.x0 || l.y1 <= l.y0)
 		return;
@@ -1567,17 +1749,8 @@ item_draw(struct image *im, struct sight *s, const struct item *t)
 		    t->box->border[RIGHT], h - t->box->border[TOP] -
 		    t->box->border[BOTTOM], t->opacity);
 		if (st->shadow != NULL) {
-			struct round in = r;
+			struct round in = round_within(r, t->box->border);
 
-			in.x0 += t->box->border[LEFT];
-			in.y0 += t->box->border[TOP];
-			in.x1 -= t->box->border[RIGHT];
-			in.y1 -= t->box->border[BOTTOM];
-			for (i = 0; i < 4; i++)
-				in.r[i] = fmaxf(in.r[i] - fmaxf(t->box->border[
-				    i < 2 ? TOP : BOTTOM], t->box->border[i ==
-				    0 || i == 3 ? LEFT : RIGHT]), 0);
-			round_fit(&in);
 			if (in.x1 > in.x0 && in.y1 > in.y0)
 				shadows(&part, &in, st, true, t->opacity);
 		}
@@ -1590,8 +1763,12 @@ item_draw(struct image *im, struct sight *s, const struct item *t)
 			uint32_t color = st->outline_color == COLOR_CURRENT ?
 			    st->color : st->outline_color;
 
-			r = round_of(st, t->x + ox - off, t->y + oy - off, w +
-			    off * 2, h + off * 2);
+			r.x0 -= off;
+			r.y0 -= off;
+			r.x1 += off;
+			r.y1 += off;
+			round_by(&r, (float[]){ off, off, off, off }, 1);
+			round_fit(&r);
 			borders(&part, &r, (float[]){ by, by, by, by },
 			    (uint32_t[]){ color, color, color, color },
 			    (uint8_t[]){ st->outline_style, st->outline_style,
@@ -2068,12 +2245,7 @@ mask(struct sheet_of_paper *p, struct sight *s, const struct bundle *g,
 		for (c = 0; c < 4 && m->clip != W_border_box; c++)
 			in[c] = b->border[c] + (m->clip == W_content_box ?
 			    b->padding[c] : 0);
-		r = round_new(x + in[LEFT], y + in[TOP], w - in[LEFT] -
-		    in[RIGHT], h - in[TOP] - in[BOTTOM]);
-		for (c = 0; c < 4; c++)
-			r.r[c] = fmaxf(len_px(st->radius[c], fminf(w, h)) -
-			    fmaxf(in[c], in[(c + 3) % 4]), 0);
-		round_fit(&r);
+		r = round_within(round_of(st, x, y, w, h), in);
 		back_draw(&im, s, st, m, &r, x, y, w, h, 1);
 		for (k = 0; one != NULL && k < size; k++) {
 			uint32_t u = all[k] >> 24, v = one[k] >> 24;
@@ -2266,7 +2438,7 @@ group_draw(struct image *im, struct sight *s, int item)
 		return;
 	if (paint_moved(g, ox, oy, &x, &y)) {
 		/* It's only somewhere else, by whole pixels. */
-		if (g->opacity > 0.998f && g->box->style->filter == NULL &&
+		if (g->opacity > 0.998f && !g->apart && g->box->style->filter == NULL &&
 		    g->box->style->clip_path == NULL && g->box->style->nmask ==
 		    0) {
 			struct image part = { im->px + (size_t)lim.y0 *
@@ -2301,8 +2473,8 @@ apart:
 		lim.y0 = lim.y0 > many ? lim.y0 : many;
 		lim.y1 = lim.y1 < p->h + many ? lim.y1 : p->h + many;
 		for (py = lim.y0; py < lim.y1 && lim.x1 > lim.x0; py++)
-			over_pixels(im->px + (size_t)py * (size_t)im->stride +
-			    lim.x0, p->px + (size_t)(py - many) * (size_t)p->w +
+			blend_pixels((enum blend)g->mix, im->px + (size_t)py *
+			    (size_t)im->stride + lim.x0, p->px + (size_t)(py - many) * (size_t)p->w +
 			    lim.x0 - k, (unsigned)(g->opacity * 255 + 0.5f),
 			    lim.x1 - lim.x0);
 		holes_on(im, s, p, g, ox, oy, lim);
@@ -2355,6 +2527,13 @@ apart:
 			left = g->opacity * down * down;
 			for (k = 0; k < 4; k++)
 				v[k] *= left;
+			if (g->mix != BLEND_NOT) {
+				for (k = 0; k < 4; k++)
+					out |= (uint32_t)fminf(v[k] + 0.5f, 255)
+					    << k * 8;
+				to[px] = blend_one((enum blend)g->mix, c, out);
+				continue;
+			}
 			left = 1 - v[3] / 255;
 			for (k = 0; k < 4; k++)
 				out |= (uint32_t)fminf(v[k] + (float)(c >> k * 8
@@ -2365,24 +2544,157 @@ apart:
 	holes_on(im, s, p, g, ox, oy, lim);
 }
 
+/* ---- Round corners that cut off what's in a box ----
+ * What was there before is remembered, and put back outside of them. */
+
+enum { ROUNDS = 12 };		/* one in the other */
+
+struct opened {
+	int id;
+	struct round r;
+	struct { struct limits l; uint32_t *px; } at[4];
+	int n;
+};
+
+static struct round
+round_inner(const struct rounded *o, float ox, float oy)
+{
+	const struct box *b = o->box;
+
+	return round_within(round_of(b->style, o->x + ox, o->y + oy, b->w,
+	    b->h), b->border);
+}
+
+int
+paint_corners(const struct rounded *o, float x, float y, int at[4][4])
+{
+	struct round r = round_inner(o, x, y);
+	float c[4], d[4], w = r.x1 - r.x0, h = r.y1 - r.y0;
+	int i, n = 0;
+
+	if (!r.any || !(r.x1 - r.x0 < 1e6f && r.y1 - r.y0 < 1e6f && fabsf(
+	    r.x0) < 1e6f && fabsf(r.y0) < 1e6f) || r.x1 <= r.x0 || r.y1 <=
+	    r.y0)
+		return 0;
+	for (i = 0; i < 4; i++) {
+		c[i] = ceilf(r.r[i]);
+		d[i] = ceilf(corner_down(&r, i));
+	}
+	/* Do they have pixels in common? */
+	if (c[0] + c[1] > w || c[2] + c[3] > w || d[0] + d[3] > h || d[1] +
+	    d[2] > h || (c[0] + c[2] > w && d[0] + d[2] > h) || (c[1] + c[3] >
+	    w && d[1] + d[3] > h)) {
+		at[0][0] = (int)floorf(r.x0);
+		at[0][1] = (int)floorf(r.y0);
+		at[0][2] = (int)ceilf(r.x1);
+		at[0][3] = (int)ceilf(r.y1);
+		return 1;
+	}
+	for (i = 0; i < 4; i++) {
+		bool left = i == 0 || i == 3, top = i < 2;
+
+		if (c[i] <= 0)
+			continue;
+		at[n][0] = (int)floorf(left ? r.x0 : r.x1 - c[i]);
+		at[n][1] = (int)floorf(top ? r.y0 : r.y1 - d[i]);
+		at[n][2] = (int)ceilf(left ? r.x0 + c[i] : r.x1);
+		at[n++][3] = (int)ceilf(top ? r.y0 + d[i] : r.y1);
+	}
+	return n;
+}
+
+static void
+round_open(struct image *im, const struct sight *s, struct opened *o, int id)
+{
+	const struct rounded *q = &s->l->rounds[id - 1];
+	float ox = q->fixed ? -s->fixed_x : -s->x, oy = q->fixed ? -s->fixed_y :
+	    -s->y;
+	int at[4][4], i, y, n = paint_corners(q, ox, oy, at);
+
+	o->id = id;
+	o->n = 0;
+	o->r = round_inner(q, ox, oy);
+	for (i = 0; i < n; i++) {
+		struct limits l = limit(im, (float)at[i][0], (float)at[i][1],
+		    (float)at[i][2], (float)at[i][3]);
+		size_t w = (size_t)(l.x1 - l.x0);
+		uint32_t *px;
+
+		if (l.x1 <= l.x0 || l.y1 <= l.y0)
+			continue;
+		px = xmalloc(w * (size_t)(l.y1 - l.y0) * 4);
+		for (y = l.y0; y < l.y1; y++)
+			memcpy(px + (size_t)(y - l.y0) * w, im->px + (size_t)y *
+			    (size_t)im->stride + l.x0, w * 4);
+		o->at[o->n].l = l;
+		o->at[o->n++].px = px;
+	}
+}
+
+static void
+round_shut(struct image *im, struct opened *o)
+{
+	int i, x, y;
+
+	for (i = 0; i < o->n; i++) {
+		struct limits l = o->at[i].l;
+		const uint32_t *was = o->at[i].px;
+
+		for (y = l.y0; y < l.y1; y++) {
+			uint32_t *row = im->px + (size_t)y * (size_t)im->stride;
+
+			for (x = l.x0; x < l.x1; x++, was++) {
+				float in;
+
+				if (row[x] == *was)
+					continue;
+				in = inside(&o->r, x, y);
+				if (in < 1)
+					row[x] = blend(*was, row[x], in);
+			}
+		}
+		free(o->at[i].px);
+	}
+}
+
 static void
 items_draw(struct image *im, struct sight *s, int from, int to)
 {
-	int i;
+	struct opened open[ROUNDS];
+	int i, k, n = 0;
 
-	for (i = from; i < to; i++)
-		if (s->l->items[i].kind == ITEM_OPEN) {
+	for (i = from; i < to; i++) {
+		const struct item *t = &s->l->items[i];
+		int want[ROUNDS], many = 0, id;
+
+		if (t->round != (n > 0 ? open[n - 1].id : 0)) {
+			for (id = t->round; id != 0 && many < ROUNDS; id =
+			    s->l->rounds[id - 1].outer)
+				want[many++] = id;
+			/* Those that are the same stay. */
+			for (k = 0; k < n && k < many && open[k].id ==
+			    want[many - 1 - k]; k++)
+				;
+			while (n > k)
+				round_shut(im, &open[--n]);
+			for (; n < many; n++)
+				round_open(im, s, &open[n], want[many - 1 - n]);
+		}
+		if (t->kind == ITEM_OPEN) {
 			group_draw(im, s, i);
 			i = paint_shut(s->l, i);
 		} else
-			item_draw(im, s, &s->l->items[i]);
+			item_draw(im, s, t);
+	}
+	while (n > 0)
+		round_shut(im, &open[--n]);
 }
 
 void
 paint(struct image *im, struct sight *s)
 {
 	const struct layout *l = s->l;
-	struct round all = { 0, 0, (float)im->w, (float)im->h, { 0 }, false };
+	struct round all = { .x1 = (float)im->w, .y1 = (float)im->h };
 	float view_w = s->view_w > 0 ? s->view_w : all.x1, view_h = s->view_h >
 	    0 ? s->view_h : all.y1;
 	int i;

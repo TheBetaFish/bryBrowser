@@ -128,9 +128,12 @@ struct style {
 	float outline_width, outline_off;
 	bool turns;		/* the transform does more than moving */
 	bool stacks;		/* what's in it is one thing for the others */
+	uint8_t mix;		/* mix-blend-mode, from blend.h */
 	bool one_sided, deep;	/* backface-visibility, transform-style */
 	struct len line_height, valign_by;
 	struct len margin[4], padding[4], inset[4], radius[4];
+	struct len radius_down[4];	/* if the corners aren't circles */
+	bool ovals;		/* ...which this says */
 	struct len width, height, min_width, max_width, min_height, max_height;
 	struct len basis, gap_row, gap_column, indent, letter;
 	struct len move_x, move_y;	/* transform, if it only moves things */
@@ -160,6 +163,7 @@ struct style {
 	const char *grid_columns, *grid_rows, *grid_areas;
 	const char *column_start, *column_end, *row_start, *row_end, *area;
 	const char *isolation, *will_change, *contain, *mixed, *cut;
+	const char *bg_mixed;	/* background-blend-mode */
 	/* What moves, and how */
 	const char *trans_props, *trans_times, *trans_waits, *trans_eases;
 	const char *anim_names, *anim_times, *anim_waits, *anim_eases;
@@ -289,15 +293,29 @@ bool css_checked(const struct node *n);
 bool css_empty(const struct node *n);
 bool css_picked(const struct node *select, const struct node *option);
 
+/* How two colors are mixed: as they are, or as they look, or by their hue */
+enum { MIX_IN_RGB, MIX_IN_OKLAB, MIX_IN_OKLCH };
+uint32_t css_blend(int space, uint32_t a, uint32_t b, float share_a,
+    float share_b);
+
 struct gradient {
-	bool radial, again;		/* repeating- */
+	bool radial, conic, again;	/* repeating- */
 	float angle;			/* in degrees, 0 is up */
 	int to_x, to_y;			/* a corner, instead of the angle */
+	int space;			/* MIX_IN_... */
+	struct len x, y;		/* the middle of the others */
+	bool circle;
+	/* How large a radial one is: up to what, or its own size */
+	enum { UP_TO_FAR_CORNER, UP_TO_NEAR_CORNER, UP_TO_FAR_SIDE,
+	    UP_TO_NEAR_SIDE, UP_TO_THIS } up_to;
+	struct len w, h;		/* from the middle */
 	int n;
 	struct {
 		uint32_t color;
 		struct len at;		/* or auto */
-	} stop[16];
+		bool hint;		/* no color, but where the middle
+					 * between the two around it is */
+	} stop[32];
 };
 /* name(what's in the brackets) */
 bool span_call(struct span s, const char *name, struct span *in);

@@ -50,6 +50,8 @@ struct seen {
 	int n, room, nnext, room_next;
 	struct group *group;	/* this time's */
 	int ngroups, groups_room;
+	bool *round;			/* which corners have marks already */
+	int rounds_room;
 	uint64_t *before;	/* the keys of the ones from last time */
 	int nbefore, before_room;
 	uint64_t all;		/* what matters for the whole page */
@@ -310,6 +312,48 @@ mark_add(struct seen *s)
 	return &s->next[s->nnext++];
 }
 
+static uint64_t
+round_key(uint64_t h, const struct rounded *o)
+{
+	const struct box *b = o->box;
+
+	h = stir_bytes(h, b->style->radius, sizeof(b->style->radius));
+	h = stir_bytes(h, b->style->radius_down, sizeof(
+	    b->style->radius_down));
+	h = stir_bytes(h, b->border, sizeof(b->border));
+	return stir_real(stir_real(h, b->w), b->h);
+}
+
+/* Round corners don't look like what's drawn there, but have to be right when
+ * something in them moves. */
+static void
+marks_round(struct seen *s, const struct sight *q, int id, float x, float y,
+    struct rect cut, uint64_t with)
+{
+	const struct rounded *o;
+	int at[4][4], n, i;
+	float ox, oy;
+
+	for (; id != 0 && !s->round[id - 1]; id = o->outer) {
+		o = &q->l->rounds[id - 1];
+		s->round[id - 1] = true;
+		ox = with == 0 && o->fixed ? -q->fixed_x : x;
+		oy = with == 0 && o->fixed ? -q->fixed_y : y;
+		n = paint_corners(o, ox, oy, at);
+		for (i = 0; i < n; i++) {
+			struct mark *m = mark_add(s);
+
+			m->at = both(cut, (struct rect){ at[i][0], at[i][1],
+			    at[i][2], at[i][3] });
+			m->clip = cut;
+			m->x = o->x + ox;
+			m->y = o->y + oy;
+			m->key = none(m->at) ? 0 : round_key(stir(with, 40 +
+			    (uint64_t)i), o) | 1;
+		}
+	}
+}
+
 /* The number of everything in a group, and of where that is within it. Groups in
  * there get theirs, too. */
 static uint64_t
@@ -323,7 +367,14 @@ group_key(struct seen *s, const struct sight *q, int item)
 
 	for (i = item + 1; i < end; i++) {
 		const struct item *t = &l->items[i];
+		int k = t->round;
 
+		for (; k != 0; k = l->rounds[k - 1].outer) {
+			const struct rounded *o = &l->rounds[k - 1];
+
+			h = stir_far(stir_far(round_key(h, o), o->x - g->x),
+			    o->y - g->y);
+		}
 		if (t->kind == ITEM_OPEN) {
 			h = stir(h, group_key(s, q, i));
 			matrix_at(l->groups[t->group - 1].m, g->x, g->y, &x,
@@ -356,7 +407,7 @@ group_key(struct seen *s, const struct sight *q, int item)
 		h = stir_real(h, g->m[i]);
 	for (i = 0; i < 4; i++)
 		h = stir_far(h, g->clip[i] - (i & 1 ? g->y : g->x));
-	return stir_real(stir(h, g->flat), g->opacity);
+	return stir_real(stir(h, (uint64_t)g->mix << 1 | g->flat), g->opacity);
 }
 
 /* The items from "from" on. x and y are how far they are from the picture's
@@ -376,6 +427,7 @@ marks_make(struct seen *s, const struct sight *q, int from, int to, float x,
 
 		if (t->kind == ITEM_SHUT)
 			continue;
+		marks_round(s, q, t->round, x, y, cut, with);
 		if (t->kind == ITEM_OPEN) {
 			const struct bundle *g = &l->groups[t->group - 1];
 			const struct style *st = g->box->style;
@@ -397,7 +449,7 @@ marks_make(struct seen *s, const struct sight *q, int from, int to, float x,
 				continue;
 			}
 			if (st->filter == NULL && st->clip_path == NULL &&
-			    st->nmask == 0 && paint_moved(g, ox, oy, &mx, &my)) {
+			    st->nmask == 0 && !g->apart && paint_moved(g, ox, oy, &mx, &my)) {
 				/* What's in it is where it seems to be. */
 				marks_make(s, q, i + 1, end, mx, my, c, stir(
 				    stir_real(with + 1, g->opacity), 9));
@@ -456,7 +508,12 @@ marks_make(struct seen *s, const struct sight *q, int from, int to, float x,
 		m->even = both(c, in);
 		for (k = 0; k < 4; k++)
 			m->round = fmaxf(m->round, len_px(
-			    t->box->style->radius[k], fminf(t->w, t->h)));
+			    t->box->style->radius[k], fmaxf(t->w, t->h)));
+		if (t->box->style->ovals)
+			for (k = 0; k < 4; k++)
+				m->round = fmaxf(m->round, len_px(
+				    t->box->style->radius_down[k], fmaxf(t->w,
+				    t->h)));
 	}
 }
 
@@ -781,6 +838,12 @@ seen_paint(struct image *im, const struct image *was, struct sight *s,
 	k->ngroups = s->l->ngroups;
 	for (i = 0; i < k->ngroups; i++)
 		k->group[i] = (struct group){ 0 };
+	if (k->rounds_room < s->l->nrounds) {
+		k->rounds_room = s->l->nrounds + 16;
+		k->round = xrealloc(k->round, (size_t)k->rounds_room);
+	}
+	if (s->l->nrounds > 0)
+		memset(k->round, 0, (size_t)s->l->nrounds);
 	memset(k->style, 0, sizeof(k->style));
 	k->nnext = 0;
 	extras(k, s, view);
@@ -908,6 +971,7 @@ seen_free(struct seen **seen)
 	free(s->mark);
 	free(s->next);
 	free(s->group);
+	free(s->round);
 	free(s->before);
 	free(s);
 	*seen = NULL;

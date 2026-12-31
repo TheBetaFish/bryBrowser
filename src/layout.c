@@ -908,6 +908,7 @@ struct view {
 					 * around it is scrolled */
 	float in[4];			/* the inside of what it's in */
 	int group;
+	int round, late_round;
 	float deep[16];			/* how it's turned, with the ones
 					 * around it */
 	bool in_deep;
@@ -956,6 +957,7 @@ item_add(struct walk *w, enum item_kind kind, struct box *b,
 	memcpy(t->clip, v->clip, sizeof(t->clip));
 	t->opacity = v->opacity;
 	t->group = v->group;
+	t->round = v->round;
 	if (v->group == 0 && !v->fixed && width > 0 && height > 0) {
 		l->w = fmaxf(l->w, fminf(x + width, v->clip[2]));
 		l->h = fmaxf(l->h, fminf(y + height, v->clip[3]));
@@ -1043,8 +1045,10 @@ draw_child(struct walk *w, struct box *b, const struct box *around,
 
 	if (b->out && b->style->floating == W_none) {
 		memcpy(k.clip, v->late_clip, sizeof(k.clip));
+		k.round = v->late_round;
 		if (b->style->position == W_fixed) {
 			k.fixed = true;
+			k.round = 0;
 			k.x = k.y = 0;
 			k.clip[0] = k.clip[1] = -1e9f;
 			k.clip[2] = k.clip[3] = 1e9f;
@@ -1195,7 +1199,7 @@ makes_group(const struct box *b)
 
 	return !nobody(b) && b->kind != BOX_INLINE && b->kind != BOX_ROW &&
 	    b->kind != BOX_GROUP && (st->turns || st->filter != NULL ||
-	    st->clip_path != NULL || st->nmask > 0 || (st->opacity < 1 && has_look(st) &&
+	    st->clip_path != NULL || st->nmask > 0 || st->mix != 0 || b->mixes || (st->opacity < 1 && has_look(st) &&
 	    b->first != NULL));
 }
 
@@ -1247,6 +1251,8 @@ group_open(struct walk *w, struct box *b, struct view *v)
 	g->outer = v->group;
 	g->fixed = v->fixed;
 	g->opacity = v->opacity;
+	g->mix = st->mix;
+	g->apart = b->mixes || st->mix != 0;
 	memcpy(g->clip, v->clip, sizeof(g->clip));
 	g->x = v->x;
 	g->y = v->y;
@@ -1294,8 +1300,24 @@ group_open(struct walk *w, struct box *b, struct view *v)
 	t->group = v->group = l->ngroups;
 	for (i = 0; i < 4; i++)
 		v->clip[i] = v->late_clip[i] = i < 2 ? -1e9f : 1e9f;
+	v->round = v->late_round = 0;
 	v->opacity = 1;
 	return !g->flat;
+}
+
+/* Something that mixes with what's below only does so with what's in the same
+ * pile: those with such a thing in them have to be drawn on their own. */
+static bool
+find_mixes(struct box *b)
+{
+	struct box *k;
+	bool any = false;
+
+	for (k = b->first; k != NULL; k = k->next)
+		any = find_mixes(k) || any;
+	b->mixes = any && b->parent != NULL && makes_pile(b) && b->kind !=
+	    BOX_INLINE;
+	return (!nobody(b) && b->style->mix != 0) || (any && !b->mixes);
 }
 
 static void
@@ -1321,6 +1343,30 @@ draw_box(struct walk *w, struct box *b, struct view v, struct pile *outer)
 		pile_end(w, &own, start);
 	}
 	item_add(w, ITEM_SHUT, b, &was, 0, 0, 0, 0)->group = v.group;
+}
+
+/* What's in it is cut off at its corners, too. */
+static void
+round_in(struct layout *l, const struct box *b, struct view *v)
+{
+	const struct style *st = b->style;
+	int i;
+
+	if (st->overflow_x == W_visible || st->overflow_y == W_visible)
+		return;
+	for (i = 0; i < 4 && len_px(st->radius[i], fmaxf(b->w,
+	    b->h)) < 1; i++)
+		;
+	if (i == 4)
+		return;
+	if (l->nrounds == l->rounds_room) {
+		l->rounds_room = l->rounds_room * 2 + 16;
+		l->rounds = xrealloc(l->rounds, sizeof(*l->rounds) *
+		    (size_t)l->rounds_room);
+	}
+	l->rounds[l->nrounds++] = (struct rounded){ b, v->round, v->fixed, v->x,
+	    v->y };
+	v->round = l->nrounds;
 }
 
 static void
@@ -1357,12 +1403,14 @@ draw_alone(struct walk *w, struct box *b, struct view v, struct pile *outer)
 		v.late_box = b;
 	}
 	if (scrolls && b->kind != BOX_ROW && b->kind != BOX_GROUP &&
-	    !(n != NULL && (n->tag == TAG_html || n->tag == TAG_body)))
+	    !(n != NULL && (n->tag == TAG_html || n->tag == TAG_body))) {
+		round_in(w->l, b, &v);
 		clip_to(v.clip, st->overflow_x == W_visible ? -1e9f : v.x +
 		    b->border[LEFT], st->overflow_y == W_visible ? -1e9f :
 		    v.y + b->border[TOP], st->overflow_x == W_visible ? 1e9f :
 		    v.x + b->w - b->border[RIGHT], st->overflow_y ==
 		    W_visible ? 1e9f : v.y + b->h - b->border[BOTTOM]);
+	}
 	if (n != NULL && scrolls) {
 		v.port[0] = v.x + b->border[LEFT];
 		v.port[1] = v.y + b->border[TOP];
@@ -1377,8 +1425,10 @@ draw_alone(struct walk *w, struct box *b, struct view v, struct pile *outer)
 			v.late_y = v.y;
 		}
 	}
-	if (!nobody(b) && st->position != W_static_)
+	if (!nobody(b) && st->position != W_static_) {
 		memcpy(v.late_clip, v.clip, sizeof(v.clip));
+		v.late_round = v.round;
+	}
 	draw_inside(w, b, &v, pile);
 	if (scrolls && n != NULL) {	/* how far it can be scrolled */
 		b->full_w = b->full_h = 0;
@@ -1409,7 +1459,7 @@ layout_items(struct layout *l, float window_w, float window_h)
 	struct pile pile = { 0 };
 	const struct box *html = l->root->first, *body;
 
-	l->nitems = l->ngroups = 0;
+	l->nitems = l->ngroups = l->nrounds = 0;
 	l->sticks = false;
 	l->texts = 0;
 	l->w = 0;
@@ -1434,6 +1484,7 @@ layout_items(struct layout *l, float window_w, float window_h)
 	v.port[3] = l->y + window_h;
 	v.in[2] = l->root->w;
 	v.in[3] = l->root->h;
+	find_mixes(l->root);
 	draw_box(&w, l->root, v, &pile);
 	pile_end(&w, &pile, 0);
 }
@@ -1574,5 +1625,6 @@ layout_free(struct layout *l)
 	arena_free(&l->arena);
 	free(l->items);
 	free(l->groups);
+	free(l->rounds);
 	free(l);
 }

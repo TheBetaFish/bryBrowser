@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: 0BSD */
 /* What the values in style sheets mean, and the style that each element ends up
  * with. */
+#include "blend.h"
 #include "css.h"
 #include "cssint.h"
 #include "font.h"
@@ -626,6 +627,78 @@ oklab(float l, float a, float b, float alpha)
 	    1.7076147010f * z), alpha);
 }
 
+static float
+gamma_off(float v)
+{
+	return v <= 0.04045f ? v / 12.92f : powf((v + 0.055f) / 1.055f, 2.4f);
+}
+
+/* The other way: how light it is, and two numbers for the color */
+static void
+to_oklab(uint32_t c, float *v)
+{
+	float r = gamma_off((float)(c >> 16 & 255) / 255), g = gamma_off(
+	    (float)(c >> 8 & 255) / 255), b = gamma_off((float)(c & 255) / 255);
+	float x = cbrtf(0.4122214708f * r + 0.5363325363f * g + 0.0514459929f *
+	    b), y = cbrtf(0.2119034982f * r + 0.6806995451f * g + 0.1073969566f
+	    * b), z = cbrtf(0.0883024619f * r + 0.2817188376f * g +
+	    0.6299787005f * b);
+
+	v[0] = 0.2104542553f * x + 0.7936177850f * y - 0.0040720468f * z;
+	v[1] = 1.9779984951f * x - 2.4285922050f * y + 0.4505937099f * z;
+	v[2] = 0.0259040371f * x + 0.7827717662f * y - 0.8086757660f * z;
+}
+
+static int
+mix_space(struct span s)
+{
+	return span_is(s, "oklab") || span_is(s, "lab") ? MIX_IN_OKLAB :
+	    span_is(s, "oklch") || span_is(s, "lch") ? MIX_IN_OKLCH :
+	    MIX_IN_RGB;
+}
+
+uint32_t
+css_blend(int space, uint32_t a, uint32_t b, float share_a, float share_b)
+{
+	float aa = (float)(a >> 24) / 255 * share_a, ab = (float)(b >> 24) /
+	    255 * share_b, all = aa + ab, v[3], w[3], r[3];
+	int i;
+
+	if (all <= 0)
+		return 0;
+	if (space == MIX_IN_RGB) {
+		for (i = 0; i < 3; i++)
+			r[i] = ((float)(a >> (16 - 8 * i) & 255) * aa + (float)
+			    (b >> (16 - 8 * i) & 255) * ab) / 255 / all;
+		return rgb(r[0], r[1], r[2], all);
+	}
+	to_oklab(a, v);
+	to_oklab(b, w);
+	if (space == MIX_IN_OKLCH) {
+		float ca = hypotf(v[1], v[2]), cb = hypotf(w[1], w[2]), ha =
+		    atan2f(v[2], v[1]), hb = atan2f(w[2], w[1]), c, h, by;
+
+		/* Gray has no direction of its own. */
+		if (ca < 0.002f || a >> 24 == 0)
+			ha = hb;
+		if (cb < 0.002f || b >> 24 == 0)
+			hb = ha;
+		by = hb - ha;
+		if (by > (float)M_PI)
+			by -= 2 * (float)M_PI;
+		else if (by < -(float)M_PI)
+			by += 2 * (float)M_PI;
+		c = (ca * aa + cb * ab) / all;
+		/* That one isn't made less by what's see-through. */
+		h = ha + by * share_b / (share_a + share_b);
+		return oklab((v[0] * aa + w[0] * ab) / all, c * cosf(h), c *
+		    sinf(h), all);
+	}
+	for (i = 0; i < 3; i++)
+		r[i] = (v[i] * aa + w[i] * ab) / all;
+	return oklab(r[0], r[1], r[2], all);
+}
+
 static uint32_t
 lab(float l, float a, float b, float alpha)
 {
@@ -805,10 +878,15 @@ color_read(struct span s, uint32_t current, bool dark, uint32_t *out, int deep)
 		}
 		if (span_call(s, "color-mix", &in)) {
 			uint32_t c[2];
-			float share[2] = { -1, -1 }, a[2], sum[4] = { 0 };
+			float share[2] = { -1, -1 };
+			struct span how;
+			int space = MIX_IN_RGB;
 
-			if (!span_next(&in, &one, ','))	/* in srgb */
+			if (!span_next(&in, &how, ','))	/* in srgb */
 				return false;
+			while (span_next(&how, &one, ' '))
+				if (mix_space(one) != MIX_IN_RGB)
+					space = mix_space(one);
 			for (i = 0; i < 2; i++) {
 				struct span part, piece;
 				bool any = false;
@@ -833,18 +911,12 @@ color_read(struct span s, uint32_t current, bool dark, uint32_t *out, int deep)
 				share[0] = share[1] < 0 ? 0.5f : 1 - share[1];
 			if (share[1] < 0)
 				share[1] = 1 - share[0];
-			for (i = 0; i < 2; i++) {
-				a[i] = (float)(c[i] >> 24) / 255 * share[i];
-				sum[3] += a[i];
-				for (n = 0; n < 3; n++)
-					sum[n] += (float)(c[i] >> (16 - 8 *
-					    n) & 255) / 255 * a[i];
+			/* What's missing from 100 % is see-through. */
+			if (share[0] + share[1] > 1) {
+				share[0] /= share[0] + share[1];
+				share[1] = 1 - share[0];
 			}
-			if (sum[3] <= 0)
-				*out = 0;
-			else
-				*out = rgb(sum[0] / sum[3], sum[1] / sum[3],
-				    sum[2] / sum[3], sum[3]);
+			*out = css_blend(space, c[0], c[1], share[0], share[1]);
 			return true;
 		}
 		return false;
@@ -908,6 +980,145 @@ css_color_plain(struct span s, uint32_t *color)
 	return color_read(s, 0xff000000, false, color, 0);
 }
 
+/* "30% 20px", "top right" or "right 10px bottom 20%" */
+static bool
+place_in(const struct style *st, const struct surround *around, struct span v,
+    struct len *x, struct len *y)
+{
+	const struct len end = { .pct = 100, .word = W_length };
+	struct span one[4];
+	struct len l;
+	int n = 0, i;
+	bool have_x = false;
+
+	*x = *y = (struct len){ .pct = 50, .word = W_length };
+	while (n < 4 && span_next(&v, &one[n], ' '))
+		n++;
+	for (i = 0; i < n; i++) {
+		struct len *to = NULL;
+		bool back = false;
+
+		if (span_is(one[i], "left") || span_is(one[i], "right"))
+			to = x;
+		else if (span_is(one[i], "top") || span_is(one[i], "bottom"))
+			to = y;
+		if (to != NULL) {
+			back = span_is(one[i], "right") || span_is(one[i],
+			    "bottom");
+			*to = back ? end : px(0);
+			have_x = have_x || to == x;
+			/* How far from there */
+			if (n < 3 || i + 1 == n || !css_length_in(st, around,
+			    one[i + 1], &l))
+				continue;
+			i++;
+			if (back && l.op == 0)
+				l = (struct len){ .px = -l.px, .pct = 100 -
+				    l.pct, .word = W_length };
+			*to = l;
+		} else if (span_is(one[i], "center"))
+			have_x = true;
+		else if (css_length_in(st, around, one[i], &l)) {
+			*(have_x || i > 0 ? y : x) = l;
+			have_x = true;
+		} else
+			return false;
+	}
+	return n > 0;
+}
+
+/* What's before the colors. False if it's a color already */
+static bool
+gradient_start(const struct style *st, struct span v, struct gradient *g,
+    bool old)
+{
+	struct surround a = { 100, 100, 1, false, false };
+	struct span one, at = { v.s + v.n, 0 };
+	struct value angle;
+	struct len l;
+	uint32_t color;
+	bool any = false, first = true;
+	int sizes = 0, by = old ? -1 : 1;
+
+	while (span_next(&v, &one, ' ')) {
+		if (first && css_color(st, one, &color))
+			return false;
+		first = false;
+		any = true;
+		if (span_is(one, "in")) {	/* a way to mix, like oklch */
+			if (!span_next(&v, &one, ' '))
+				break;
+			g->space = mix_space(one);
+		} else if (span_is(one, "at")) {
+			at = v;
+			break;
+		} else if (span_is(one, "from") || span_is(one, "to"))
+			continue;
+		else if (!g->radial && span_is(one, "top"))
+			g->to_y = -by;
+		else if (!g->radial && span_is(one, "bottom"))
+			g->to_y = by;
+		else if (!g->radial && span_is(one, "left"))
+			g->to_x = -by;
+		else if (!g->radial && span_is(one, "right"))
+			g->to_x = by;
+		else if (!g->radial && value_read(st, &a, 16, one, &angle) &&
+		    !angle.length)
+			g->angle = old ? 90 - angle.n : angle.n;
+		else if (span_is(one, "circle"))
+			g->circle = true;
+		else if (span_is(one, "farthest-corner") || span_is(one,
+		    "cover"))
+			g->up_to = UP_TO_FAR_CORNER;
+		else if (span_is(one, "closest-corner"))
+			g->up_to = UP_TO_NEAR_CORNER;
+		else if (span_is(one, "farthest-side"))
+			g->up_to = UP_TO_FAR_SIDE;
+		else if (span_is(one, "closest-side") || span_is(one,
+		    "contain"))
+			g->up_to = UP_TO_NEAR_SIDE;
+		else if (span_is(one, "hue") || span_is(one, "shorter"))
+			continue;
+		else if (g->radial && css_length(st, one, &l)) {
+			g->up_to = UP_TO_THIS;
+			*(sizes++ == 0 ? &g->w : &g->h) = l;
+		} else if (old && g->radial) {
+			/* It says where first, without an "at". */
+			at = (struct span){ one.s, (size_t)(v.s + v.n -
+			    one.s) };
+			break;
+		}
+	}
+	if (sizes == 1) {
+		g->circle = true;
+		g->h = g->w;
+	}
+	if (at.n > 0)
+		place_in(st, &last_around, at, &g->x, &g->y);
+	if (!g->radial && !g->conic && (g->to_x != 0) != (g->to_y != 0)) {
+		g->angle = g->to_y < 0 ? 0 : g->to_x > 0 ? 90 : g->to_y > 0 ?
+		    180 : 270;
+		g->to_x = g->to_y = 0;
+	}
+	return any;
+}
+
+/* Where a color is. All around is 100 %. */
+static bool
+stop_read(const struct style *st, const struct gradient *g, struct span s,
+    struct len *l)
+{
+	struct value v;
+
+	if (!g->conic || s.s[s.n - 1] == '%')
+		return css_length(st, s, l);
+	if (!value_read(st, &last_around, root_size, s, &v))
+		return false;
+	*l = v.length ? v.l : (struct len){ .pct = v.n / 3.6f, .word =
+	    W_length };
+	return true;
+}
+
 bool
 css_gradient(const struct style *st, struct span s, struct gradient *g)
 {
@@ -915,7 +1126,7 @@ css_gradient(const struct style *st, struct span s, struct gradient *g)
 	bool first = true, old = false;
 
 	memset(g, 0, sizeof(*g));
-	g->angle = 180;
+	g->x = g->y = (struct len){ .pct = 50, .word = W_length };
 	if (starts(s.s, "-webkit-") && s.n > 8) {
 		s.s += 8;
 		s.n -= 8;
@@ -928,59 +1139,35 @@ css_gradient(const struct style *st, struct span s, struct gradient *g)
 	}
 	if (span_call(s, "radial-gradient", &in))
 		g->radial = true;
-	else if (!span_call(s, "linear-gradient", &in))
+	else if (span_call(s, "conic-gradient", &in))
+		g->conic = true;
+	else if (span_call(s, "linear-gradient", &in))
+		g->angle = 180;
+	else
 		return false;
 	while (span_next(&in, &piece, ',') && g->n < COUNT(g->stop)) {
 		struct span rest = piece;
+		struct len l;
 		uint32_t color;
 		int marks = 0;
 
-		if (!span_next(&rest, &one, ' '))
-			continue;
 		if (first) {
-			struct surround a = { 100, 100, 1, false, false };
-			struct value v;
-
 			first = false;
-			if (g->radial) {
-				if (!css_color(st, one, &color))
-					continue;
-			} else if (span_is(one, "to") || (old &&
-			    (span_is(one, "top") || span_is(one, "left") ||
-			    span_is(one, "bottom") || span_is(one,
-			    "right")))) {
-				do {
-					int by = old ? -1 : 1;
-
-					if (span_is(one, "top"))
-						g->to_y = -by;
-					else if (span_is(one, "bottom"))
-						g->to_y = by;
-					else if (span_is(one, "left"))
-						g->to_x = -by;
-					else if (span_is(one, "right"))
-						g->to_x = by;
-				} while (span_next(&rest, &one, ' '));
-				if (g->to_x == 0 || g->to_y == 0) {
-					g->angle = g->to_y < 0 ? 0 : g->to_x >
-					    0 ? 90 : g->to_y > 0 ? 180 : 270;
-					g->to_x = g->to_y = 0;
-				}
-				continue;
-			} else if (value_read(st, &a, 16, one, &v) &&
-			    !v.length) {
-				g->angle = old ? 90 - v.n : v.n;
-				continue;
-			} else if (span_is(one, "in"))
+			if (gradient_start(st, piece, g, old))
 				continue;
 		}
-		if (!css_color(st, one, &color))
-			continue;		/* a hint in the middle */
+		if (!span_next(&rest, &one, ' '))
+			continue;
+		if (!css_color(st, one, &color)) {
+			if (g->n > 0 && stop_read(st, g, one, &l)) {
+				g->stop[g->n].hint = true;
+				g->stop[g->n++].at = l;
+			}
+			continue;
+		}
 		while (span_next(&rest, &one, ' ') && marks < 2 &&
 		    g->n < COUNT(g->stop)) {
-			struct len l;
-
-			if (!css_length(st, one, &l))
+			if (!stop_read(st, g, one, &l))
 				break;
 			g->stop[g->n].color = color;
 			g->stop[g->n++].at = l;
@@ -991,6 +1178,8 @@ css_gradient(const struct style *st, struct span s, struct gradient *g)
 			g->stop[g->n++].at = word_len(W_auto);
 		}
 	}
+	while (g->n > 0 && g->stop[g->n - 1].hint)
+		g->n--;
 	return g->n > 0;
 }
 
@@ -1088,11 +1277,31 @@ call_same(struct ctx *c, const struct prop *p, struct span v)
 static bool
 call_radius(struct ctx *c, const struct prop *p, struct span v)
 {
-	/* The second half, for corners that aren't round, is left out. */
-	const char *slash = css_scan(v.s, v.s + v.n, "/");
+	/* After the slash there's how high they are, if they aren't circles. */
+	const char *end = v.s + v.n, *slash = css_scan(v.s, end, "/");
+	struct len *l = c->st->radius_down;
+	int n = 0;
 
 	v.n = (size_t)(slash - v.s);
-	return call_sides(c, p, v);
+	c->st->ovals = false;
+	if (!call_sides(c, p, v))
+		return false;
+	if (slash == end)
+		return true;
+	v = (struct span){ slash + 1, (size_t)(end - slash - 1) };
+	for (struct span one; n < 4 && span_next(&v, &one, ' '); n++)
+		if (!css_length_in(c->st, c->around, one, &l[n]))
+			return false;
+	if (n == 0)
+		return false;
+	if (n < 2)
+		l[1] = l[0];
+	if (n < 3)
+		l[2] = l[0];
+	if (n < 4)
+		l[3] = l[1];
+	c->st->ovals = true;
+	return true;
 }
 
 static bool
@@ -1562,32 +1771,7 @@ call_bg_image(struct ctx *c, const struct prop *p, struct span v)
 static bool
 place_read(struct ctx *c, struct span v, struct len *x, struct len *y)
 {
-	struct span one;
-	struct len l;
-	int n = 0;
-
-	*x = *y = (struct len){ .pct = 50, .word = W_length };
-	while (span_next(&v, &one, ' ') && n < 4) {
-		if (span_is(one, "left"))
-			*x = px(0);
-		else if (span_is(one, "right"))
-			*x = (struct len){ .pct = 100, .word = W_length };
-		else if (span_is(one, "top")) {
-			*y = px(0);
-		} else if (span_is(one, "bottom")) {
-			*y = (struct len){ .pct = 100, .word = W_length };
-		} else if (span_is(one, "center"))
-			;
-		else if (css_length_in(c->st, c->around, one, &l)) {
-			if (n == 0)
-				*x = l;
-			else
-				*y = l;
-		} else
-			return false;
-		n++;
-	}
-	return n > 0;
+	return place_in(c->st, c->around, v, x, y);
 }
 
 static void
@@ -2413,6 +2597,7 @@ static const struct prop props[] = {
 	TEXT("will-change", will_change),
 	TEXT("contain", contain),
 	TEXT("mix-blend-mode", mixed),
+	TEXT("background-blend-mode", bg_mixed),
 	TEXT("clip", cut),
 	WORD("content-visibility", content_seen, false, "visible auto hidden"),
 	TEXT("-webkit-filter", filter),
@@ -4900,6 +5085,8 @@ css_settle(struct style *s)
 	if (s->overflow_x == W_visible && s->overflow_y == W_visible && names(
 	    s->contain, "strict content paint"))
 		s->overflow_x = s->overflow_y = W_clip;
+	s->mix = s->mixed != NULL ? (uint8_t)blend_named(s->mixed, strlen(
+	    s->mixed)) : BLEND_NOT;
 	s->turns = s->turns || s->rotate != NULL || s->scale != NULL;
 	if (s->turns)
 		s->move_x = s->move_y = px(0);
@@ -4908,5 +5095,5 @@ css_settle(struct style *s)
 	    names(s->isolation, "isolate") ||
 	    names(s->will_change, "transform opacity filter position top") ||
 	    names(s->contain, "strict content paint layout") ||
-	    (s->mixed != NULL && strcmp(s->mixed, "normal") != 0);
+	    s->mix != BLEND_NOT;
 }

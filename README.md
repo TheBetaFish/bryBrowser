@@ -150,13 +150,12 @@ gone when you close it. The sites and your network still see that you were there
   `src/brotli.c` has (about one in thirty). Variable fonts only have their usual
   weight. Text in those, and where pages ask for a font of the computer, is in
   BDE's typeface.
-- Video, sound, AVIF and BMP, and HTTP/3
+- Video, sound, AVIF, and HTTP/3
 - Frames can talk to each other, but not reach into each other, even if they're
   from the same site. *Back* doesn't go back in a frame, only in the whole page.
 - For scripts: WebGL, WebAssembly, and service workers. A `var` that's new in an
   `eval()` is a global one. What scripts do often is compiled only on amd64;
   on other processors everything is interpreted.
-- CSS: turning in 3D, blend modes, round corners for what's in a box that cuts
-  things off, and right-to-left text
+- CSS: turning in 3D, and right-to-left text
 - Frames aren't printed, and neither is what has to be scrolled inside of a page
 - In what pages let you edit: input methods for other scripts, and dragging text
