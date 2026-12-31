@@ -666,6 +666,9 @@ void
 keeper_nobody(void)
 {
 	const struct passwd *pw;
+	const struct group *sound;
+	gid_t groups[2];
+	int n = 1;
 
 	if (geteuid() != 0)
 		return;
@@ -674,7 +677,12 @@ keeper_nobody(void)
 		fprintf(stderr, "bryBrowser: there's no user named nobody\n");
 		exit(1);
 	}
-	if (chdir("/") < 0 || setgroups(1, &pw->pw_gid) < 0 ||
+	groups[0] = pw->pw_gid;
+	/* The speakers belong to these. */
+	sound = getgrnam("audio");
+	if (sound != NULL && sound->gr_gid != 0)
+		groups[n++] = sound->gr_gid;
+	if (chdir("/") < 0 || setgroups(n, groups) < 0 ||
 	    setgid(pw->pw_gid) < 0 || setuid(pw->pw_uid) < 0 ||
 	    setuid(0) == 0 || geteuid() == 0) {
 		fprintf(stderr, "bryBrowser: can't give up being root\n");

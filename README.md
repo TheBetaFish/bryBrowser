@@ -102,7 +102,8 @@ goes for frames and workers, too: each has a process of its own, and the window
 passes on what they say to each other.
 
 Apps on bryairBSD run as root for now, so the browser gives that up before it
-loads anything, and goes on as `nobody`. Two small helpers stay behind: one only
+loads anything, and goes on as `nobody`, who's only allowed to use the speakers
+besides. Two small helpers stay behind: one only
 keeps the files below and opens new ones in `~/Downloads`, the other only looks
 after `~/.cache/bryBrowser`.
 

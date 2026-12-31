@@ -377,7 +377,8 @@ stripe(struct image *im, float x, float y, float w, float h, uint32_t color)
 
 	if (w < h)
 		w = h;
-	snprintf(s, sizeof(s), "M%g %gh%ga%g %g 0 0 1 0 %gh%ga%g %g 0 0 1 0 %gz",
+	snprintf(s, sizeof(s), "M%g %gh%ga%g %g 0 0 1 0 %g"
+	    "h%ga%g %g 0 0 1 0 %gz",
 	    (double)(x + r), (double)y, (double)(w - h), (double)r, (double)r,
 	    (double)h, (double)(h - w), (double)r, (double)r, (double)-h);
 	shape_path(&p, s, strlen(s));

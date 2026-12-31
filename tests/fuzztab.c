@@ -5,8 +5,11 @@
 #include "../src/cell.h"
 #include "../src/page.h"
 #include "../src/recall.h"
+#include "../src/speaker.h"
 #include "../src/tab.h"
 #include "../src/vault.h"
+
+#include <sys/mman.h>
 
 #include <poll.h>
 #include <stdio.h>
@@ -85,9 +88,36 @@ ports_put(struct buf *b)
 		port_put(b);
 }
 
+/* Sound that can't be: the window plays it while this changes. */
+static void
+noise(struct voices *v)
+{
+	int n = (int)roll(20), i;
+	struct voice *o;
+
+	while (n-- > 0) {
+		o = &v->voice[roll(VOICES)];
+		atomic_store(&o->on, (uint32_t)roll(3));
+		atomic_store(&o->gain, (uint32_t)roll(2) * 65536 + (uint32_t)
+		    roll(3) * 2000000000);
+		atomic_store(&o->wrote, roll(2) == 0 ? roll(9999) :
+		    ~(uint64_t)0 - roll(9999));
+		atomic_store(&o->drop, roll(3) != 0 ? roll(9999) : ~(uint64_t)0
+		    - roll(9999));
+		atomic_store(&o->read, roll(9999));
+		atomic_store(&v->late, -(int64_t)roll(9999));
+		for (i = 0; i < 200; i++) {
+			uint32_t any = (uint32_t)roll(65536) << 16;
+
+			memcpy(&o->s[roll(VOICE_ROOM)][roll(2)], &any, 4);
+		}
+	}
+}
+
 static void
 evil(int fd)
 {
+	struct voices *v = NULL;
 	struct wire to = { .fd = fd };
 	struct msg *m;
 	int i, k, room = 0;
@@ -96,12 +126,25 @@ evil(int fd)
 	for (;;) {
 		wire_read(&to, false);
 		while ((m = wire_next(&to)) != NULL) {
-			if (m->what == TO_ROOM)
+			if (m->what == TO_ROOM) {
 				room = (int)get_int(&m->r);
+				close(wire_file(&to));
+			} else if (m->what == TO_SOUND) {
+				int file = wire_file(&to);
+
+				v = file < 0 ? MAP_FAILED : mmap(NULL,
+				    sizeof(*v), PROT_READ | PROT_WRITE,
+				    MAP_SHARED, file, 0);
+				if (v == MAP_FAILED)
+					v = NULL;
+				close(file);
+			}
 			free(m);
 		}
 		if (to.dead || roll(9000) == 0)
 			_exit(0);
+		if (v != NULL)
+			noise(v);
 		for (i = 0; i < 20; i++) {
 			int what = FROM_FRAME + (int)roll(FROM_SOUND + 2 -
 			    FROM_FRAME);
@@ -176,7 +219,7 @@ evil(int fd)
 				put_int(b, (int)roll(9));
 				put_int(b, most);
 				for (k = 0; k < most; k++) {
-					put_bytes(b, "abcdefgh" + roll(7), 1 +
+					put_bytes(b, &"abcdefgh"[roll(7)], 1 +
 					    roll(2));
 					if (how != KEEP_PUT)
 						continue;

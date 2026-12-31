@@ -7,6 +7,8 @@ import gzip
 import hashlib
 import http.server
 import os
+import re
+import struct
 import subprocess
 import sys
 import time
@@ -83,6 +85,42 @@ class Handler(http.server.BaseHTTPRequestHandler):
                         (self.headers.get('Cookie') or 'none') +
                         '<p><a href="/cookie">Again</a>',
                         Set_Cookie='taste=sweet; Path=/; HttpOnly')
+        elif p == '/long.wav':
+            # An hour of silence: 28 MB that nobody should have to load
+            most = 3600 * 8000
+            head = (b'RIFF' + struct.pack('<I', most + 36) + b'WAVEfmt ' +
+                    struct.pack('<IHHIIHH', 16, 1, 1, 8000, 8000, 1, 8) +
+                    b'data' + struct.pack('<I', most))
+            size = most + len(head)
+            how = re.fullmatch(r'bytes=(\d+)-(\d*)',
+                               self.headers.get('Range') or '')
+            a = int(how[1]) if how else 0
+            b = min(int(how[2]) if how and how[2] else size, size - 1)
+            self.send_response(206 if how else 200)
+            self.send_header('Content-Type', 'audio/wav')
+            self.send_header('Content-Length', str(b + 1 - a))
+            if how:
+                self.send_header('Content-Range', f'bytes {a}-{b}/{size}')
+            self.end_headers()
+            Handler.sent = getattr(Handler, 'sent', 0)
+            while a <= b:
+                part = (head[a:] if a < len(head) else
+                        bytes([128]) * 65536)[:b + 1 - a]
+                self.wfile.write(part)
+                a += len(part)
+                Handler.sent += len(part)
+        elif p == '/long':
+            self.answer('''<p id=o>Waiting<script>
+const a = new Audio('/long.wav');
+a.onloadedmetadata = () => { a.currentTime = 3000; };
+a.onseeked = async () => {
+    const n = await (await fetch('/long/sent')).text();
+    o.textContent = `${a.duration} s, at ${a.currentTime}, ` + (n < 2e7 ?
+        'a part' : 'all') + ' of it loaded';
+};
+</script>''')
+        elif p == '/long/sent':
+            self.answer(str(Handler.sent), 'text/plain')
         elif p == '/file.bin':
             self.answer(bytes(range(256)) * 300, 'application/octet-stream',
                         Content_Disposition='attachment; filename="../a b.bin"')
