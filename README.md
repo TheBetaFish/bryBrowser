@@ -14,8 +14,8 @@ It isn't built on WebKit, Chromium or Firefox. All of this is its own code:
 - frames: pages in pages. And lasting connections (WebSocket), for chats, games
   and news
 - CSS: selectors, variables, `calc()`, media queries, layers, gradients, shadows
-- fonts that pages bring along: TrueType, WOFF and WOFF2, with ligatures and
-  icons that are called by name
+- fonts that pages bring along: TrueType, OpenType, WOFF and WOFF2, with ligatures
+  and icons that are called by name
 - things that move: transitions, animations, turning, scaling, blur and clipping
 - layout: blocks, lines, floats, tables, flexbox, grid, things placed freely, and
   things that stick
@@ -137,10 +137,10 @@ gone when you close it. The sites and your network still see that you were there
 
 ## What's missing
 
-- Some fonts: those with PostScript outlines (most `.otf` files), and the few
-  WOFF2 files that use more of Brotli's word list than `src/brotli.c` has (about
-  one in twenty). Variable fonts only have their usual weight. Text in those, and
-  where pages ask for a font of the computer, is in BDE's typeface.
+- Some fonts: the few WOFF2 files that use more of Brotli's word list than
+  `src/brotli.c` has (about one in thirty). Variable fonts only have their usual
+  weight. Text in those, and where pages ask for a font of the computer, is in
+  BDE's typeface.
 - Video, sound, AVIF and BMP, and HTTP/3
 - Frames can talk to each other, but not reach into each other, even if they're
   from the same site. *Back* doesn't go back in a frame, only in the whole page.

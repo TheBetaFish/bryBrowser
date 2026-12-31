@@ -223,10 +223,10 @@ item_key(struct seen *s, const struct sight *q, const struct item *t)
 		}
 		return h;
 	case ITEM_THING:
-		/* What's in a form can change in many ways, and a canvas at any
-		 * time. */
-		if ((n->tag != TAG_img && n->tag != TAG_svg) || n->pic_failed ||
-		    q->focus == n)
+		/* What's in a form can change in many ways. */
+		if ((n->tag != TAG_img && n->tag != TAG_svg && (n->tag !=
+		    TAG_canvas || n->pic == NULL)) || n->pic_failed || q->focus
+		    == n)
 			return stir(h, ++odd);
 		h = stir_bytes(h, b->border, sizeof(b->border));
 		h = stir_bytes(h, b->padding, sizeof(b->padding));

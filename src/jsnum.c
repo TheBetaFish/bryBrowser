@@ -809,12 +809,54 @@ number_of(js *J, jsv v, const char *what)
 	return js_double(v);
 }
 
+/* The same for usual numbers, without all their digits: what they're made of
+ * fits into 128 bits */
+static bool
+fixed_short(double d, int places, char *out)
+{
+	static const uint64_t ten[] = { 1, 10, 100, 1000, 10000, 100000, 1000000,
+	    10000000, 100000000, 1000000000, 10000000000 };
+	unsigned __int128 all;
+	uint64_t whole, rest;
+	double m = fabs(d);
+	int e, i;
+	char s[32];
+	size_t n = sizeof(s);
+
+	if (places > 10 || !(m < 1e9))
+		return false;
+	/* d is m / 2^e, and m has no more than 53 bits. */
+	m = ldexp(frexp(m, &e), 53);
+	e = 53 - e;
+	all = (unsigned __int128)(uint64_t)m * ten[places];
+	if (e > 100)
+		all = 0;	/* it's far less than half */
+	else
+		all = (all + ((unsigned __int128)1 << (e - 1))) >> e;
+	whole = (uint64_t)all / ten[places];
+	rest = (uint64_t)all % ten[places];
+	s[--n] = '\0';
+	for (i = 0; i < places; i++, rest /= 10)
+		s[--n] = (char)('0' + rest % 10);
+	if (places > 0)
+		s[--n] = '.';
+	do
+		s[--n] = (char)('0' + whole % 10);
+	while ((whole /= 10) != 0);
+	if (d < 0)
+		s[--n] = '-';
+	memcpy(out, s + n, sizeof(s) - n);
+	return true;
+}
+
 static void
 fixed(double d, int places, char *out)
 {
 	char digits[1200], *p = out;
 	int e, i, count;
 
+	if (fixed_short(d, places, out))
+		return;
 	if (d < 0) {
 		*p++ = '-';
 		d = -d;

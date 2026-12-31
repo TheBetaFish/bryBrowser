@@ -425,6 +425,7 @@ struct line {
 	struct box *open[64];		/* inline boxes that go on */
 	int nopen;
 	float left, top;		/* where the lines are in the box */
+	bool tight;
 };
 
 /* The bits from..to are a line at y. Returns how high it is. */
@@ -438,6 +439,7 @@ line_done(struct line *l, struct bit *bits, int from, int to, float y, float x0,
 	    tall = 0;
 	int i, k, nopen = 0, spaces = 0, area = l->out->n;
 	uint8_t align = st->text_align;
+	bool pictures = false;
 
 	/* Spaces at the end don't count. */
 	for (k = to; k > from && (bits[k - 1].kind == BIT_CLOSE ||
@@ -448,6 +450,14 @@ line_done(struct line *l, struct bit *bits, int from, int to, float y, float x0,
 			bits[k - 1].len = 0;
 		}
 	text_height(st, &up, &down);
+	for (i = from; i < to && l->tight; i++) {
+		if (bits[i].kind == BIT_WORD || (bits[i].kind == BIT_SPACE &&
+		    bits[i].len > 0))
+			break;
+		pictures = pictures || bits[i].kind == BIT_BOX;
+	}
+	if (l->tight && pictures && i == to)
+		up = down = -1e6f;
 	for (i = from; i < to; i++) {
 		struct bit *r = &bits[i];
 
@@ -475,6 +485,8 @@ line_done(struct line *l, struct bit *bits, int from, int to, float y, float x0,
 			down = fmaxf(down, d);
 		}
 	}
+	if (up < -1e5f)
+		up = down = 0;
 	if (up + down < tall)
 		down = tall - up;
 	h = up + down;
@@ -697,6 +709,7 @@ lines_layout(struct place *p, struct box *b, float w, struct flow *flow,
 	int i = 0, k, nwaiting = 0;
 	bool first = true;
 
+	l.tight = p->tight;
 	l.left = b->border[LEFT] + b->padding[LEFT];
 	l.top = b->border[TOP] + b->padding[TOP];
 	bits_make(p, &t, b, w, b->want_h >= 0 ? b->want_h - box_extra_h(b) :

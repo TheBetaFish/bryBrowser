@@ -3,6 +3,7 @@
  * with. */
 #include "css.h"
 #include "cssint.h"
+#include "font.h"
 #include "motion.h"
 #include "colors.h"
 #include "letters.h"
@@ -178,6 +179,17 @@ number(const char **p, const char *end, bool *ok)
 	return *ok ? v : 0;
 }
 
+/* How wide a 0 is */
+static float
+zero_wide(const struct style *st)
+{
+	struct style k = *st;
+
+	k.letter = word_len(W_normal);
+	k.faces = faces_for(k.family, k.weight, k.italic);
+	return font_width("0", 1, &k);
+}
+
 static bool
 unit(struct calc *c, float v, const char *u, size_t n, struct value *out)
 {
@@ -202,7 +214,7 @@ unit(struct calc *c, float v, const char *u, size_t n, struct value *out)
 	else if (U("ex"))
 		by = size * 0.5f;
 	else if (U("ch"))
-		by = size * 0.56f;
+		by = zero_wide(c->st);
 	else if (U("lh") || U("rlh"))
 		by = size * 1.3f;
 	else if (n >= 2 && lower(u[n - 2]) == 'v' && lower(u[n - 1]) == 'w')
@@ -2408,9 +2420,9 @@ static const struct prop props[] = {
 	TEXT("-webkit-clip-path", clip_path),
 	CALL("font-size", font_size, true, call_font_size, NULL, true),
 	CALL("font", font_size, true, call_font, NULL, true),
-	CALL("font-weight", weight, true, call_font_weight, NULL, false),
-	CALL("font-style", italic, true, call_font_style, NULL, false),
-	CALL("font-family", mono, true, call_font_family, NULL, false),
+	CALL("font-weight", weight, true, call_font_weight, NULL, true),
+	CALL("font-style", italic, true, call_font_style, NULL, true),
+	CALL("font-family", mono, true, call_font_family, NULL, true),
 	CALL("line-height", line_height, true, call_line_height, NULL, false),
 	WORD("display", display, false, "none block inline inline-block flex "
 	    "inline-flex grid inline-grid table inline-table table-row "
@@ -3595,6 +3607,42 @@ finish(struct ctx *c, const struct node *n, bool pseudo)
 		s->overflow_y = W_auto;
 }
 
+/* Does it say how a field's edge or inside looks? */
+static bool
+looks_own(const struct decl *d)
+{
+	const char *name = d->name;
+
+	return (strncmp(name, "border", 6) == 0 && strstr(name, "radius") ==
+	    NULL) || strncmp(name, "background", 10) == 0 || strstr(name,
+	    "appearance") != NULL;
+}
+
+/* Ours have more room around their text than what pages are made for, so one
+ * that a page draws itself gets the usual one. */
+static void
+field_room(struct job *j, const struct decl *own, int nown, int nfound)
+{
+	struct style *st = j->c.st;
+	float zoom = j->c.around->zoom, side = st->padding[LEFT].px / zoom;
+	bool looks = false;
+	int i, k;
+
+	if (side < 5.9f)
+		return;
+	for (i = 0; i < nown && !looks; i++)
+		looks = looks_own(&own[i]);
+	for (i = 0; i < nfound && !looks; i++)
+		for (k = 0; j->found[i].pseudo == 0 && k < j->found[i].n &&
+		    !looks; k++)
+			looks = looks_own(&j->found[i].decls[k]);
+	if (!looks)
+		return;
+	st->padding[TOP].px = st->padding[BOTTOM].px = zoom;
+	st->padding[LEFT].px = st->padding[RIGHT].px = side > 7 ? 6 * zoom : 2 *
+	    zoom;
+}
+
 static struct style *
 make(struct job *j, const struct node *n, const struct style *parent,
     int nusual, int nfound, char pseudo, const struct style *was)
@@ -3621,6 +3669,10 @@ make(struct job *j, const struct node *n, const struct style *parent,
 					    early);
 		if (pseudo == 0)
 			old_ways(c, n);
+		if (pseudo == 0 && !early && (n->tag == TAG_input || n->tag ==
+		    TAG_button || n->tag == TAG_select || n->tag ==
+		    TAG_textarea))
+			field_room(j, own, nown, nfound);
 		for (i = 0; i < nfound; i++) {
 			if (j->found[i].pseudo != pseudo)
 				continue;

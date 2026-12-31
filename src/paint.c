@@ -313,7 +313,8 @@ shadow(struct image *im, const struct round *r, const struct shadow *k,
 	struct limits l;
 	uint32_t p = premultiply(color);
 	float *across, edge = r->any ? fmaxf(fmaxf(r->r[0], r->r[1]), fmaxf(
-	    r->r[2], r->r[3])) + 1 : 1;
+	    r->r[2], r->r[3])) + 1 : 1, turn = 0, reach = blur < 1 ? 1 :
+	    root * 2.2f + 1;
 	bool round;
 	int x, y, i;
 
@@ -333,6 +334,8 @@ shadow(struct image *im, const struct round *r, const struct shadow *k,
 	round_fit(&o);
 	/* Where it's round the distance to the edge says it well enough,
 	 * unless there's more blur than box. */
+	for (i = 0; i < 4 && o.any; i++)
+		turn = fmaxf(turn, o.r[i] + 1);
 	round = o.any && blur >= 1 && fminf(o.x1 - o.x0, o.y1 - o.y0) > blur *
 	    1.5f;
 	l = k->inside ? limit(im, r->x0, r->y0, r->x1, r->y1) : limit(im, o.x0
@@ -356,7 +359,17 @@ shadow(struct image *im, const struct round *r, const struct shadow *k,
 		int hide0 = (int)ceilf(r->x0 + side), hide1 = (int)floorf(
 		    r->x1 - side);
 
-		if (k->inside || (float)y < r->y0 + 1 || (float)y >= r->y1 - 1)
+		if (k->inside) {
+			/* Deep inside there's nothing of an inner one. */
+			float in = (float)y >= o.y0 + reach + turn && (float)y <
+			    o.y1 - reach - turn - 1 ? reach : reach + turn;
+
+			hide0 = (int)ceilf(fmaxf(o.x0 + in, (float)l.x0));
+			hide1 = (int)floorf(fminf(o.x1 - in, (float)l.x1));
+			if ((float)y < o.y0 + reach || (float)y >= o.y1 - reach
+			    - 1)
+				hide0 = hide1 = 0;
+		} else if ((float)y < r->y0 + 1 || (float)y >= r->y1 - 1)
 			hide0 = hide1 = 0;
 		for (x = l.x0; x < l.x1; x++) {
 			float c;

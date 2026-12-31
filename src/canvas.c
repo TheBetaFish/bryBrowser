@@ -145,6 +145,8 @@ canvas_reset(struct canvas *c)
 		c->node->pic = c->pic;
 	} else
 		memset(c->pic->px, 0, (size_t)w * (size_t)h * 4);
+	if (c->pic != NULL)
+		c->pic->id = 0;
 	c->foreign = false;
 }
 
@@ -514,6 +516,28 @@ soften(uint32_t *px, int w, int h, float by)
 	free(row);
 }
 
+/* A color between four: a and b, and below them d and e. u and v are how far it
+ * is from a, of 256. All four parts of the color are worked out at once. */
+static inline uint32_t
+between(uint32_t a, uint32_t b, uint32_t d, uint32_t e, unsigned u, unsigned v)
+{
+	const uint64_t odd = 0x00ff00ff00ff00ff;
+	uint64_t up, low, x, y;
+
+#define APART(c) (((uint64_t)(c) | (uint64_t)(c) << 24) & odd)
+	up = APART(a) * (256 - u) + APART(b) * u;
+	low = APART(d) * (256 - u) + APART(e) * u;
+#undef APART
+	/* Now 16 bits for each: two at a time, so that there's room for 24 */
+	x = (up & 0x0000ffff0000ffff) * (256 - v) + (low & 0x0000ffff0000ffff) *
+	    v + 0x0000800000008000;
+	y = (up >> 16 & 0x0000ffff0000ffff) * (256 - v) + (low >> 16 &
+	    0x0000ffff0000ffff) * v + 0x0000800000008000;
+	x = x >> 16 & 0x000000ff000000ff;
+	y = y >> 16 & 0x000000ff000000ff;
+	return (uint32_t)(x | y << 16 | x >> 24 | y >> 8);
+}
+
 /* A whole picture that isn't turned nor anything else: most are like that, and
  * games draw many. False if it isn't one. */
 static bool
@@ -527,8 +551,9 @@ put_upright(struct canvas *c, const struct shape *in, const struct paint *p,
 		int at[8];		/* where to look */
 		unsigned part;		/* of the second one, of 256 */
 		float cover;
-	} *col, row;
+	} *col, row = { .part = 0 };
 	uint32_t *got;
+	bool as_is = true;	/* pixel by pixel */
 
 	if (n == 5 && in->p[4].x == in->p[0].x && in->p[4].y == in->p[0].y)
 		n = 4;
@@ -574,10 +599,12 @@ put_upright(struct canvas *c, const struct shape *in, const struct paint *p,
 		    back[0], p->w);
 		col[x - ax].cover = fminf(x1, (float)x + 1) - fmaxf(x0,
 		    (float)x);
+		as_is = as_is && many <= 1 && col[x - ax].part == 0 &&
+		    col[x - ax].at[0] == col[0].at[0] + x - ax;
 	}
 	for (y = ay; y < by; y++) {
 		uint32_t *to = c->pic->px + (size_t)y * (size_t)c->pic->w;
-		const uint32_t *line[8];
+		const uint32_t *line[8], *from = got;
 		float high = (fminf(y1, (float)y + 1) - fmaxf(y0, (float)y)) *
 		    alpha;
 
@@ -585,7 +612,9 @@ put_upright(struct canvas *c, const struct shape *in, const struct paint *p,
 		    p->h);
 		for (k = 0; k < (many > 1 ? many : 2); k++)
 			line[k] = p->px + (size_t)row.at[k] * (size_t)p->w;
-		for (x = ax; x < bx; x++) {
+		if (as_is && row.part == 0)
+			from = line[0] + col[0].at[0];
+		for (x = from == got ? ax : bx; x < bx; x++) {
 			const struct column *l = &col[x - ax];
 			uint32_t q;
 
@@ -615,17 +644,9 @@ put_upright(struct canvas *c, const struct shape *in, const struct paint *p,
 
 				if (a == b && a == d && a == e)
 					q = a;
-				else {
-					unsigned u = l->part, v = row.part;
-
-					for (q = 0, k = 0; k < 32; k += 8)
-						q |= (((a >> k & 255) * (256 -
-						    u) + (b >> k & 255) * u) *
-						    (256 - v) + ((d >> k & 255)
-						    * (256 - u) + (e >> k & 255)
-						    * u) * v + 32768) >> 16 <<
-						    k;
-				}
+				else
+					q = between(a, b, d, e, l->part,
+					    row.part);
 			}
 			got[x - ax] = q;
 		}
@@ -638,12 +659,12 @@ put_upright(struct canvas *c, const struct shape *in, const struct paint *p,
 				cover = (cover * s->clip[(size_t)y * (size_t)
 				    c->pic->w + (size_t)x] + 127) / 255;
 			else if (x > ax && x < bx - 1) {
-				over_pixels(to + x, got + x - ax, cover, bx -
-				    1 - x);
+				over_pixels(to + x, from + x - ax, cover, bx
+				    - 1 - x);
 				x = bx - 2;
 				continue;
 			}
-			to[x] = over(to[x], got[x - ax], cover);
+			to[x] = over(to[x], from[x - ax], cover);
 		}
 	}
 #undef LOOK
@@ -1062,6 +1083,7 @@ drawn(js *J, struct canvas *c)
 	struct world *w = world_of(J);
 
 	c->pic->scaled_w = 0;
+	c->pic->id = 0;			/* it isn't what it was */
 	if (dom_connected(w, c->node))
 		w->p->need_draw = true;
 }

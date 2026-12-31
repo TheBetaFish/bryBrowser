@@ -564,6 +564,15 @@ svg_colors(struct page *p, struct node *n)
 		svg_wide = view != NULL ? (float)atof(view) : 0;
 		view = node_attr(n, "height");
 		svg_high = view != NULL ? (float)atof(view) : 0;
+		buf_printf(&b, "-zoom:%.5g;", (double)svg_zoom);
+		if (n->style != NULL && n->style->width.word == W_length &&
+		    !len_has_pct(n->style->width))
+			buf_printf(&b, "-wide:%.5g;", (double)(len_px(
+			    n->style->width, 0) / svg_zoom));
+		if (n->style != NULL && n->style->height.word == W_length &&
+		    !len_has_pct(n->style->height))
+			buf_printf(&b, "-high:%.5g;", (double)(len_px(
+			    n->style->height, 0) / svg_zoom));
 	}
 	svg_look(n, &b);
 	looks = svg_looks(n);

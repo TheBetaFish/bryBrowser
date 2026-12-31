@@ -22,6 +22,7 @@ struct place {				/* where layout is at */
 	struct arena *a;
 	size_fn size;
 	float window_w, window_h, zoom;
+	bool tight;			/* as the page's kind wants it */
 	struct box **late;		/* placed when all else is done */
 	int nlate, late_room;
 };

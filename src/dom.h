@@ -104,6 +104,7 @@ struct doc {
 	const char *title;
 	const char *refresh;		/* of <meta http-equiv=refresh> */
 	bool quirks;
+	bool tight;			/* no room for letters below pictures */
 	bool scripts;			/* they'll run: keep all of it */
 	int nodes;
 };

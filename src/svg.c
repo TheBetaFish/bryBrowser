@@ -63,6 +63,7 @@ struct blend {
 struct svg {
 	float x, y, w, h;		/* the viewBox */
 	bool stretch;
+	float zoom;			/* it has none: only the page's zoom */
 	struct op *op;
 	int nops, room;
 	struct blend *blend;
@@ -450,6 +451,19 @@ say_all(struct look *l, struct span s)
 			    colon - 1) });
 		p++;
 	}
+}
+
+/* The number after such a name, or 0 */
+static float
+said_number(struct span s, const char *name)
+{
+	size_t n = strlen(name), i;
+
+	for (i = 0; i + n < s.n; i++)
+		if ((i == 0 || s.s[i - 1] == ';') && memcmp(s.s + i, name, n) ==
+		    0)
+			return (float)atof(s.s + i + n);
+	return 0;
 }
 
 /* Rules like ".a,.b{fill:red}", for one class or name */
@@ -935,12 +949,17 @@ read_some(struct reader *r, const char *p, const char *end,
 		if (is(t, "svg") && !r->begun) {
 			if (r->extra.n > 0)
 				say_all(l, r->extra);
-			float v[4];
+			static const char *const rooms[] = { "-zoom:", "-wide:",
+			    "-high:" };
+			float v[4], room[3];
+			int i;
 			struct span box = get(t, "viewBox"), keep_ratio =
 			    get(t, "preserveAspectRatio"), w = get(t, "width"),
 			    h = get(t, "height");
 
 			r->begun = true;
+			for (i = 0; i < COUNT(room); i++)
+				room[i] = said_number(r->extra, rooms[i]);
 			s->w = w.n > 0 && w.s[w.n - 1] != '%' ? size(t,
 			    "width", 0, 0) : 0;
 			s->h = h.n > 0 && h.s[h.n - 1] != '%' ? size(t,
@@ -968,6 +987,12 @@ read_some(struct reader *r, const char *p, const char *end,
 					s->h = 150;
 				r->pic->w = (int)ceilf(fminf(s->w, 30000));
 				r->pic->h = (int)ceilf(fminf(s->h, 30000));
+				/* On a page it isn't made to fit. */
+				s->zoom = room[0];
+				if (s->zoom > 0 && room[1] > 0)
+					s->w = room[1];
+				if (s->zoom > 0 && room[2] > 0)
+					s->h = room[2];
 			}
 			s->stretch = same_n(keep_ratio.s, keep_ratio.n,
 			    "none");
@@ -1381,6 +1406,10 @@ svg_draw(struct svg *s, uint32_t *px, int w, int h, uint32_t color)
 		fit[0] = fit[3] = fminf(fit[0], fit[3]);
 	fit[4] = ((float)w - s->w * fit[0]) / 2 - s->x * fit[0];
 	fit[5] = ((float)h - s->h * fit[3]) / 2 - s->y * fit[3];
+	if (s->zoom > 0) {
+		fit[0] = fit[3] = s->zoom;
+		fit[4] = fit[5] = 0;
+	}
 	for (i = 0; i < s->nops; i++) {
 		struct op *o = &s->op[i];
 		struct shape t = { 0 };

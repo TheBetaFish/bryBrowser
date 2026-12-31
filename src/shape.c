@@ -459,7 +459,7 @@ shape_stroke(const struct shape *s, struct shape *out, float width,
 
 struct crossing {
 	float x;
-	int way;
+	int way, edge;
 };
 
 static int
@@ -472,15 +472,49 @@ by_x(const void *a, const void *b)
 
 struct edge {
 	float x0, y0, x1, y1;
-	int way;
+	int way, row;		/* the first row of samples that it's in */
 };
 
-static int
-by_top(const void *a, const void *b)
+/* How far down a row of samples is */
+static float
+sample_y(int row)
 {
-	const struct edge *p = a, *q = b;
+	return (float)(row / ROWS) + ((float)(row % ROWS) + 0.5f) / ROWS;
+}
 
-	return p->y0 < q->y0 ? -1 : p->y0 > q->y0;
+/* In the order they begin in, going down from pixel y0: they're counted. */
+static struct edge *
+edges_sort(struct edge *e, int n, int y0, int y1)
+{
+	int first = y0 * ROWS, rows = (y1 - y0) * ROWS, i, k, sum = 0;
+	struct edge *out = xmalloc(sizeof(*out) * (size_t)n);
+	int *count = xcalloc((size_t)rows + 1, sizeof(*count));
+
+	for (i = 0; i < n; i++) {
+		if (!(e[i].y0 < (float)y1))
+			k = rows;
+		else {
+			k = e[i].y0 <= (float)y0 ? first : (int)(e[i].y0 *
+			    ROWS);
+			while (k > first && sample_y(k - 1) >= e[i].y0)
+				k--;
+			while (sample_y(k) < e[i].y0)
+				k++;
+			k = k - first < rows ? k - first : rows;
+		}
+		e[i].row = k;
+		count[k]++;
+	}
+	for (i = 0; i <= rows; i++) {
+		k = count[i];
+		count[i] = sum;
+		sum += k;
+	}
+	for (i = 0; i < n; i++)
+		out[count[e[i].row]++] = e[i];
+	free(count);
+	free(e);
+	return out;
 }
 
 static uint32_t
@@ -502,8 +536,8 @@ shape_fill(struct image *im, const struct shape *s, bool evenodd,
 {
 	struct edge *e = xmalloc(sizeof(*e) * (size_t)(2 * s->n + 1));
 	struct crossing *c;
-	float *cover, top = 1e9f, bottom = -1e9f;
-	int *active, n = 0, i, from = 0, y, y0, y1, nactive = 0, next = 0;
+	float *cover, top = 1e9f, bottom = -1e9f, left = 1e9f, right = -1e9f;
+	int *active, n = 0, i, from = 0, y, y0, y1, nactive = 0, next = 0, x0, x1;
 	uint32_t color = premultiply(f->color);
 
 	for (i = 0; i <= s->n; i++) {
@@ -524,52 +558,65 @@ shape_fill(struct image *im, const struct shape *s, bool evenodd,
 		}
 		if (a.y == b.y)
 			continue;
-		e[n] = a.y < b.y ? (struct edge){ a.x, a.y, b.x, b.y, 1 } :
-		    (struct edge){ b.x, b.y, a.x, a.y, -1 };
+		e[n] = a.y < b.y ? (struct edge){ a.x, a.y, b.x, b.y, 1, 0 } :
+		    (struct edge){ b.x, b.y, a.x, a.y, -1, 0 };
 		top = fminf(top, e[n].y0);
 		bottom = fmaxf(bottom, e[n].y1);
+		left = fminf(left, fminf(a.x, b.x));
+		right = fmaxf(right, fmaxf(a.x, b.x));
 		n++;
 	}
-	if (n == 0 || bottom <= 0 || top >= (float)im->h || im->w <= 0) {
+	if (n == 0 || bottom <= 0 || top >= (float)im->h || im->w <= 0 || right
+	    <= 0 || left >= (float)im->w) {
 		free(e);
 		return;
 	}
-	qsort(e, (size_t)n, sizeof(*e), by_top);
-	c = xmalloc(sizeof(*c) * (size_t)n);
-	active = xmalloc(sizeof(*active) * (size_t)n);
-	cover = xcalloc((size_t)(im->w + 2), sizeof(*cover));
 	y0 = top > 0 ? (int)top : 0;
 	y1 = bottom < (float)im->h ? (int)ceilf(bottom) : im->h;
+	/* What it can cover, and one more for what's between two pixels */
+	x0 = left > 0 ? (int)left : 0;
+	x1 = right < (float)im->w ? (int)ceilf(right) : im->w;
+	x0 = x0 > 0 ? x0 - 1 : 0;
+	x1 = x1 < im->w ? x1 + 1 : im->w;
+	e = edges_sort(e, n, y0, y1);
+	c = xmalloc(sizeof(*c) * (size_t)n);
+	active = xmalloc(sizeof(*active) * (size_t)n);
+	cover = xcalloc((size_t)(x1 - x0 + 2), sizeof(*cover));
 	for (y = y0; y < y1; y++) {
 		uint32_t *row = im->px + (size_t)y * (size_t)im->stride;
-		int r, x, lo = im->w, hi = 0;
+		int r, x, lo = x1 - x0, hi = 0;
 
 		for (r = 0; r < ROWS; r++) {
-			float sy = (float)y + ((float)r + 0.5f) / ROWS;
-			int k = 0, m, wind = 0;
+			float sy = sample_y(y * ROWS + r);
+			int k = 0, m, wind = 0, moves = 0;
 
-			while (next < n && e[next].y0 <= sy)
+			while (next < n && e[next].row <= (y - y0) * ROWS + r)
 				active[nactive++] = next++;
-			for (i = m = 0; i < nactive; i++) {
+			for (i = 0; i < nactive; i++) {
 				const struct edge *q = &e[active[i]];
 
 				if (q->y1 <= sy)
 					continue;
-				active[m++] = active[i];
+				c[k].edge = active[i];
 				c[k].x = q->x0 + (q->x1 - q->x0) * (sy -
 				    q->y0) / (q->y1 - q->y0);
 				c[k++].way = q->way;
 			}
-			nactive = m;
-			for (i = 1; i < k && k <= 16; i++) {
+			/* They're nearly in the order of the row before, so
+			 * there's little to move. */
+			for (i = 1; i < k && moves <= 16 * k; i++) {
 				struct crossing q = c[i];
 
 				for (m = i; m > 0 && c[m - 1].x > q.x; m--)
 					c[m] = c[m - 1];
 				c[m] = q;
+				moves += i - m;
 			}
-			if (k > 16)
+			if (i < k)
 				qsort(c, (size_t)k, sizeof(*c), by_x);
+			nactive = k;
+			for (i = 0; i < k; i++)
+				active[i] = c[i].edge;
 			for (i = 0; i + 1 < k; i++) {
 				float a, b;
 				int ia, ib;
@@ -577,13 +624,15 @@ shape_fill(struct image *im, const struct shape *s, bool evenodd,
 				wind += c[i].way;
 				if (evenodd ? (i & 1) != 0 : wind == 0)
 					continue;
-				a = fmaxf(c[i].x, 0);
-				b = fminf(c[i + 1].x, (float)im->w);
+				a = fmaxf(c[i].x, (float)x0);
+				b = fminf(c[i + 1].x, (float)x1);
 				if (b <= a)
 					continue;
 				/* Steps up at a and down at b, added up below */
-				ia = (int)a;
-				ib = (int)b;
+				ia = (int)a - x0;
+				ib = (int)b - x0;
+				a -= (float)x0;
+				b -= (float)x0;
 				cover[ia] += 1 - (a - (float)ia);
 				cover[ia + 1] += a - (float)ia;
 				cover[ib] -= 1 - (b - (float)ib);
@@ -592,8 +641,9 @@ shape_fill(struct image *im, const struct shape *s, bool evenodd,
 				hi = ib + 1 > hi ? ib + 1 : hi;
 			}
 		}
-		if (hi > im->w)
-			hi = im->w;
+		if (hi > x1 - x0)
+			hi = x1 - x0;
+		row += x0;
 		{
 			float sum = 0;
 
@@ -607,8 +657,8 @@ shape_fill(struct image *im, const struct shape *s, bool evenodd,
 				if (v > 0 && more > 1 && (f->steps == NULL ||
 				    f->ax == 0)) {
 					over_row(row + x, f->steps != NULL ?
-					    fill_at(f, (float)x + 0.5f, (float)
-					    y + 0.5f) : color, v > 255 ? 255 :
+					    fill_at(f, (float)(x + x0) + 0.5f,
+					    (float)y + 0.5f) : color, v > 255 ? 255 :
 					    (unsigned)v, more);
 					v = 0;
 				}
@@ -617,14 +667,14 @@ shape_fill(struct image *im, const struct shape *s, bool evenodd,
 					continue;
 				}
 				row[x] = over(row[x], f->steps != NULL ?
-				    fill_at(f, (float)x + 0.5f, (float)y +
-				    0.5f) : color, v > 255 ? 255 :
+				    fill_at(f, (float)(x + x0) + 0.5f, (float)y
+				    + 0.5f) : color, v > 255 ? 255 :
 				    (unsigned)v);
 			}
 		}
-		if (lo < im->w)
-			memset(cover + lo, 0, sizeof(*cover) * (size_t)(im->w +
-			    2 - lo));
+		if (lo < x1 - x0)
+			memset(cover + lo, 0, sizeof(*cover) * (size_t)(x1 - x0
+			    + 2 - lo));
 	}
 	free(cover);
 	free(active);

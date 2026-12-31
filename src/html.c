@@ -1316,12 +1316,18 @@ parse(struct parser *s, const char *p, const char *end)
 			continue;
 		}
 		if (p[1] == '!' && starts(p, "<!doctype")) {
-			d->quirks = false;
-			for (q = p; q < end && *q != '>'; q++)
+			d->quirks = d->tight = false;
+			for (q = p; q < end && *q != '>'; q++) {
 				if (starts(q, "//dtd html 3") || starts(q,
 				    "//dtd html 4.0 t") || starts(q,
 				    "//dtd html 2"))
-					d->quirks = true;
+					d->quirks = d->tight = true;
+				if (starts(q, "//dtd html 4.01 t") || starts(q,
+				    "//dtd html 4.01 f") || starts(q,
+				    "//dtd xhtml 1.0 t") || starts(q,
+				    "//dtd xhtml 1.0 f"))
+					d->tight = true;
+			}
 			p = q + 1;
 			continue;
 		}
@@ -1418,7 +1424,7 @@ parse_all(struct doc *d, const char *text, size_t len)
 {
 	struct parser *s = xcalloc(1, sizeof(*s));
 
-	d->quirks = true;
+	d->quirks = d->tight = true;
 	s->d = d;
 	s->in_head = true;
 	d->root = arena_get(&d->arena, sizeof(*d->root));

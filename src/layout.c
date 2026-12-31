@@ -1444,7 +1444,7 @@ layout_make(struct doc *d, float window_w, float window_h, float zoom,
 {
 	struct layout *l = xcalloc(1, sizeof(*l));
 	struct place p = { .a = &l->arena, .size = size, .window_w = window_w,
-	    .window_h = window_h, .zoom = zoom };
+	    .window_h = window_h, .zoom = zoom, .tight = d->tight };
 	int i;
 
 	l->root = boxes_make(d, &l->arena, size);
