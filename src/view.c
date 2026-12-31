@@ -2747,6 +2747,8 @@ view_run(int fd)
 	about.load = load;
 	me.places.there = frame_there;
 	me.drew = -1;
+	/* Before it's locked: afterwards there's no such memory. */
+	js_fast_room(JS_FAST_WHEN);
 	if (!cell_lock(fd))
 		wire_say(&me.to, FROM_OPEN);
 	about.want = want;
@@ -2792,6 +2794,7 @@ view_run(int fd)
 			wait = 0;
 		if (wire_waits(&me.to))
 			p.events |= POLLOUT;
+		js_fast_rest();
 		poll(&p, 1, wait);
 	}
 }

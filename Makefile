@@ -12,7 +12,7 @@ LIBS	= $(BDELIB) -lm -lpthread
 # JavaScript, which needs only base.o
 JS	= src/jsheap.o src/jsparse.o src/jscode.o src/jsrun.o src/jslib.o \
 	  src/jsnum.o src/jstext.o src/jsregexp.o src/jsmore.o src/jsasync.o \
-	  src/jsdate.o src/zone.o
+	  src/jsdate.o src/jsfast.o src/zone.o
 OBJS	= src/base.o src/url.o src/inflate.o src/net.o src/shelf.o src/h2.o src/sock.o \
 	  src/tls.o src/cert.o \
 	  src/hash.o src/cipher.o src/public.o src/picture.o src/jpeg.o \
@@ -58,7 +58,11 @@ check: bryBrowser tests/try tests/js tests/lock tests/keep tests/shelf \
 	tests/seen 1 500 tests/seen.html
 	tests/pack
 	tests/print.py ./bryBrowser
+	tests/js -f 0 tests/engine.js
+	tests/js -f 1 tests/engine.js
+	tests/js -f 3 tests/engine.js
 	tests/js tests/engine.js
+	sh tests/speed.sh tests/js
 	sh tests/pages.sh ./bryBrowser
 	sh tests/scripts.sh ./bryBrowser
 	sh tests/net.sh ./bryBrowser

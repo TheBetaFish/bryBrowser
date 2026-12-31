@@ -2,7 +2,8 @@
 /* Runs scripts without a page: ./js [-m] [-s] [-u] [-t SECONDS] FILE...
  * -m: the last one is a module; -s: it's strict; -u: don't mind promises that
  * fail unheard. What nobody catches goes to
- * stderr, and the status is 1. */
+ * stderr, and the status is 1. -f N: turn into the processor's own what has
+ * run N times; 0: nothing */
 #include <libgen.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -180,6 +181,7 @@ finish(js *J)
 	for (i = 0; i < J->nlost && !quiet; i++)
 		report(J, ((struct js_promise *)js_ptr(J->lost[i]))->value);
 	J->nlost = 0;
+	js_fast_rest();
 }
 
 int
@@ -187,17 +189,20 @@ main(int argc, char **argv)
 {
 	js *J = js_new((size_t)1 << 30);
 	bool module = false, strict = false;
-	int c, seconds = 0;
+	int c, seconds = 0, when = JS_FAST_WHEN;
 	struct js_obj *o;
 
-	while ((c = getopt(argc, argv, "msut:")) != -1)
+	while ((c = getopt(argc, argv, "msut:f:")) != -1)
 		switch (c) {
 		case 'm': module = true; break;
 		case 's': strict = true; break;
 		case 'u': quiet = true; break;
 		case 't': seconds = atoi(optarg); break;
+		case 'f': when = atoi(optarg); break;
 		default: return 2;
 		}
+	if (when > 0)
+		js_fast_room((uint32_t)when);
 	J->report = report;
 	J->module_want = module_want;
 	J->module_url = module_url;

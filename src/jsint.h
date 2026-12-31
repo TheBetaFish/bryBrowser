@@ -217,5 +217,35 @@ enum js_op {
 #undef O
 	OP_COUNT
 };
+/* How much more is on the stack after one */
+int js_effect(enum js_op op, int arg, int depth);
+
+/* ---- Turned into the processor's own: jsfast.c ---- */
+
+/* What the interpreter notes in seen when something isn't as usual. It's
+ * usual to have numbers for sums, and arrays, and places that they have.
+ * NOTE_ANY: anything goes */
+enum { NOTE_ANY = 1, NOTE_TEXT, NOTE_TYPED, NOTE_QUICK = 20 };
+/* Functions that it can do itself. The first ones need roundsd. */
+enum { Q_NONE, Q_FLOOR, Q_CEIL, Q_TRUNC, Q_ROUND, Q_SQRT, Q_ABS, Q_FROUND,
+	Q_MIN, Q_MAX, Q_IMUL, Q_CODE_AT, Q_COUNT };
+
+bool js_fast_call(js *J, struct js_code *k);
+const void *js_fast_loop(js *J, struct js_frame *f, const jsv *sp);
+jsv js_fast_run(js *J, struct js_frame *f, const void *start);
+void js_fast_lost(struct js_code *k, const uint32_t *pc);
+void js_fast_drop(struct js_code *k);
+
+/* What it calls, in jsrun.c. sp: the top of the stack before the instruction
+ * at pc */
+#define JS_DO(D) \
+	D(getg) D(setg) D(get) D(set) D(def) D(getx) D(setx) D(object) \
+	D(call) D(calla) D(new) D(truth) D(same) D(binary) D(typeof) D(this) \
+	D(tick) D(next) D(fornext) D(retd) D(step) D(leave)
+#define D(x) jsv js_do_##x(js *J, struct js_frame *f, jsv *sp, \
+	const uint32_t *pc);
+JS_DO(D)
+#undef D
+jsv js_do_any_call(js *J, jsv *a, int n);
 
 #endif

@@ -42,7 +42,8 @@ map_key(js *J, jsv key)
 {
 	if (js_is_str(key))
 		return js_atom(J, key);
-	return js_is_num(key) && js_double(key) == 0 ? js_num(0) : key;
+	/* One 0, and one NaN */
+	return js_is_num(key) ? js_num(js_double(key) + 0.0) : key;
 }
 
 static uint32_t
@@ -666,7 +667,7 @@ static jsv
 fit(js *J, enum typed type, jsv v)
 {
 	if (type < TY_I64)
-		return js_is_num(v) ? v : js_num(js_to_num(J, v));
+		return js_num(js_to_num(J, v));
 	return js_big_of_bits(J, js_big_bits(J, v), type == TY_I64);
 }
 

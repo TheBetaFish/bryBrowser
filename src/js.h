@@ -143,6 +143,7 @@ struct js_fn {
 	jsv data;			/* for natives; bound: js_values */
 	uint16_t args;
 	uint8_t bound, derived, is_class, magic;
+	uint8_t quick;			/* see enum in jsint.h */
 };
 
 struct js_wrap { OBJ_HEAD; jsv v; double t; };	/* of a primitive, a Date */
@@ -240,6 +241,10 @@ struct js_source {
 struct js_cache {
 	struct js_shape *shape, *next;	/* next: after adding it */
 	struct js_obj *holder;		/* or NULL: the object itself */
+	/* The shape once more, for a single look: it's simply there in the
+	 * object itself (own), or in what it inherits from. Or NULL.
+	 * When setting, from: it gets one more. */
+	struct js_shape *own, *from;
 	uint32_t slot, age;
 	uint32_t flags;
 };
@@ -268,6 +273,16 @@ struct js_code {
 	struct js_source *source;
 	uint32_t from, to;		/* in the source */
 	bool strict, arrow, generator, async, is_class, derived, method;
+
+	/* For jsfast.c */
+	uint8_t *seen;			/* by instruction: what was unusual */
+	uint32_t heat;			/* calls and rounds of loops */
+	int tries;			/* it was wrong about it */
+	bool dull, hopeless;		/* takes nothing for granted; can't be
+					 * done */
+	struct js_fast *fast, *fast_all;
+	const void *start, *call;	/* where it begins, or NULL; for simple
+					 * calls */
 };
 
 struct js_module {
@@ -409,6 +424,7 @@ struct js {
 
 	/* Running */
 	jsv *stack, *stack_end, *sp;
+	jsv *stack_most;		/* where calls end */
 	struct js_frame *frame, *pool;	/* pool: room for all of them */
 	int depth;
 	struct js_trap *trap;
@@ -547,6 +563,14 @@ void js_reflag(js *J, struct js_obj *o, int slot, uint32_t flags);
 void js_set_proto(js *J, struct js_obj *o, struct js_obj *proto);
 void js_fn_ready(js *J, struct js_fn *f);
 void js_epoch(js *J, struct js_obj *o);
+
+/* jsfast.c: what runs often is turned into the processor's own instructions.
+ * js_fast_room() gets memory for them, once for each process, before it's
+ * locked. js_fast_rest() is for when no script is running. */
+enum { JS_FAST_WHEN = 400 };	/* rounds of a loop and calls until then */
+extern uint32_t js_fast_when;
+void js_fast_room(uint32_t when);
+void js_fast_rest(void);
 
 /* jsrun.c: what the language does with values */
 _Noreturn void js_throw(js *J, jsv v);

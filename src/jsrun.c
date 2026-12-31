@@ -2317,6 +2317,29 @@ rest:
 		reg[c->rest_slot] = js_from_obj(rest);
 }
 
+static void
+first_time(struct js_code *c)
+{
+	if (c->seen != NULL)
+		return;
+	c->seen = xcalloc((size_t)c->nins, 1);
+	if (c->ncaches > 0)
+		c->cache = xcalloc((size_t)c->ncaches, sizeof(*c->cache));
+}
+
+/* Arguments to where they're wanted. There are mostly few of them. */
+static inline void
+move(jsv *to, const jsv *from, int n)
+{
+	int i;
+
+	if (n > 6 || (from < to && from + n > to))
+		memmove(to, from, sizeof(jsv) * (size_t)n);
+	else
+		for (i = 0; i < n; i++)
+			to[i] = from[i];
+}
+
 /* A new frame. The arguments may be on the stack of the one before. */
 static struct js_frame *
 enter(js *J, struct js_fn *fn, jsv self, int argc, jsv *argv, jsv target,
@@ -2329,14 +2352,19 @@ enter(js *J, struct js_fn *fn, jsv self, int argc, jsv *argv, jsv target,
 	    c->nlocals) + c->nstack > J->stack_end - 1024)
 		js_fail(J, P_RANGE_ERROR, "Maximum call stack size exceeded");
 	js_tick(J);
-	if (c->cache == NULL && c->ncaches > 0)
-		c->cache = xcalloc((size_t)c->ncaches, sizeof(*c->cache));
+	first_time(c);
 	f = &J->pool[J->depth];
 	f->was = J->sp;
 	/* Until they're in their place, the arguments must be seen. */
 	if (reg + argc > J->sp)
 		J->sp = reg + argc;
-	registers(J, c, fn, reg, argc, argv);
+	if (c->args_slot < 0 && c->rest_slot < 0 && reg == argv) {
+		int i = argc < c->nparams ? argc : c->nparams;
+
+		for (; i < c->nlocals; i++)
+			reg[i] = JS_UNDEF;
+	} else
+		registers(J, c, fn, reg, argc, argv);
 	J->depth++;
 	f->outer = J->frame;
 	f->fn = fn;
@@ -2362,7 +2390,9 @@ pop(js *J, struct js_frame *f)
 	J->depth--;
 }
 
-static jsv execute(js *J, struct js_frame *base);
+/* From its beginning; from where it is; or only one instruction */
+enum how { FROM_START, FROM_HERE, ONLY_ONE };
+static jsv execute(js *J, struct js_frame *base, enum how how);
 
 struct js_gen *
 js_gen_make(js *J, struct js_fn *fn, jsv self, int argc, jsv *argv)
@@ -2387,8 +2417,7 @@ js_gen_make(js *J, struct js_fn *fn, jsv self, int argc, jsv *argv)
 		g->reg = reg;
 		g->nreg = n;
 	}
-	if (c->cache == NULL && c->ncaches > 0)
-		c->cache = xcalloc((size_t)c->ncaches, sizeof(*c->cache));
+	first_time(c);
 	registers(J, c, fn, g->reg, argc, argv);
 	return g;
 }
@@ -2441,7 +2470,7 @@ js_resume(js *J, struct js_gen *g, int how, jsv v)
 	g->how = how;
 	if (g->state == GEN_NEW)
 		g->how = GO_ON;
-	return execute(J, f);
+	return execute(J, f, FROM_START);
 }
 
 jsv
@@ -2455,11 +2484,10 @@ js_run(js *J, struct js_fn *fn, jsv self, int n, jsv *a, jsv target)
 		return generator(J, fn, self, n, a);
 	if (reg + n > J->stack_end - 1024)
 		js_fail(J, P_RANGE_ERROR, "Maximum call stack size exceeded");
-	if (n > 0)
-		memmove(reg, a, sizeof(jsv) * (size_t)n);
+	move(reg, a, n);
 	f = enter(J, fn, self, n, reg, target, reg);
 	f->entry = true;
-	return execute(J, f);
+	return execute(J, f, FROM_START);
 }
 
 static jsv
@@ -2592,11 +2620,10 @@ js_construct(js *J, jsv v, int n, jsv *a, jsv target)
 	reg = J->sp;
 	if (reg + n > J->stack_end - 1024)
 		js_fail(J, P_RANGE_ERROR, "Maximum call stack size exceeded");
-	if (n > 0)
-		memmove(reg, a, sizeof(jsv) * (size_t)n);
+	move(reg, a, n);
 	fr = enter(J, f, self, n, reg, target, reg);
 	fr->entry = fr->makes = true;
-	return execute(J, fr);
+	return execute(J, fr, FROM_START);
 }
 
 jsv
@@ -2685,6 +2712,8 @@ get_slow(js *J, struct js_obj *o, jsv key, jsv self, struct js_cache *c)
 			c->slot = (uint32_t)slot;
 			c->age = J->age;
 			c->flags = js_flags(p, slot) & PG;
+			c->own = p == o && c->flags == 0 ? o->shape : NULL;
+			c->from = p != o && c->flags == 0 ? o->shape : NULL;
 			if (p != o)
 				p->c.flags |= OBJ_IS_PROTO;
 		}
@@ -2760,8 +2789,8 @@ set_cached(js *J, jsv of, jsv key, jsv v, struct js_cache *c, bool strict)
 	if (slot >= 0) {
 		if ((js_flags(o, slot) & (PG | PW)) != PW)
 			goto slow;
-		c->shape = o->shape;
-		c->next = NULL;
+		c->shape = c->own = o->shape;
+		c->next = c->from = NULL;
 		c->slot = (uint32_t)slot;
 		o->slot[slot] = v;
 		return;
@@ -2778,7 +2807,8 @@ set_cached(js *J, jsv of, jsv key, jsv v, struct js_cache *c, bool strict)
 			p->c.flags |= OBJ_IS_PROTO;
 		js_add(J, o, key, v, PW | PE | PC);
 		if (!o->shape->c.more) {
-			c->shape = was;
+			c->shape = c->from = was;
+			c->own = NULL;
 			c->next = o->shape;
 			c->age = J->age;
 		}
@@ -3344,14 +3374,46 @@ number_at(jsv of, jsv k, enum typed *type)
 	return t->buf->p + t->at + (i << bits[t->type]);
 }
 
+/* Something unusual, for jsfast.c. Two different things are anything. */
+static inline void
+note(struct js_frame *f, int what)
+{
+	uint8_t *s = &f->code->seen[f->pc - f->code->ins];
+
+	if ((*s & 127) == 0)
+		*s |= (uint8_t)what;
+	else if ((*s & 127) != what)
+		*s = NOTE_ANY;
+}
+
+static __attribute__((noinline)) jsv
+odd(js *J, struct js_frame *f, int op, jsv a, jsv b)
+{
+	note(f, NOTE_ANY);
+	return js_binary(J, op, a, b);
+}
+
+/* Has it been called often enough to be made faster? */
+static inline bool
+often(js *J, struct js_frame *f)
+{
+	return f->code->start != NULL || (++f->code->heat >= js_fast_when &&
+	    js_fast_call(J, f->code));
+}
+
 static jsv
-execute(js *J, struct js_frame *base)
+execute(js *J, struct js_frame *base, enum how how)
 {
 	static const void *const labels[] = {
 #define O(x) &&L_##x,
 		JS_OPS(O)
 #undef O
+	}, *const enough[] = {
+#define O(x) &&L_ENOUGH,
+		JS_OPS(O)
+#undef O
 	};
+	const void *const *const way = how == ONLY_ONE ? enough : labels;
 	struct js_trap trap;
 	struct js_frame *f;
 	const uint32_t *pc;
@@ -3361,7 +3423,7 @@ execute(js *J, struct js_frame *base)
 
 #define A (w >> 8)
 #define SA ((int32_t)w >> 8)
-#define GO do { w = *pc; f->pc = pc++; goto *labels[w & 255]; } while (0)
+#define GO do { w = *pc; f->pc = pc++; goto *way[w & 255]; } while (0)
 #define LOAD() (pc = f->pc, sp = f->sp, reg = f->reg, consts = \
 	f->code->consts, cache = f->code->cache)
 #define JUMP(x) (pc = f->code->ins + (x))
@@ -3369,12 +3431,25 @@ execute(js *J, struct js_frame *base)
 #define X js_double(sp[-2])
 #define Y js_double(sp[-1])
 
+	if (how == ONLY_ONE) {
+		/* What goes wrong isn't caught here. */
+		f = base;
+		LOAD();
+		w = *pc;
+		pc++;
+		goto *labels[w & 255];
+	}
 	trap.outer = J->trap;
 	trap.frame = J->frame;
 	trap.sp = J->sp;
 	trap.depth = J->depth;
 	J->trap = &trap;
 	if (_setjmp(trap.jump) != 0) {
+		/* It went on in another execute(), and that has given up. */
+		if (J->depth <= base - J->pool) {
+			J->trap = trap.outer;
+			js_throw(J, J->error);
+		}
 		/* Somebody threw: who in here catches it? */
 		for (f = J->frame;; f = J->frame) {
 			const struct js_code *c = f->code;
@@ -3430,9 +3505,19 @@ execute(js *J, struct js_frame *base)
 				f->pc++;
 		} else if (f->gen != NULL)
 			f->gen->state = GEN_RUNS;
+		else if (how == FROM_START && often(J, f)) {
+			jsv v = js_fast_run(J, f, f->code->start);
+
+			J->trap = trap.outer;
+			return v;
+		}
 	}
 	LOAD();
 	GO;
+
+	L_ENOUGH:
+		f->sp = sp;
+		return JS_UNDEF;
 
 	L_CONST: *sp++ = consts[A]; GO;
 	L_INT: *sp++ = js_num(SA); GO;
@@ -3569,12 +3654,13 @@ execute(js *J, struct js_frame *base)
 		struct js_cache *c = &cache[*pc++];
 		jsv v = sp[-1];
 
-		if (js_is_obj(v) && js_obj(v)->shape == c->shape && c->holder
-		    == NULL && c->flags == 0)
+		if (js_is_obj(v) && js_obj(v)->shape == c->own)
 			sp[-1] = js_obj(v)->slot[c->slot];
 		else if (consts[A] == NAME(length) && js_is(v, OBJ_ARRAY))
 			sp[-1] = js_num(((struct js_arr *)js_ptr(v))->length);
 		else {
+			if (!js_is_obj(v) || consts[A] == NAME(length))
+				note(f, js_is_str(v) ? NOTE_TEXT : NOTE_ANY);
 			v = get_cached(J, v, consts[A], c);
 			sp[-1] = v;
 		}
@@ -3584,12 +3670,14 @@ execute(js *J, struct js_frame *base)
 		struct js_cache *c = &cache[*pc++];
 		jsv v = sp[-1];
 
-		if (js_is_obj(v) && js_obj(v)->shape == c->shape && c->holder
-		    != NULL && c->flags == 0 && c->age == J->age)
+		if (js_is_obj(v) && js_obj(v)->shape == c->from && c->age ==
+		    J->age)
 			sp[-1] = c->holder->slot[c->slot];
 		else {
 			jsv m = get_cached(J, v, consts[A], c);
 
+			if (!js_is_obj(v))
+				note(f, js_is_str(v) ? NOTE_TEXT : NOTE_ANY);
 			sp[-1] = m;
 		}
 		*sp++ = v;
@@ -3616,6 +3704,7 @@ execute(js *J, struct js_frame *base)
 			    u32; float f; double d; } u;
 			double d;
 
+			note(f, NOTE_TYPED + (int)type);
 			switch (type) {
 			case TY_I8: d = *(int8_t *)at; break;
 			case TY_I16: memcpy(&u, at, 2); d = u.i16; break;
@@ -3630,6 +3719,7 @@ execute(js *J, struct js_frame *base)
 			sp[-1] = js_num(d);
 			GO;
 		}
+		note(f, NOTE_ANY);
 		v = get_index(J, o, k);
 		sp--;
 		sp[-1] = v;
@@ -3646,12 +3736,14 @@ execute(js *J, struct js_frame *base)
 		struct js_cache *c = &cache[*pc++];
 		jsv o = sp[-2];
 
-		if (js_is_obj(o) && js_obj(o)->shape == c->shape && c->next ==
-		    NULL)
+		if (js_is_obj(o) && js_obj(o)->shape == c->own) {
 			js_obj(o)->slot[c->slot] = sp[-1];
-		else
-			set_cached(J, o, consts[A], sp[-1], c,
-			    f->code->strict);
+			sp -= 2;
+			GO;
+		}
+		if (!js_is_obj(o))
+			note(f, NOTE_ANY);
+		set_cached(J, o, consts[A], sp[-1], c, f->code->strict);
 		sp -= 2;
 		GO;
 	}
@@ -3673,9 +3765,10 @@ execute(js *J, struct js_frame *base)
 		}
 		if (js_is_num(sp[-1]) && (at = number_at(o, k, &type)) !=
 		    NULL && type != TY_U8C) {
-			double d = js_double(sp[-1]);
+			double d = js_double(js_num(js_double(sp[-1])));
 			float x = (float)d;
 
+			note(f, NOTE_TYPED + (int)type);
 			if (type == TY_F64)
 				memcpy(at, &d, 8);
 			else if (type == TY_F32)
@@ -3694,6 +3787,7 @@ execute(js *J, struct js_frame *base)
 			sp -= 3;
 			GO;
 		}
+		note(f, NOTE_ANY);
 		set_index(J, o, k, sp[-1], f->code->strict);
 		sp -= 3;
 		GO;
@@ -3973,13 +4067,14 @@ execute(js *J, struct js_frame *base)
 				} else
 					f = enter(J, fn, sp[-n - 1], n, sp - n,
 					    JS_UNDEF, sp - n);
-				LOAD();
-				GO;
+				goto entered;
 			}
-			if (fn->native != NULL && !fn->bound)
+			if (fn->native != NULL && !fn->bound) {
+				note(f, fn->quick != 0 ? NOTE_QUICK +
+				    fn->quick : NOTE_ANY);
 				r = call_native(J, fn, sp[-n - 1], n, sp - n,
 				    JS_UNDEF);
-			else
+			} else
 				r = js_call(J, v, sp[-n - 1], n, sp - n);
 		} else {
 			if (!js_calls(v))
@@ -4011,8 +4106,7 @@ execute(js *J, struct js_frame *base)
 				f->sp = sp - 3;
 				f = enter(J, fn, sp[-2], n, sp - 1, JS_UNDEF,
 				    sp - 1);
-				LOAD();
-				GO;
+				goto entered;
 			}
 		}
 		r = js_call(J, sp[-3], sp[-2], (int)a->n, a->v);
@@ -4034,8 +4128,7 @@ execute(js *J, struct js_frame *base)
 			f->sp = sp - n - 1;
 			f = enter(J, fn, self, n, sp - n, v, sp - n);
 			f->makes = true;
-			LOAD();
-			GO;
+			goto entered;
 		}
 		r = js_construct(J, v, n, sp - n, v);
 		sp -= n;
@@ -4095,10 +4188,30 @@ execute(js *J, struct js_frame *base)
 	L_JNN: if (!js_is_none(sp[-1])) JUMP(A); GO;
 	L_JNNK: if (!js_is_none(sp[-1])) JUMP(A); else sp--; GO;
 	L_JNU: if (sp[-1] != JS_UNDEF) JUMP(A); else sp--; GO;
-	L_LOOP: js_tick(J); GO;
+	L_LOOP: {
+		const void *start;
+
+		if (++f->code->heat >= js_fast_when && way == labels && (start
+		    = js_fast_loop(J, f, sp)) != NULL) {
+			bool entry = f->entry;
+			jsv v = js_fast_run(J, f, start);
+
+			if (entry) {
+				J->trap = trap.outer;
+				return v;
+			}
+			f = J->frame;
+			LOAD();
+			pc++;
+			*sp++ = v;
+			GO;
+		}
+		js_tick(J);
+		GO;
+	}
 #define COMPARE(name, how, slow, want) \
 	L_##name: { \
-		bool r = NUMS ? X how Y : js_truth(J, js_binary(J, slow, \
+		bool r = NUMS ? X how Y : js_truth(J, odd(J, f, slow, \
 		    sp[-2], sp[-1])); \
 \
 		sp -= 2; \
@@ -4119,17 +4232,18 @@ execute(js *J, struct js_frame *base)
 
 		if (NUMS)
 			r = js_num(X + Y);
-		else if (js_is_str(sp[-2]) && js_is_str(sp[-1]))
+		else if (js_is_str(sp[-2]) && js_is_str(sp[-1])) {
+			note(f, NOTE_ANY);
 			r = js_join(J, sp[-2], sp[-1]);
-		else
-			r = js_binary(J, B_ADD, sp[-2], sp[-1]);
+		} else
+			r = odd(J, f, B_ADD, sp[-2], sp[-1]);
 		sp--;
 		sp[-1] = r;
 		GO;
 	}
 #define MATH(name, how) \
 	L_##name: { \
-		jsv r = NUMS ? js_num(how) : js_binary(J, B_##name, sp[-2], \
+		jsv r = NUMS ? js_num(how) : odd(J, f, B_##name, sp[-2], \
 		    sp[-1]); \
 \
 		sp--; \
@@ -4152,20 +4266,21 @@ execute(js *J, struct js_frame *base)
 		if (NUMS) {
 			double x = X, y = Y;
 
-			if (x >= 0 && x <= 2147483647 && y >= 1 && y <=
+			/* -0 stays what it is. */
+			if (x >= 0 && !signbit(x) && x <= 2147483647 && y >= 1 && y <=
 			    2147483647 && x == (int32_t)x && y == (int32_t)y)
 				r = js_num((int32_t)x % (int32_t)y);
 			else
 				r = js_num(fmod(x, y));
 		} else
-			r = js_binary(J, B_MOD, sp[-2], sp[-1]);
+			r = odd(J, f, B_MOD, sp[-2], sp[-1]);
 		sp--;
 		sp[-1] = r;
 		GO;
 	}
 #define TEST(name, how) \
 	L_##name: { \
-		jsv r = NUMS ? js_bool(X how Y) : js_binary(J, B_##name, \
+		jsv r = NUMS ? js_bool(X how Y) : odd(J, f, B_##name, \
 		    sp[-2], sp[-1]); \
 \
 		sp--; \
@@ -4192,6 +4307,9 @@ execute(js *J, struct js_frame *base)
 	L_NEG: {
 		jsv v = js_to_numeric(J, sp[-1]);
 
+		if (!js_is_num(sp[-1]))
+			note(f, NOTE_ANY);
+
 		v = js_is_big(v) ? js_big_neg(J, v) : js_num(-js_double(v));
 		sp[-1] = v;
 		GO;
@@ -4199,12 +4317,16 @@ execute(js *J, struct js_frame *base)
 	L_PLUS: {
 		double d = js_to_num(J, sp[-1]);
 
+		if (!js_is_num(sp[-1]))
+			note(f, NOTE_ANY);
 		sp[-1] = js_num(d);
 		GO;
 	}
 	L_TILDE: {
 		jsv v = js_to_numeric(J, sp[-1]);
 
+		if (!js_is_num(sp[-1]))
+			note(f, NOTE_ANY);
 		v = js_is_big(v) ? js_big_op(J, B_SUB, js_big_neg(J, v),
 		    js_big(J, 1)) : js_num(~int_of(js_double(v)));
 		sp[-1] = v;
@@ -4216,6 +4338,7 @@ execute(js *J, struct js_frame *base)
 		jsv v = sp[-1];
 
 		if (!js_is_num(v)) {
+			note(f, NOTE_ANY);
 			v = js_to_numeric(J, v);
 			if (js_is_big(v)) {
 				v = js_big_op(J, B_ADD, v, js_big(J, by));
@@ -4231,6 +4354,7 @@ execute(js *J, struct js_frame *base)
 		jsv v = reg[A];
 
 		if (!js_is_num(v)) {
+			note(f, NOTE_ANY);
 			v = js_to_numeric(J, v);
 			if (js_is_big(v)) {
 				v = js_big_op(J, B_ADD, v, js_big(J, by));
@@ -4245,6 +4369,7 @@ execute(js *J, struct js_frame *base)
 		if (!js_is_num(sp[-1])) {
 			jsv v = js_to_numeric(J, sp[-1]);
 
+			note(f, NOTE_ANY);
 			sp[-1] = v;
 		}
 		GO;
@@ -4260,19 +4385,8 @@ execute(js *J, struct js_frame *base)
 	L_CALLEE: *sp++ = js_from_obj(f->fn); GO;
 	L_RETD: {
 		/* The value, and this */
-		jsv v = sp[-2];
+		jsv v = js_do_retd(J, f, sp, f->pc);
 
-		if (!js_is_obj(v)) {
-			if (v != JS_UNDEF)
-				js_type_error(J, "Derived constructors may "
-				    "only return object or undefined");
-			if (sp[-1] == JS_HOLE)
-				js_fail(J, P_REFERENCE_ERROR, "Must call "
-				    "super constructor in derived class before "
-				    "accessing 'this' or returning from "
-				    "derived constructor");
-			v = sp[-1];
-		}
 		sp--;
 		sp[-1] = v;
 	}
@@ -4297,6 +4411,20 @@ execute(js *J, struct js_frame *base)
 		GO;
 	}
 	L_THROW: L_RETHROW: js_throw(J, sp[-1]);
+
+	/* A function has got its frame. */
+	entered:
+		if (often(J, f)) {
+			jsv v = js_fast_run(J, f, f->code->start);
+
+			f = J->frame;
+			LOAD();
+			pc++;
+			*sp++ = v;
+			GO;
+		}
+		LOAD();
+		GO;
 
 	/* Loops over things. The slots: what's gone through, and its next */
 	L_ITER: {
@@ -4516,4 +4644,289 @@ too_early: {
 		js_fail(J, P_REFERENCE_ERROR, "Cannot access '%s' before "
 		    "initialization", s != NULL ? s : "it");
 	}
+}
+
+/* ---- For jsfast.c: single instructions ---- */
+
+#define DO(x) \
+jsv \
+js_do_##x(js *J, struct js_frame *f, jsv *sp, const uint32_t *pc)
+#define CONST(pc) (f->code->consts[*(pc) >> 8])
+#define CACHED(pc) (&f->code->cache[(pc)[1]])
+
+DO(getg)
+{
+	(void)sp;
+	f->pc = pc;
+	return global_get(J, CONST(pc), CACHED(pc), (*pc & 255) == OP_GETGT);
+}
+
+DO(setg)
+{
+	f->pc = pc;
+	global_set(J, CONST(pc), sp[-1], CACHED(pc), (*pc & 255) == OP_SETGS);
+	return JS_UNDEF;
+}
+
+DO(get)
+{
+	f->pc = pc;
+	if (CONST(pc) == NAME(length) && js_is(sp[-1], OBJ_ARRAY))
+		return js_num(((struct js_arr *)js_ptr(sp[-1]))->length);
+	return get_cached(J, sp[-1], CONST(pc), CACHED(pc));
+}
+
+DO(set)
+{
+	f->pc = pc;
+	set_cached(J, sp[-2], CONST(pc), sp[-1], CACHED(pc), f->code->strict);
+	return JS_UNDEF;
+}
+
+DO(getx)
+{
+	jsv o = sp[-2], k = sp[-1];
+
+	f->pc = pc;
+	if (js_is_num(k) && js_is(o, OBJ_ARRAY)) {
+		struct js_arr *a = js_ptr(o);
+		double d = js_double(k);
+
+		if (d >= 0 && d < a->n && (double)(uint32_t)d == d &&
+		    a->v[(uint32_t)d] != JS_HOLE)
+			return a->v[(uint32_t)d];
+	}
+	return get_index(J, o, k);
+}
+
+DO(setx)
+{
+	jsv o = sp[-3], k = sp[-2];
+
+	f->pc = pc;
+	if (js_is_num(k) && js_is(o, OBJ_ARRAY)) {
+		struct js_arr *a = js_ptr(o);
+		double d = js_double(k);
+
+		if (d >= 0 && d < a->n && (double)(uint32_t)d == d &&
+		    a->v[(uint32_t)d] != JS_HOLE) {
+			a->v[(uint32_t)d] = sp[-1];
+			return JS_UNDEF;
+		}
+	}
+	set_index(J, o, k, sp[-1], f->code->strict);
+	return JS_UNDEF;
+}
+
+DO(object)
+{
+	(void)sp;
+	f->pc = pc;
+	return js_from_obj(js_obj_new(J, P_OBJECT));
+}
+
+/* It has its frame: run it. What goes wrong in there goes to whoever ran f,
+ * and that's fine, since nothing here has to be done after it. */
+static jsv
+run_it(js *J, struct js_frame *f)
+{
+	if (often(J, f))
+		return js_fast_run(J, f, f->code->start);
+	f->entry = true;
+	return execute(J, f, FROM_HERE);
+}
+
+static jsv
+any_call(js *J, struct js_frame *f, jsv v, jsv self, int n, jsv *a)
+{
+	struct js_fn *fn;
+
+	if (js_is(v, OBJ_FN)) {
+		fn = js_ptr(v);
+		if (fn->code != NULL && !fn->is_class && !fn->code->async &&
+		    !fn->code->generator) {
+			js_deep(J);
+			return run_it(J, enter(J, fn, self, n, a, JS_UNDEF,
+			    a));
+		}
+		if (fn->native != NULL && !fn->bound)
+			return call_native(J, fn, self, n, a, JS_UNDEF);
+	} else if (!js_calls(v))
+		no_function(J, f, v, "a function");
+	return js_call(J, v, self, n, a);
+}
+
+jsv
+js_do_any_call(js *J, jsv *a, int n)
+{
+	return any_call(J, J->frame, a[-2], a[-1], n, a);
+}
+
+DO(call)
+{
+	int n = (int)(*pc >> 8);
+
+	f->pc = pc;
+	f->sp = sp - n - 2;
+	return any_call(J, f, sp[-n - 2], sp[-n - 1], n, sp - n);
+}
+
+DO(calla)
+{
+	struct js_arr *a = js_ptr(sp[-1]);
+
+	f->pc = pc;
+	if (!js_calls(sp[-3]))
+		no_function(J, f, sp[-3], "a function");
+	return js_call(J, sp[-3], sp[-2], (int)a->n, a->v);
+}
+
+DO(new)
+{
+	int n = (int)(*pc >> 8);
+	jsv v = sp[-n - 1], self;
+	struct js_fn *fn;
+
+	f->pc = pc;
+	if (!js_is_obj(v) || !(js_obj(v)->c.flags & OBJ_BUILDS))
+		no_function(J, f, v, "a constructor");
+	fn = js_ptr(v);
+	if (js_class(fn) != OBJ_FN || fn->code == NULL)
+		return js_construct(J, v, n, sp - n, v);
+	js_deep(J);
+	self = build_this(J, fn, v);
+	f->sp = sp - n - 1;
+	f = enter(J, fn, self, n, sp - n, v, sp - n);
+	f->makes = true;
+	return run_it(J, f);
+}
+
+DO(truth)
+{
+	(void)f, (void)pc;
+	return js_truth(J, sp[-1]);
+}
+
+DO(same)
+{
+	f->pc = pc;
+	return js_same(J, sp[-2], sp[-1]);
+}
+
+DO(binary)
+{
+	static const uint8_t ops[] = {
+#define B(x) [OP_##x] = B_##x,
+		B(ADD) B(SUB) B(MUL) B(DIV) B(MOD) B(POW) B(AND) B(OR) B(XOR)
+		B(SHL) B(SHR) B(USHR) B(LT) B(GT) B(LE) B(GE) B(EQ) B(NE)
+		B(SAME) B(DIFFER)
+#undef B
+		[OP_JLT] = B_LT, [OP_JNLT] = B_LT, [OP_JGT] = B_GT, [OP_JNGT]
+		= B_GT,
+	};
+
+	f->pc = pc;
+	if ((*pc & 255) == OP_ADD && js_is_str(sp[-2]) && js_is_str(sp[-1]))
+		return js_join(J, sp[-2], sp[-1]);
+	return js_binary(J, ops[*pc & 255], sp[-2], sp[-1]);
+}
+
+DO(typeof)
+{
+	(void)f, (void)pc;
+	return js_typeof(J, sp[-1]);
+}
+
+DO(this)
+{
+	(void)sp;
+	f->pc = pc;
+	if (!js_is_obj(f->self))
+		f->self = js_is_none(f->self) ? js_from_obj(J->global) :
+		    js_from_obj(js_to_obj(J, f->self));
+	return f->self;
+}
+
+/* It has counted already, and now it's time to look at the clock. */
+DO(tick)
+{
+	(void)sp;
+	f->pc = pc;
+	J->ticks--;
+	js_tick(J);
+	return JS_UNDEF;
+}
+
+/* All bits set: that was the last one. */
+DO(next)
+{
+	jsv v, *at = &f->reg[*pc >> 8];
+
+	(void)sp;
+	f->pc = pc;
+	return js_step(J, at, at + 1, &v) ? v : ~(jsv)0;
+}
+
+DO(fornext)
+{
+	jsv v;
+
+	(void)sp;
+	f->pc = pc;
+	return names_next(J, f->reg[*pc >> 8], &v) ? v : ~(jsv)0;
+}
+
+DO(def)
+{
+	struct js_obj *o = js_obj(sp[-2]);
+	struct js_cache *c = CACHED(pc);
+
+	f->pc = pc;
+	if (js_find(J, o, CONST(pc)) < 0) {
+		struct js_shape *was = o->shape;
+
+		js_add(J, o, CONST(pc), sp[-1], PW | PE | PC);
+		if (!was->c.more && !o->shape->c.more) {
+			c->shape = was;
+			c->next = o->shape;
+		}
+	} else
+		js_def(J, o, CONST(pc), sp[-1], PW | PE | PC);
+	return JS_UNDEF;
+}
+
+/* What a derived class's constructor gives */
+DO(retd)
+{
+	f->pc = pc;
+	if (js_is_obj(sp[-2]))
+		return sp[-2];
+	if (sp[-2] != JS_UNDEF)
+		js_type_error(J, "Derived constructors may only return object "
+		    "or undefined");
+	if (sp[-1] == JS_HOLE)
+		js_fail(J, P_REFERENCE_ERROR, "Must call super constructor in "
+		    "derived class before accessing 'this' or returning from "
+		    "derived constructor");
+	return sp[-1];
+}
+
+/* Any other one, as the interpreter does it */
+DO(step)
+{
+	f->pc = pc;
+	f->sp = sp;
+	return execute(J, f, ONLY_ONE);
+}
+
+/* Something isn't as usual: the interpreter goes on, up to where the function
+ * returns. */
+DO(leave)
+{
+	f->pc = pc;
+	f->sp = sp;
+	js_fast_lost(f->code, pc);
+	js_deep(J);
+	f->entry = true;
+	return execute(J, f, FROM_HERE);
 }

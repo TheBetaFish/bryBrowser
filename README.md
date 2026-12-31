@@ -67,6 +67,9 @@ encryption, `make fuzzh2` for HTTP/2, and `make fuzztab` pits hostile pages' pro
 window. Python 3 and the `openssl` program are needed for the tests, but not for
 the browser.
 
+`tests/js tests/speed.js` shows how fast scripts are, and with `-f 0` how fast
+they'd be without being compiled.
+
 ## Safety
 
 Web pages are written by strangers, and the code that reads them is large. So
@@ -74,6 +77,12 @@ each page gets a process of its own, which is locked in before it sees the page:
 on bryairBSD with Capsicum, on Linux with seccomp. From in there it can't open
 files, connect to anything, start programs or look into other processes. All that
 it can do is calculate, draw into a piece of memory, and ask the window.
+
+What scripts do often is translated into the processor's own instructions. That
+needs memory that can be written and run, so each page's process gets 32 MB for
+it before it's locked in, and on Linux no more afterwards. A hole in the browser is a
+little easier to use with such memory around, but what gets in that way is still
+locked in with the page.
 
 The window doesn't believe what a page's process says. It holds the cookies, talks
 to servers, and checks each request against the page's address: a page can't load
@@ -145,8 +154,8 @@ gone when you close it. The sites and your network still see that you were there
 - Frames can talk to each other, but not reach into each other, even if they're
   from the same site. *Back* doesn't go back in a frame, only in the whole page.
 - For scripts: WebGL, WebAssembly, and service workers. A `var` that's new in an
-  `eval()` is a global one. Scripts are interpreted and not compiled, so heavy
-  ones take their time.
+  `eval()` is a global one. What scripts do often is compiled only on amd64;
+  on other processors everything is interpreted.
 - CSS: turning in 3D, blend modes, round corners for what's in a box that cuts
   things off, and right-to-left text
 - Frames aren't printed, and neither is what has to be scrolled inside of a page

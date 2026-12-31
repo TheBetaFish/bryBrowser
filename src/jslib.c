@@ -2437,6 +2437,12 @@ lib_global(js *J)
 void
 js_lib(js *J)
 {
+	static const struct { const char *name; uint8_t quick; } quick[] = {
+		{ "floor", Q_FLOOR }, { "ceil", Q_CEIL }, { "trunc", Q_TRUNC },
+		{ "round", Q_ROUND }, { "sqrt", Q_SQRT }, { "abs", Q_ABS },
+		{ "fround", Q_FROUND }, { "min", Q_MIN }, { "max", Q_MAX },
+		{ "imul", Q_IMUL },
+	};
 	static const struct { enum proto p, up; } ups[] = {
 		{ P_ARRAY_ITER, P_ITERATOR }, { P_MAP_ITER, P_ITERATOR },
 		{ P_SET_ITER, P_ITERATOR }, { P_STRING_ITER, P_ITERATOR },
@@ -2516,4 +2522,10 @@ js_lib(js *J)
 	js_add(J, J->protos[P_ASYNC_GEN], NAME(constructor), js_from_obj(
 	    J->protos[P_ASYNC_GEN_FN]), PC);
 	lib_global(J);
+	for (i = 0; i < COUNT(quick); i++)
+		((struct js_fn *)js_ptr(js_get_text(J, js_get_text(J,
+		    js_from_obj(J->global), "Math"), quick[i].name)))->quick =
+		    quick[i].quick;
+	((struct js_fn *)js_ptr(js_get_text(J, js_from_obj(J->protos[
+	    P_STRING]), "charCodeAt")))->quick = Q_CODE_AT;
 }

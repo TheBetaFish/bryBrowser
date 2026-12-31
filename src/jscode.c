@@ -111,21 +111,26 @@ deeper(struct cg *c, int by)
 		c->most = c->depth;
 }
 
+int
+js_effect(enum js_op op, int arg, int depth)
+{
+	switch (op) {
+	case OP_CALL: return -arg - 1;
+	case OP_NEW: return -arg;
+	case OP_SUPER: return -arg - 1;
+	case OP_ARRAY: return 1 - arg;
+	case OP_CONCAT: return 1 - arg;
+	case OP_OREST: return -arg;
+	case OP_DEPTH: return arg - depth;
+	default: return effects[op];
+	}
+}
+
 static void
 emit(struct cg *c, enum js_op op, int arg)
 {
-	int by = effects[op];
+	int by = js_effect(op, arg, c->depth);
 
-	switch (op) {
-	case OP_CALL: by = -arg - 1; break;
-	case OP_NEW: by = -arg; break;
-	case OP_SUPER: by = -arg - 1; break;
-	case OP_ARRAY: by = 1 - arg; break;
-	case OP_CONCAT: by = 1 - arg; break;
-	case OP_OREST: by = -arg; break;
-	case OP_DEPTH: by = arg - c->depth; break;
-	default: break;
-	}
 	if (arg >= 1 << 24 || arg < -(1 << 23))
 		js_fail(c->J, P_RANGE_ERROR, "Function is too large");
 	if (c->npos == 0 || c->pos[c->npos - 1].pos != c->at) {

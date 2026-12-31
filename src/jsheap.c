@@ -343,6 +343,8 @@ mark_inside(js *J, struct cell *c)
 			js_mark_cell(J, k->cache[i].shape);
 			js_mark_cell(J, k->cache[i].next);
 			js_mark_cell(J, k->cache[i].holder);
+			js_mark_cell(J, k->cache[i].own);
+			js_mark_cell(J, k->cache[i].from);
 		}
 		break;
 	}
@@ -454,6 +456,8 @@ cell_drop(js *J, struct cell *c)
 		free(k->catches);
 		free(k->up);
 		free(k->pos);
+		free(k->seen);
+		js_fast_drop(k);
 		break;
 	}
 	case CELL_SOURCE:
@@ -1608,6 +1612,7 @@ js_new_at(const void *base, size_t most)
 	J->block_set = xcalloc(J->block_set_size, sizeof(*J->block_set));
 	J->stack = xmalloc(sizeof(jsv) << 19);
 	J->stack_end = J->stack + (1 << 19);
+	J->stack_most = J->stack_end - 1024;
 	J->sp = J->stack;
 	J->pool = xmalloc(sizeof(*J->pool) * JS_DEEPEST);
 	J->collecting = true;		/* not before it's set up */

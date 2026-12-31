@@ -4,6 +4,7 @@
  * usage: fuzz SEED ROUNDS FILE... */
 #include "../src/css.h"
 #include "../src/inner.h"
+#include "../src/js.h"
 #include "../src/layout.h"
 #include "../src/page.h"
 #include "../src/paint.h"
@@ -237,6 +238,7 @@ main(int argc, char **argv)
 	rounds = atol(argv[2]);
 	about.accent = 0xff3b76d6;
 	world_base(__builtin_frame_address(0));
+	js_fast_room(2);		/* most scripts here are short */
 	for (i = 0; i < rounds; i++)
 		for (k = 3; k < argc; k++) {
 			FILE *f = fopen(argv[k], "rb");
@@ -263,7 +265,8 @@ main(int argc, char **argv)
 			    ".woff") != NULL)
 				as_font(bad, n);
 			else {
-				struct picture *p = picture_decode(bad, n);
+				struct picture *p = picture_decode(
+				    (const uint8_t *)bad, n);
 
 				if (p != NULL && p->svg != NULL && p->w <
 				    2000 && p->h < 2000) {
