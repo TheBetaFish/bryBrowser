@@ -11,6 +11,7 @@
 #include "../src/print.h"
 #include "../src/picture.h"
 #include "../src/typeface.h"
+#include "../src/wasm.h"
 #include "../src/world.h"
 
 #include <stdio.h>
@@ -226,6 +227,46 @@ as_font(const char *data, size_t n)
 	typeface_free(f);
 }
 
+/* What's allowed is run, too, by a page. */
+static void
+as_wasm(const char *data, size_t n)
+{
+	static const char digits[] = "0123456789abcdef";
+	char *why = NULL;
+	struct wmodule *m = wasm_read((const uint8_t *)data, n, &why);
+	struct buf page = { 0 };
+	uint32_t i;
+
+	free(why);
+	if (m == NULL)
+		return;
+	for (i = 0; i < m->nbodies; i++)
+		wasm_code(m, m->outer_funcs + i);
+	wasm_free(m);
+	buf_str(&page, "<p id=o><script>const im = {}, m = new WebAssembly."
+	    "Module(Uint8Array.from('");
+	for (i = 0; i < n; i++) {
+		char two[3] = { digits[(data[i] >> 4) & 15], digits[data[i] &
+		    15], ' ' };
+
+		buf_add(&page, two, i + 1 < n ? 3 : 2);
+	}
+	buf_str(&page, "'.split(' '), x => parseInt(x, 16)));"
+	    "for (const { module, name, kind } of WebAssembly.Module.imports(m))"
+	    "(im[module] ??= {})[name] = kind[0] === 'f' ? (...a) => { if ("
+	    "Math.random() < .1) [a, new Array(1e5)]; return a[0]; } : kind[0]"
+	    " === 'm' ? new WebAssembly.Memory({ initial: 1, maximum: 9 }) : "
+	    "kind[0] === 't' ? new WebAssembly.Table({ initial: 9, element: "
+	    "'anyfunc' }) : 0;"
+	    "const e = new WebAssembly.Instance(m, im).exports;"
+	    "for (const k in e) for (const v of [[0, 0, 0], [1, 2, 3], [0n, 0n,"
+	    " 0n], [-1, 1, {}]]) try { if (e[k].call) e[k](...v); else if (e[k]."
+	    "grow) { e[k].grow(1); e[k].buffer?.slice(0, 9); } } catch {}"
+	    "</script>");
+	as_page(page.p, page.n);
+	buf_free(&page);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -261,6 +302,8 @@ main(int argc, char **argv)
 			fclose(f);
 			if (html)
 				as_page(bad, n);
+			else if (strcmp(dot, ".wasm") == 0)
+				as_wasm(bad, n);
 			else if (strstr(dot, ".ttf") != NULL || strstr(dot,
 			    ".woff") != NULL)
 				as_font(bad, n);

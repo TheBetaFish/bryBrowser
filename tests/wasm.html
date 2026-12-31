@@ -1,0 +1,166 @@
+<!DOCTYPE html>
+<!-- SPDX-License-Identifier: 0BSD -->
+<title>WebAssembly</title>
+<pre id=o></pre>
+<!-- What the module below is made from:
+(module
+  (import "js" "say" (func $say (param i32 f64)))
+  (import "js" "make" (func $make (param i32) (result externref)))
+  (import "js" "two" (func $two (param i64) (result i32 i64)))
+  (import "js" "start" (global $start i32))
+  (type $op (func (param i32 i32) (result i32)))
+  (memory (export "memory") 1 4)
+  (table (export "table") 6 funcref)
+  (table $things (export "things") 2 10 externref)
+  (global $count (export "count") (mut i64) (i64.const 0))
+  (elem (i32.const 0) $add $sub $mul $div)
+  (data (i32.const 16) "hello")
+  (data $late "later")
+  (func $add (type $op) (i32.add (local.get 0) (local.get 1)))
+  (func $sub (type $op) (i32.sub (local.get 0) (local.get 1)))
+  (func $mul (type $op) (i32.mul (local.get 0) (local.get 1)))
+  (func $div (type $op) (i32.div_s (local.get 0) (local.get 1)))
+  (func (export "op") (param i32 i32 i32) (result i32)
+    (call_indirect (type $op) (local.get 1) (local.get 2) (local.get 0)))
+  (func $fib (export "fib") (param i32) (result i32)
+    (if (result i32) (i32.lt_s (local.get 0) (i32.const 2))
+      (then (local.get 0))
+      (else (i32.add (call $fib (i32.sub (local.get 0) (i32.const 1)))
+        (call $fib (i32.sub (local.get 0) (i32.const 2)))))))
+  (func (export "primes") (param $n i32) (result i32)
+    (local $i i32) (local $j i32) (local $found i32)
+    (memory.fill (i32.const 1024) (i32.const 1) (local.get $n))
+    (local.set $i (i32.const 2))
+    (block $done (loop $next
+      (br_if $done (i32.ge_u (local.get $i) (local.get $n)))
+      (if (i32.load8_u offset=1024 (local.get $i)) (then
+        (local.set $found (i32.add (local.get $found) (i32.const 1)))
+        (local.set $j (i32.mul (local.get $i) (local.get $i)))
+        (block $out (loop $more
+          (br_if $out (i32.ge_u (local.get $j) (local.get $n)))
+          (i32.store8 offset=1024 (local.get $j) (i32.const 0))
+          (local.set $j (i32.add (local.get $j) (local.get $i)))
+          (br $more)))))
+      (local.set $i (i32.add (local.get $i) (i32.const 1)))
+      (br $next)))
+    (local.get $found))
+  (func (export "swap") (param i32 f32 i64) (result i64 f32 i32)
+    (local.get 2) (local.get 1) (local.get 0))
+  (func (export "both") (param i64) (result i64)
+    (call $two (local.get 0)) (global.set $count) (i64.extend_i32_s))
+  (func (export "read") (param i32) (result i32) (i32.load (local.get 0)))
+  (func (export "write") (param i32 f64)
+    (f64.store (local.get 0) (local.get 1))
+    (call $say (i32.add (local.get 0) (global.get $start)) (f64.load (local.get 0))))
+  (func (export "grow") (param i32) (result i32) (memory.grow (local.get 0)))
+  (func (export "late") (memory.init $late (i32.const 32) (i32.const 0) (i32.const 5)) (data.drop $late))
+  (func (export "cut") (param f64) (result i32) (i32.trunc_f64_s (local.get 0)))
+  (func (export "sat") (param f64) (result i32) (i32.trunc_sat_f64_s (local.get 0)))
+  (func (export "deep") (result i32) (local i32) (call $deep) )
+  (func $deep (result i32) (call $deep) (i32.const 1) (i32.add))
+  (func (export "stop") (unreachable))
+  (func (export "keep") (param i32) (local $first externref) (local $i i32)
+    (local.set $first (call $make (i32.const -1)))
+    (loop $l
+      (table.set $things (i32.const 1) (call $make (local.get $i)))
+      (local.set $i (i32.add (local.get $i) (i32.const 1)))
+      (br_if $l (i32.lt_s (local.get $i) (local.get 0))))
+    (table.set $things (i32.const 0) (local.get $first)))
+  (func (export "unset") (result externref) (local externref) (local.get 0))
+)
+-->
+<script>
+'use strict';
+const code = Uint8Array.from(atob(`
+	AGFzbQEAAAABRQ1gAn9/AX9gAn98AGABfwFvYAF+An9+YAN/f38Bf2ABfwF/YAN/fX4D
+	fn1/YAF+AX5gAABgAXwBf2AAAX9gAX8AYAABbwIpBAJqcwNzYXkAAQJqcwRtYWtlAAIC
+	anMDdHdvAAMCanMFc3RhcnQDfwADFRQAAAAABAUFBgcFAQUICQkKCggLDAQIAnAABm8B
+	AgoFBAEBAQQGBgF+AUIACweLARMGbWVtb3J5AgAFdGFibGUBAAZ0aGluZ3MBAQVjb3Vu
+	dAMBAm9wAAcDZmliAAgGcHJpbWVzAAkEc3dhcAAKBGJvdGgACwRyZWFkAAwFd3JpdGUA
+	DQRncm93AA4EbGF0ZQAPA2N1dAAQA3NhdAARBGRlZXAAEgRzdG9wABQEa2VlcAAVBXVu
+	c2V0ABYJCgEAQQALBAMEBQYMAQIKxQIUBwAgACABagsHACAAIAFrCwcAIAAgAWwLBwAg
+	ACABbQsLACABIAIgABEAAAscACAAQQJIBH8gAAUgAEEBaxAIIABBAmsQCGoLC18BA39B
+	gAhBASAA/AsAQQIhAQJAA0AgASAATw0BIAEtAIAIBEAgA0EBaiEDIAEgAWwhAgJAA0Ag
+	AiAATw0BIAJBADoAgAggAiABaiECDAALCwsgAUEBaiEBDAALCyADCwgAIAIgASAACwkA
+	IAAQAiQBrAsHACAAKAIACxUAIAAgATkDACAAIwBqIAArAwAQAAsGACAAQAALDwBBIEEA
+	QQX8CAEA/AkBCwUAIACqCwYAIAD8AgsGAQF/EBMLBwAQE0EBagsDAAALKwIBbwF/QX8Q
+	ASEBA0BBASACEAEmASACQQFqIQIgAiAASA0AC0EAIAEmAQsGAQFvIAALCxICAEEQCwVo
+	ZWxsbwEFbGF0ZXI=
+`), c => c.charCodeAt(0));
+let n = 0;
+const show = x => typeof x === 'bigint' ? x + 'n' : typeof x === 'string' ? x :
+	x instanceof Error ? x.name + ': ' + x.message : x === undefined ?
+	'undefined' : JSON.stringify(x, (k, v) => typeof v === 'bigint' ? v +
+	'n' : v);
+const say = (...v) => { o.textContent += ++n + ' ' + v.map(show).join(' ') +
+	'\n'; };
+const bad = f => {
+	try {
+		return f();
+	} catch (e) {
+		return e;
+	}
+};
+(async () => {
+	const said = [], given = { js: { say: (...a) => said.push(a), make: i =>
+		({ i, much: new Array(50).fill(i) }), two: v => [Number(v) + 1,
+		v * 2n], start: 100 } };
+	say(WebAssembly.validate(code), WebAssembly.validate(code.slice(0, 99)),
+		String(WebAssembly), typeof WebAssembly.instantiateStreaming);
+	const { module: m, instance } = await WebAssembly.instantiate(code,
+		given), e = instance.exports;
+	say(WebAssembly.Module.imports(m));
+	say(WebAssembly.Module.exports(m).map(x => x.name + ' ' + x.kind).join(
+		', '));
+	say(Object.isFrozen(e), e.fib.name, e.fib.length, String(e.memory),
+		instance instanceof WebAssembly.Instance);
+	say(e.fib(20), e.primes(50000), e.swap(7.9, 1.1, -5n), e.both(-9n),
+		e.count.value);
+	say([0, 1, 2, 3].map(i => e.op(i, 17, -5)), bad(() => e.op(3, 1, 0)),
+		bad(() => e.op(3, -(2 ** 31), -1)));
+	say(bad(() => e.op(4, 1, 1)), bad(() => e.op(6, 1, 1)));
+	say(bad(() => e.read(65533)), e.read(65532), bad(() => e.read(-1)));
+	say(bad(() => e.stop()), bad(() => e.cut(1e10)), e.cut(-7.9), e.sat(1e10),
+		e.sat(NaN));
+	const deep = bad(() => e.deep());
+	say(deep instanceof RangeError, deep.message, e.fib(10));
+	const old = e.memory.buffer, text = at => String.fromCharCode(
+		...new Uint8Array(e.memory.buffer, at, 5));
+	say(text(16), bad(() => e.late()), text(32), bad(() => e.late()));
+	e.write(8, 1.5);
+	e.write(9, NaN);
+	say(said, new Float64Array(old, 8, 1)[0] !== 1.5);
+	say(e.grow(1), old.byteLength, e.memory.buffer.byteLength, e.grow(9),
+		e.memory.grow(2), bad(() => e.memory.grow(1)), text(16));
+	say(bad(() => structuredClone(e.memory.buffer, { transfer:
+		[e.memory.buffer] }).byteLength) instanceof Error);
+	e.table.set(5, e.fib);
+	say(e.table.length, e.table.get(5) === e.fib, e.table.get(4), e.table.get(
+		0) === e.table.get(0), bad(() => e.table.set(4, () => 1)) instanceof
+		TypeError, bad(() => e.op(5, 1, 1)));
+	// The first one was only in WebAssembly while others came and went.
+	e.keep(20000);
+	say(e.things.get(0).much.length, e.things.get(0).i, e.things.get(1).i,
+		e.things.grow(3, 'new'), e.things.get(4), e.unset());
+	const copy = await WebAssembly.instantiate(structuredClone(m), given);
+	say(copy.exports.fib(12), copy instanceof WebAssembly.Instance);
+	const u = URL.createObjectURL(new Blob([`onmessage = e => postMessage(new
+		WebAssembly.Instance(e.data, { js: { say() {}, make() {}, two() {},
+		start: 1 } }).exports.fib(15));`])), w = new Worker(u);
+	w.postMessage(m);
+	say('worker', await new Promise(ok => { w.onmessage = x => ok(x.data); }));
+	w.terminate();
+	say(bad(() => new WebAssembly.Instance(m)), bad(() => new
+		WebAssembly.Instance(m, { js: {} })).name);
+	const g = new WebAssembly.Global({ value: 'i64', mutable: true }, 5n);
+	g.value = 2n ** 63n;
+	say(g.value, bad(() => { new WebAssembly.Global({ value: 'i32' }, 1).value
+		= 2; }) instanceof TypeError);
+	const r = b => new Response(code, { headers: { 'content-type': b } });
+	say((await WebAssembly.instantiateStreaming(r('application/wasm'),
+		given)).instance.exports.fib(11), await WebAssembly.compileStreaming(
+		r('text/plain')).catch(x => x.name));
+	const x = new WebAssembly.RuntimeError('oh');
+	say(x instanceof Error, String(x), Object.prototype.toString.call(x));
+})().catch(e => say('wrong:', e.name, e.message, e.stack));
+</script>

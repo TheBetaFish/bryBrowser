@@ -11,6 +11,7 @@ It isn't built on WebKit, Chromium or Firefox. All of this is its own code:
 - JavaScript: the language itself, and what scripts can do with a page: change
   it, listen to the mouse and keys, load more, keep things, draw on a
   `<canvas>`, and leave long work to workers
+- WebAssembly: programs in C, Rust and others that were compiled for pages
 - frames: pages in pages. And lasting connections (WebSocket), for chats, games
   and news
 - CSS: selectors, variables, `calc()`, media queries, layers, gradients, shadows
@@ -62,7 +63,7 @@ there. `about:ads` shows those sites, and takes more hosts to block.
 but with their text over it, so that it can be searched and copied.
 
 `make check` runs the tests, and `make fuzz` builds a program that gives broken
-pages and pictures to it. `make fuzztls` does the same for certificates and
+pages, pictures and WebAssembly to it. `make fuzztls` does the same for certificates and
 encryption, `make fuzzh2` for HTTP/2, and `make fuzztab` pits hostile pages' processes against the
 window. Python 3 and the `openssl` program are needed for the tests, but not for
 the browser.
@@ -153,7 +154,9 @@ gone when you close it. The sites and your network still see that you were there
 - Video, sound, AVIF, and HTTP/3
 - Frames can talk to each other, but not reach into each other, even if they're
   from the same site. *Back* doesn't go back in a frame, only in the whole page.
-- For scripts: WebGL, WebAssembly, and service workers. A `var` that's new in an
+- For scripts: WebGL and service workers. WebAssembly is interpreted, so it's
+  several times slower than in other browsers, and it has no SIMD, threads,
+  exceptions or tail calls yet. A `var` that's new in an
   `eval()` is a global one. What scripts do often is compiled only on amd64;
   on other processors everything is interpreted.
 - CSS: right-to-left text; things in 3D that go through each other aren't cut

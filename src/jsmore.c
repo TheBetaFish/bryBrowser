@@ -757,6 +757,9 @@ FN(buffer_transfer)
 
 	if (len > (double)((size_t)1 << 31))
 		js_fail(J, P_RANGE_ERROR, "Array buffer allocation failed");
+	if (b->lent != NULL)
+		js_type_error(J, "the memory of WebAssembly can't be given "
+		    "away");
 	r = js_buffer(J, (size_t)len);
 	if (r->n > 0 && b->n > 0)
 		memcpy(r->p, b->p, r->n < b->n ? r->n : b->n);

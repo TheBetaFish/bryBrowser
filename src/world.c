@@ -9,6 +9,7 @@
 
 #include "crypto.h"
 #include "inner.h"
+#include "wasm.h"
 #include "web.h"
 
 enum {
@@ -1556,6 +1557,7 @@ begin(js *J, void *with)
 	js_defs(J, lib, all, COUNT(all));
 	dom_install(w, lib);
 	inner_install(w, lib);
+	wasm_install(J, lib);
 	js_put_text(J, js_from_obj(lib), "agent", js_text(J, about.compat ?
 	    NET_COMPAT : NET_AGENT));
 	js_put_text(J, js_from_obj(lib), "compat", js_bool(about.compat));

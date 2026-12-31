@@ -3443,8 +3443,12 @@ execute(js *J, struct js_frame *base, enum how how)
 	trap.frame = J->frame;
 	trap.sp = J->sp;
 	trap.depth = J->depth;
+	trap.wasm_sp = J->wasm_sp;
+	trap.wasm_depth = J->wasm_depth;
 	J->trap = &trap;
 	if (_setjmp(trap.jump) != 0) {
+		J->wasm_sp = trap.wasm_sp;
+		J->wasm_depth = trap.wasm_depth;
 		/* It went on in another execute(), and that has given up. */
 		if (J->depth <= base - J->pool) {
 			J->trap = trap.outer;

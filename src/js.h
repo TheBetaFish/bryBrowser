@@ -197,6 +197,7 @@ struct js_bytes {			/* an ArrayBuffer */
 	OBJ_HEAD;
 	uint8_t *p;
 	size_t n;
+	struct js_obj *lent;		/* or NULL: whose memory it really is */
 };
 enum typed { TY_I8, TY_U8, TY_U8C, TY_I16, TY_U16, TY_I32, TY_U32, TY_F32,
 	TY_F64, TY_I64, TY_U64 };
@@ -322,6 +323,8 @@ struct js_trap {
 	struct js_frame *frame;
 	jsv *sp;
 	int depth;
+	uint64_t *wasm_sp;
+	int wasm_depth;
 };
 
 struct js_frame {
@@ -442,6 +445,13 @@ struct js {
 	int nlost, lost_room;
 	struct js_module *modules;
 
+	/* WebAssembly (wasm.h): its values end at wasm_sp, and so many of its
+	 * functions are running */
+	struct wasm *wasm;
+	uint64_t *wasm_sp;
+	int wasm_depth;
+	void (*wasm_mark)(js *J), (*wasm_gone)(js *J);
+
 	void *host;
 	/* What the page does for it. All of them can be NULL. */
 	void (*log)(js *J, int level, const char *text);
@@ -524,6 +534,7 @@ void *js_memory(js *J, void *p, size_t was, size_t size);	/* counted */
 void js_collect(js *J);
 void js_mark(js *J, jsv v);
 void js_mark_cell(js *J, void *p);
+void js_mark_maybe(js *J, uint64_t word);	/* it may be anything */
 
 struct js_str *js_str_make(js *J, size_t n, bool wide);
 jsv js_text(js *J, const char *utf8);
@@ -765,7 +776,8 @@ bool js_try(js *J, jsv (*f)(js *J, void *with), void *with, jsv *result,
     jsv *error);
 #define JS_CATCH(J, t) \
 	((t).outer = (J)->trap, (t).frame = (J)->frame, (t).sp = (J)->sp, \
-	(t).depth = (J)->depth, (J)->trap = &(t), _setjmp((t).jump) != 0)
+	(t).depth = (J)->depth, (t).wasm_sp = (J)->wasm_sp, \
+	(t).wasm_depth = (J)->wasm_depth, (J)->trap = &(t), _setjmp((t).jump) != 0)
 static inline void
 js_caught(js *J, struct js_trap *t)
 {
@@ -773,6 +785,8 @@ js_caught(js *J, struct js_trap *t)
 	J->frame = t->frame;
 	J->sp = t->sp;
 	J->depth = t->depth;
+	J->wasm_sp = t->wasm_sp;
+	J->wasm_depth = t->wasm_depth;
 }
 
 enum js_binary {

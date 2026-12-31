@@ -1,0 +1,22 @@
+1 true false [object WebAssembly] function
+2 [{"module":"js","name":"say","kind":"function"},{"module":"js","name":"make","kind":"function"},{"module":"js","name":"two","kind":"function"},{"module":"js","name":"start","kind":"global"}]
+3 memory memory, table table, things table, count global, op function, fib function, primes function, swap function, both function, read function, write function, grow function, late function, cut function, sat function, deep function, stop function, keep function, unset function
+4 true 8 1 [object WebAssembly.Memory] true
+5 6765 5133 ["-5n",1.100000023841858,7] -8n -18n
+6 [12,22,-85,-3] RuntimeError: divide by zero RuntimeError: divide result unrepresentable
+7 RuntimeError: null function or function signature mismatch RuntimeError: table index is out of bounds
+8 RuntimeError: memory access out of bounds 0 RuntimeError: memory access out of bounds
+9 RuntimeError: unreachable RuntimeError: float unrepresentable in integer range -7 2147483647 0
+10 true Maximum call stack size exceeded 55
+11 hello undefined later RuntimeError: memory access out of bounds
+12 [[108,1.5],[109,null]] true
+13 1 0 131072 -1 2 RangeError: WebAssembly.Memory.grow(): Maximum memory size exceeded ello
+14 true
+15 6 true null true true RuntimeError: null function or function signature mismatch
+16 50 -1 19999 2 new null
+17 144 true
+18 worker 610
+19 TypeError: WebAssembly.Instance(): Imports argument must be present and must be an object LinkError
+20 -9223372036854775808n true
+21 89 TypeError
+22 true RuntimeError: oh [object Error]

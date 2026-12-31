@@ -172,8 +172,8 @@ js_mark(js *J, jsv v)
 }
 
 /* It may be a pointer, or a number that looks like one. */
-static void
-mark_maybe(js *J, uint64_t word)
+void
+js_mark_maybe(js *J, uint64_t word)
 {
 	uintptr_t p = (uintptr_t)(word & 0xffffffffffff);
 	struct heap_block *b;
@@ -253,7 +253,7 @@ mark_object(js *J, struct js_obj *o)
 
 		js_mark_cell(J, g->fn);
 		for (i = 0; i < (uint32_t)g->nreg; i++)
-			mark_maybe(J, g->reg[i]);	/* some are old */
+			js_mark_maybe(J, g->reg[i]);	/* some are old */
 		js_mark(J, g->self);
 		js_mark(J, g->promise);
 		js_mark_cell(J, g->queue);
@@ -269,6 +269,9 @@ mark_object(js *J, struct js_obj *o)
 	case OBJ_PROXY:
 		js_mark(J, ((struct js_proxy *)o)->target);
 		js_mark(J, ((struct js_proxy *)o)->handler);
+		break;
+	case OBJ_BUFFER:
+		js_mark_cell(J, ((struct js_bytes *)o)->lent);
 		break;
 	case OBJ_TYPED: case OBJ_VIEW:
 		js_mark_cell(J, ((struct js_typed *)o)->buf);
@@ -507,7 +510,8 @@ cell_drop(js *J, struct cell *c)
 		case OBJ_BUFFER: {
 			struct js_bytes *b = (struct js_bytes *)o;
 
-			js_memory(J, b->p, b->n, 0);
+			if (b->lent == NULL)
+				js_memory(J, b->p, b->n, 0);
 			break;
 		}
 		case OBJ_HOST: {
@@ -592,7 +596,7 @@ mark_c_stack(js *J)
 	_setjmp(registers);
 	p = (const char *)((uintptr_t)&registers & ~(uintptr_t)7);
 	for (; p + 8 <= J->c_stack; p += 8)
-		mark_maybe(J, *(const uint64_t *)(const void *)p);
+		js_mark_maybe(J, *(const uint64_t *)(const void *)p);
 }
 
 void
@@ -635,6 +639,8 @@ js_collect(js *J)
 	js_mark_cell(J, J->args_shape[1]);
 	js_mark(J, J->target);
 	js_mark_cell(J, J->callee);
+	if (J->wasm_mark != NULL)
+		J->wasm_mark(J);
 	for (i = J->job_at; i < J->njobs; i++)
 		mark_values(J, J->jobs[i].v, 5);
 	mark_values(J, J->lost, (size_t)J->nlost);
@@ -651,7 +657,7 @@ js_collect(js *J)
 	/* What's left over from before may not be there any more. */
 	if (J->stack != NULL)
 		for (v = J->stack; v < J->stack_end && v < J->sp + 512; v++)
-			mark_maybe(J, *v);
+			js_mark_maybe(J, *v);
 	mark_c_stack(J);
 	mark_all(J);
 	mark_weak(J);
@@ -1667,6 +1673,8 @@ js_free(js *J)
 		}
 	}
 	js_modules_free(J);
+	if (J->wasm_gone != NULL)
+		J->wasm_gone(J);
 	free(J->block_set);
 	free(J->gray);
 	free(J->atoms);

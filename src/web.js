@@ -8527,6 +8527,284 @@ numbers(EventSource, { CONNECTING: 0, OPEN: 1, CLOSED: 2 });
 
 // ---- Messages ----
 
+// ---- WebAssembly ----
+const WebAssembly = {};
+{
+	const KINDS = ['function', 'table', 'memory', 'global'],
+		TYPES = { i32: 0x7f, i64: 0x7e, f32: 0x7d, f64: 0x7c,
+			externref: 0x6f, anyfunc: 0x70, funcref: 0x70 },
+		of = $.wasm, HANDLE = Symbol('handle'),
+		known = new WeakMap();
+	const errors = ['CompileError', 'LinkError', 'RuntimeError'].map(k => {
+		const F = { [k]: function (why, how) {
+			const e = new Error(...why === undefined ? [] : [why],
+				...how === undefined ? [] : [how]);
+			setPrototypeOf(e, new.target?.prototype ?? F.prototype);
+			return e;
+		} }[k];
+		setPrototypeOf(F, Error);
+		setPrototypeOf(F.prototype, Error.prototype);
+		hidden(F.prototype, 'name', k);
+		hidden(F.prototype, 'message', '');
+		defineProperty(F, 'prototype', { writable: false });
+		return F;
+	});
+	of.errors(...errors.map(k => k.prototype));
+	const index = (v, what, most = 0xffffffff) => {
+		const k = +v;
+		if (!isFinite(k) || Math.trunc(k) < 0 || Math.trunc(k) > most)
+			throw new TypeError(`${what} must be convertible to a ` +
+				'valid number');
+		return Math.trunc(k);
+	};
+	const limits = (how, name, most) => {
+		if (how === null || typeof how !== 'object')
+			throw new TypeError(`WebAssembly.${name}(): Argument 0 ` +
+				`must be a ${name.toLowerCase()} descriptor`);
+		const min = how.minimum ?? how.initial;
+		if (min === undefined)
+			throw new TypeError(`WebAssembly.${name}(): Property ` +
+				"'initial' is required");
+		const least = index(min, `WebAssembly.${name}(): Property ` +
+			"'initial'", most);
+		const max = how.maximum === undefined ? undefined : index(
+			how.maximum, `WebAssembly.${name}(): Property ` +
+			"'maximum'");
+		if (max < least)
+			throw new RangeError(`WebAssembly.${name}(): Property ` +
+				`'maximum': value ${max} is below the lower ` +
+				'bound');
+		return [least, max];
+	};
+	const typeOf = (v, all, where) => {
+		if (!own(TYPES, v) || !all.includes(TYPES[v]))
+			throw new TypeError(`${where} must be a WebAssembly type`);
+		return TYPES[v];
+	};
+	// The same thing is always the same object.
+	const wrap = (C, handle) => {
+		let o = known.get(handle)?.deref();
+		if (!o) {
+			o = Object.create(C.prototype);
+			hidden(o, HANDLE, handle);
+			known.set(handle, new WeakRef(o));
+		}
+		return o;
+	};
+	const adopt = (o, handle) => {
+		hidden(o, HANDLE, handle);
+		known.set(handle, new WeakRef(o));
+	};
+	const handleOf = (o, C) => {
+		if (!(o instanceof C) || !o[HANDLE])
+			throw new TypeError(`Receiver is not a WebAssembly.${
+				C.name}`);
+		return o[HANDLE];
+	};
+	const bytes = (v, where) => {
+		if (v instanceof ArrayBuffer)
+			return [v, 0, v.byteLength];
+		if (ArrayBuffer.isView(v))
+			return [v.buffer, v.byteOffset, v.byteLength];
+		throw new TypeError(`WebAssembly.${where}(): Argument 0 must be ` +
+			'a buffer source');
+	};
+	const compile = (v, where) => wrap(Module, of.module(...bytes(v, where),
+		`WebAssembly.${where}(): `));
+	class Module {
+		constructor(v) {
+			adopt(this, of.module(...bytes(v, 'Module'),
+				'WebAssembly.Module(): '));
+		}
+		static exports(m) {
+			const v = of.about(handleOf(m, Module))[1], r = [];
+			for (let i = 0; i < v.length; i += 2)
+				r.push({ name: v[i], kind: KINDS[v[i + 1]] });
+			return r;
+		}
+		static imports(m) {
+			const v = of.about(handleOf(m, Module))[0], r = [];
+			for (let i = 0; i < v.length; i += 4)
+				r.push({ module: v[i], name: v[i + 1], kind:
+					KINDS[v[i + 2]] });
+			return r;
+		}
+		static customSections(m, name2) {
+			if (name2 === undefined)
+				throw new TypeError('WebAssembly.Module.' +
+					'customSections(): Argument 1 is ' +
+					'required');
+			return of.custom(handleOf(m, Module), text(name2));
+		}
+	}
+	class Memory {
+		constructor(how) {
+			adopt(this, of.memory(...limits(how, 'Memory', 65536)));
+		}
+		get buffer() { return of.buffer(handleOf(this, Memory)); }
+		grow(by) {
+			const r = of.grow(handleOf(this, Memory), index(by,
+				'WebAssembly.Memory.grow(): Argument 0'));
+			if (r < 0)
+				throw new RangeError('WebAssembly.Memory.grow():' +
+					' Maximum memory size exceeded');
+			return r;
+		}
+	}
+	class Table {
+		constructor(how, first) {
+			const size = limits(how, 'Table', 10000000);
+			const type = typeOf(how.element, [0x6f, 0x70],
+				"WebAssembly.Table(): Property 'element'");
+			adopt(this, of.table(type, ...size, first === undefined &&
+				type === 0x70 ? null : first));
+		}
+		get length() { return of.growTable(handleOf(this, Table), 0); }
+		get(i) {
+			return of.item(handleOf(this, Table), index(i,
+				'WebAssembly.Table.get(): Argument 0'));
+		}
+		set(i, v) {
+			const h = handleOf(this, Table);
+			i = index(i, 'WebAssembly.Table.set(): Argument 0');
+			of.item(h, i, arguments.length < 2 && of.isFuncs(h) ?
+				null : v);
+		}
+		grow(by, v) {
+			const h = handleOf(this, Table), was = this.length;
+			by = index(by, 'WebAssembly.Table.grow(): Argument 0');
+			if (by && of.growTable(h, by, v === undefined &&
+				of.isFuncs(h) ? null : v) < 0)
+				throw new RangeError('WebAssembly.Table.grow(): ' +
+					'failed to grow table');
+			return was;
+		}
+	}
+	class Global {
+		constructor(how, v) {
+			if (how === null || typeof how !== 'object')
+				throw new TypeError('WebAssembly.Global(): ' +
+					'Argument 0 must be a global descriptor');
+			const mut = !!how.mutable, type = typeOf(how.value,
+				Object.values(TYPES),
+				"WebAssembly.Global(): Property 'value'");
+			adopt(this, of.global(type, mut, v === undefined ? type
+				=== 0x7e ? 0n : type === 0x70 ? null : type ===
+				0x6f ? v : 0 : v));
+		}
+		get value() { return of.value(handleOf(this, Global)); }
+		set value(v) { of.value(handleOf(this, Global), v); }
+		valueOf() { return this.value; }
+	}
+	const CLASS = [null, Table, Memory, Global];
+	const begin = (o, m, given, where) => {
+		const need = of.about(m), v = [], all = Object.create(null);
+		if (given !== undefined && (given === null || typeof given !==
+			'object' && typeof given !== 'function'))
+			throw new TypeError(`WebAssembly.${where}(): Argument 1 ` +
+				'must be an object');
+		if (need[0].length && given === undefined)
+			throw new TypeError(`WebAssembly.${where}(): Imports ` +
+				'argument must be present and must be an object');
+		for (let i = 0; i < need[0].length; i += 4) {
+			const [mod, name2, kind] = need[0].slice(i, i + 3),
+				from = given[mod];
+			if (from === null || typeof from !== 'object' && typeof
+				from !== 'function')
+				throw new TypeError(`WebAssembly.${where}(): ` +
+					`Import #${i / 4} "${mod}": module is ` +
+					'not an object or function');
+			const x = from[name2];
+			v.push(CLASS[kind] && x instanceof CLASS[kind] ?
+				x[HANDLE] : x);
+		}
+		const h = of.instance(m, v);
+		of.exports(h).forEach((x, i) => {
+			const kind = need[1][i * 2 + 1];
+			defineProperty(all, need[1][i * 2], { value: kind ?
+				wrap(CLASS[kind], x) : x, enumerable: true });
+		});
+		adopt(o, h);
+		defineProperty(o, 'exports', { value: freeze(all), enumerable:
+			true, configurable: true });
+		of.start(h);
+		return o;
+	};
+	class Instance {
+		constructor(m, given) {
+			begin(this, handleOf(m, Module), given, 'Instance');
+		}
+	}
+	const both = async (v, given, where) => {
+		if (v instanceof Module)
+			return begin(Object.create(Instance.prototype),
+				v[HANDLE], given, where);
+		const module2 = compile(v, where);
+		return { module: module2, instance: begin(Object.create(
+			Instance.prototype), module2[HANDLE], given, where) };
+	};
+	const read = async (r, where) => {
+		r = await r;
+		if (!(r instanceof Response))
+			throw new TypeError(`WebAssembly.${where}(): Argument 0 ` +
+				'must be a Response');
+		if (!r.ok)
+			throw new TypeError(`WebAssembly.${where}(): HTTP status` +
+				' code is not ok');
+		const type = r.headers.get('content-type') ?? '';
+		if (type.split(';')[0].trim().toLowerCase() !==
+			'application/wasm')
+			throw new TypeError(`WebAssembly.${where}(): Incorrect ` +
+				`response MIME type. Expected 'application/wasm'.`);
+		return r.arrayBuffer();
+	};
+	const functions2 = {
+		validate(v) {
+			bytes(v, 'validate');
+			try {
+				compile(v, 'validate');
+				return true;
+			} catch {
+				return false;
+			}
+		},
+		async compile(v) {
+			const [b, at2, len] = bytes(v, 'compile');
+			return compile(b.slice(at2, at2 + len), 'compile');
+		},
+		async instantiate(v, given) {
+			if (!(v instanceof Module)) {
+				const [b, at2, len] = bytes(v, 'instantiate');
+				v = b.slice(at2, at2 + len);
+				await null;
+			}
+			return both(v, given, 'instantiate');
+		},
+		async compileStreaming(r) {
+			return compile(await read(r, 'compileStreaming'),
+				'compileStreaming');
+		},
+		async instantiateStreaming(r, given) {
+			return both(await read(r, 'instantiateStreaming'), given,
+				'instantiateStreaming');
+		},
+	};
+	for (const k in functions2)
+		defineProperty(WebAssembly, k, { value: functions2[k],
+			writable: true, configurable: true, enumerable: true });
+	for (const C of [Module, Instance, Memory, Table, Global]) {
+		defineProperty(C.prototype, Symbol.toStringTag, { value:
+			`WebAssembly.${C.name}`, configurable: true });
+		hidden(WebAssembly, C.name, C);
+	}
+	errors.forEach(C => hidden(WebAssembly, C.name, C));
+	defineProperty(WebAssembly, Symbol.toStringTag, { value: 'WebAssembly',
+		configurable: true });
+	// For sending one to others
+	hidden(functions2, 'pack', m => of.custom(m[HANDLE]));
+	WebAssembly[KEEP] = functions2.pack;
+}
+
 // A value as others can have it: a tree of what JSON has, and arrays that
 // begin with what they stand for. What's in buffers goes beside it.
 const VIEWS = { Int8Array, Uint8Array, Uint8ClampedArray, Int16Array,
@@ -8621,6 +8899,8 @@ function pack(v, moved = []) {
 			return ['f', k, x.type, ...x instanceof File ? [x.name,
 				x.lastModified] : []];
 		}
+		if (x instanceof WebAssembly.Module)
+			return ['W', bufs.push(WebAssembly[KEEP](x)) - 1];
 		if (x instanceof ImageData)
 			return ['I', tree(x.data), x.width, x.height];
 		if (x instanceof MessagePort) {
@@ -8716,6 +8996,8 @@ function unpack(m) {
 			return keep(t.length > 3 ? new File([m.bufs[t[1]]], t[3],
 				{ type: t[2], lastModified: t[4] }) : new Blob([
 				m.bufs[t[1]]], { type: t[2] }));
+		case 'W':
+			return keep(new WebAssembly.Module(m.bufs[t[1]]));
 		case 'I': {
 			const at2 = all.length;
 			all.push(null);
@@ -10966,6 +11248,7 @@ give(Node, CharacterData, Text, CDATASection, Comment, Attr, NamedNodeMap,
 	Navigator, Screen, BarProp, Window);
 hidden(window, 'NodeFilter', NodeFilter);
 hidden(window, 'CSS', CSS);
+hidden(window, 'WebAssembly', WebAssembly);
 hidden(window, 'WebKitMutationObserver', MutationObserver);
 hidden(window, 'webkitURL', URL);
 for (const k of ['DOMMatrixReadOnly', 'WebKitCSSMatrix', 'SVGMatrix'])
@@ -11558,7 +11841,7 @@ if (working) {
 		postMessage structuredClone addEventListener
 		removeEventListener dispatchEvent console fetch atob btoa
 		setTimeout setInterval clearTimeout clearInterval queueMicrotask
-		reportError`.split(/\s+/)]);
+		reportError WebAssembly`.split(/\s+/)]);
 	for (const k of getOwnPropertyNames(window))
 		if (!some.has(k))
 			delete window[k];
