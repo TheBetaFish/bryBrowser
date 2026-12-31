@@ -16,13 +16,14 @@ JS	= src/jsheap.o src/jsparse.o src/jscode.o src/jsrun.o src/jslib.o \
 # Films and sound
 MEDIA	= src/box.o src/webm.o src/mp4.o src/sound.o src/wave.o src/flac.o \
 	  src/mp3.o src/vorbis.o src/opus.o src/silk.o src/celt.o src/film.o \
-	  src/vp8.o src/vp9.o src/vp9pix.o
+	  src/vp8.o src/vp9.o src/vp9pix.o src/player.o src/tone.o \
+	  src/speaker.o
 OBJS	= src/base.o src/url.o src/inflate.o src/net.o src/shelf.o src/h2.o src/sock.o \
 	  src/tls.o src/cert.o \
 	  src/hash.o src/cipher.o src/public.o src/picture.o src/jpeg.o \
 	  src/webp.o src/bmp.o src/shape.o src/blend.o src/svg.o src/brotli.o src/typeface.o src/cff.o src/letters.o src/html.o src/css.o src/style.o src/boxes.o \
 	  src/layout.o src/lines.o src/flex.o src/grid.o src/table.o src/font.o \
-	  src/edit.o src/paint.o src/seen.o src/page.o src/choose.o src/jsdom.o src/world.o src/motion.o src/canvas.o \
+	  src/edit.o src/paint.o src/seen.o src/page.o src/choose.o src/jsdom.o src/world.o src/motion.o src/canvas.o src/jsmedia.o \
 	  src/keeper.o src/wire.o src/cell.o src/cookies.o src/fetch.o \
 	  src/recall.o src/wasm.o src/wasmrun.o src/wasmfast.o src/jswasm.o src/ads.o src/logins.o src/pack.o src/pdf.o src/print.o src/own.o src/view.o src/tab.o src/kin.o src/vault.o src/inner.o $(MEDIA) $(JS)
 HDRS	= src/base.h src/blend.h src/cert.h src/colors.h src/crypto.h src/css.h src/cssint.h \
@@ -33,7 +34,8 @@ HDRS	= src/base.h src/blend.h src/cert.h src/colors.h src/crypto.h src/css.h src
 	  src/cookies.h src/fetch.h src/recall.h src/ads.h src/logins.h src/pack.h src/pdf.h src/print.h src/own.h src/tab.h src/view.h \
 	  src/kin.h src/vault.h src/inner.h src/netint.h src/sock.h \
 	  src/bools.h src/box.h src/film.h src/filmint.h src/mp3tab.h \
-	  src/opus.h src/opustab.h src/sound.h src/vp9tab.h
+	  src/opus.h src/opustab.h src/sound.h src/vp9tab.h src/player.h src/tone.h \
+	  src/speaker.h src/jsmedia.h
 
 all: bryBrowser
 
@@ -119,6 +121,12 @@ fuzztab: tests/fuzztab.c $(HDRS)
 fuzzfilm: tests/fuzzfilm.c $(HDRS)
 	$(CC) $(FLAGS) -fsanitize=address,undefined -o $@ tests/fuzzfilm.c \
 	    $(MEDIA:.o=.c) src/base.c -lm
+
+# make fuzzplay && ./fuzzplay 1 60 FILE...
+SAN	= address,undefined
+fuzzplay: tests/fuzzplay.c $(HDRS)
+	$(CC) $(FLAGS) -g -fsanitize=$(SAN) -o $@ tests/fuzzplay.c \
+	    $(MEDIA:.o=.c) src/base.c -lm -lpthread
 
 # The same for encryption: ./fuzztls 1 100000 certificate.pem...
 REAL	= -Dsignature_fits=real_signature_fits -Daead_open=real_aead_open \

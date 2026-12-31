@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: 0BSD */
 #include "choose.h"
+#include "jsmedia.h"
 #include "crypto.h"
 #include "cell.h"
 #include "font.h"
@@ -251,7 +252,7 @@ want(struct request *r)
 		put_text(b, r->headers != NULL ? r->headers : "");
 		put_int(b, r->body != NULL);
 		put_bytes(b, r->body, r->body_len);
-		put_int(b, r->blind);
+		put_int(b, r->media ? 2 : r->blind);
 		put_int(b, r->cred);
 	}
 	wire_end(&me.to);
@@ -1061,6 +1062,7 @@ focus_next(bool back)
 		    n->style->visibility == W_visible && (order == NULL ||
 		    order[0] != '-') && ((n->tag == TAG_a &&
 		    node_attr(n, "href") != NULL) || n->tag == TAG_summary ||
+		    media_keys(n) ||
 		    (order != NULL && p->world != NULL) || (edit_host(n) ==
 		    n && p->world != NULL) ||
 		    (field_kind(n) != FIELD_NONE && field_kind(n) !=
@@ -1613,6 +1615,7 @@ press(const struct bde_event *e)
 		n = node_of(t);
 		for (to = n; to != NULL; to = to->parent)
 			if (node_attr(to, "tabindex") != NULL ||
+			    media_keys(to) ||
 			    edit_host(to) == to ||
 			    (to->tag == TAG_a && node_attr(to, "href")
 			    != NULL && edit_host(to) == NULL) || (field_kind(to) != FIELD_NONE &&
@@ -2160,6 +2163,9 @@ hear(struct msg *m)
 		me.drew = -1;
 		me.dirty = true;
 		break;
+	case TO_SOUND:
+		media_sound(wire_file(&me.to));
+		break;
 	case TO_FREE:
 		i = get_num(r, 0, 1);
 		if (get_int(r) == me.which)
@@ -2632,7 +2638,7 @@ work(void)
 			}
 		}
 		when = page_when(p);
-	} else if (me.awake && p->world != NULL) {
+	} else if (p->world != NULL && (me.awake || media_plays(p->world))) {
 		world_work(p->world, now);
 		when = world_when(p->world);
 	} else if (p->world != NULL) {
@@ -2646,6 +2652,8 @@ work(void)
 		if (when > 0 && when < me.turn)
 			when = me.turn;
 	}
+	if (p->world != NULL)
+		when = sooner(when, media_work(p->world));
 	if (!me.shown && p->refresh_at > 0 && now >= p->refresh_at)
 		page_ready(p, now);
 	else if (!me.shown)
@@ -2737,6 +2745,7 @@ view_run(int fd)
 {
 	struct msg *m;
 	int64_t when, now;
+	int news;
 
 	world_base(__builtin_frame_address(0));
 	me.to.fd = fd;
@@ -2749,6 +2758,7 @@ view_run(int fd)
 	me.drew = -1;
 	/* Before it's locked: afterwards there's no such memory. */
 	js_fast_room(JS_FAST_WHEN);
+	news = media_ready();
 	if (!cell_lock(fd))
 		wire_say(&me.to, FROM_OPEN);
 	about.want = want;
@@ -2764,7 +2774,7 @@ view_run(int fd)
 	zone_read = zone;
 	me.p = page_new();
 	for (;;) {
-		struct pollfd p = { fd, POLLIN, 0 };
+		struct pollfd p[2] = { { fd, POLLIN, 0 }, { news, POLLIN, 0 } };
 		int wait = -1;
 
 		/* All that's there, before anything that takes long */
@@ -2793,8 +2803,10 @@ view_run(int fd)
 		if (me.late != NULL)
 			wait = 0;
 		if (wire_waits(&me.to))
-			p.events |= POLLOUT;
+			p[0].events |= POLLOUT;
 		js_fast_rest();
-		poll(&p, 1, wait);
+		poll(p, 2, wait);
+		if (p[1].revents != 0)
+			media_heard();
 	}
 }

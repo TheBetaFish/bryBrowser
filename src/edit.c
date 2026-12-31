@@ -858,6 +858,21 @@ thing_size(struct node *n, const struct style *st, float *w, float *h,
 		*w = (float)n->pic->w * thing_zoom;
 		*h = (float)n->pic->h * thing_zoom;
 		return true;
+	case TAG_video:
+		if (n->pic == NULL || n->pic->w <= 0 || n->pic->h <= 0) {
+			*w = 300 * thing_zoom;
+			*h = 150 * thing_zoom;
+			*ratio = 2;
+			return true;
+		}
+		*ratio = (float)n->pic->w / (float)n->pic->h;
+		*w = (float)n->pic->w * thing_zoom;
+		*h = (float)n->pic->h * thing_zoom;
+		return true;
+	case TAG_audio:
+		*w = 300 * thing_zoom;
+		*h = 40 * thing_zoom;
+		return true;
 	case TAG_canvas:
 		*w = 300;
 		*h = 150;

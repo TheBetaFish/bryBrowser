@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: 0BSD */
 #include "canvas.h"
+#include "jsmedia.h"
 #include "blend.h"
 #include "pack.h"
 #include "font.h"
@@ -1344,6 +1345,10 @@ source(js *J, struct canvas *c, jsv from, int want_w, int want_h,
 			if (w->canvas[i]->node == e)
 				c->foreign = c->foreign || w->canvas[i]->
 				    foreign;
+	} else if (e->tag == TAG_video) {
+		c->foreign = c->foreign || media_foreign(e);
+		if (pic != NULL && !pic->film)	/* only a poster yet */
+			pic = NULL;
 	} else {
 		const struct entry *x = page_picture(w->p, e);
 

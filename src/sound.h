@@ -49,6 +49,7 @@ bool sound_heads(const uint8_t *data, size_t n, const uint8_t *part[3],
     size_t len[3]);
 
 void *flac_new(struct sound *s, const uint8_t *head, size_t n);
+void flac_free(void *own);
 int flac_read(struct sound *s, const uint8_t *data, size_t n);
 /* How long the head of a frame is, or 0 if that's none. Then how many samples
  * it has, and the first one's number (or the frame's, if all are as long). */

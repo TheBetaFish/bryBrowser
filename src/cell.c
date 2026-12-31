@@ -259,12 +259,15 @@ static const int fine[] = {
 #ifdef __NR_time
 	__NR_time,
 #endif
+#ifdef __SANITIZE_ADDRESS__
+	__NR_sched_getaffinity,		/* only in tests: it asks for that */
+#endif
 };
 
 bool
 cell_lock(int wire)
 {
-	struct sock_filter f[COUNT(fine) + 24];
+	struct sock_filter f[COUNT(fine) + 32];
 	struct sock_fprog all;
 	int n = 0, i;
 
@@ -278,6 +281,18 @@ cell_lock(int wire)
 	IF(ARCH, 1, 0);
 	DO(BPF_RET | BPF_K, SECCOMP_RET_KILL_PROCESS);
 	LOAD(nr);
+	/* Another thread, but no other process. For the newer way to make one
+	 * that can't be told, so the C library has to take the old one. */
+#ifdef __NR_clone3
+	IF(__NR_clone3, 0, 1);
+	DO(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | ENOSYS);
+#endif
+	IF(__NR_clone, 0, 4);
+	LOAD(args[0]);
+	f[n++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JSET | BPF_K,
+	    0x10000 /* CLONE_THREAD */, 0, 1);
+	DO(BPF_RET | BPF_K, SECCOMP_RET_ALLOW);
+	DO(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | EPERM);
 	/* Memory, but never to run what's in it */
 	IF(__NR_mmap, 1, 0);
 	IF(__NR_mprotect, 0, 4);

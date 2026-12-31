@@ -1,0 +1,176 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: 0BSD -->
+<!-- Films and sound, made right here: see scripts.sh -->
+<meta charset=utf-8><title>Films</title>
+<pre id=out></pre>
+<div id=here></div>
+<script>
+let line = 0;
+const say = (...v) => out.append(++line + ' ' + v.map(x => typeof x === 'string'
+	? x : JSON.stringify(x)).join(' ') + '\n');
+const near = (x, y, by = 0.05) => Math.abs(x - y) < by;
+const wait = (o, type) => new Promise(ok => o.addEventListener(type, ok, { once:
+	true }));
+const nap = ms => new Promise(ok => setTimeout(ok, ms));
+
+// One second of a tone
+function wave() {
+	const rate = 8000, n = rate, d = new DataView(new ArrayBuffer(44 + n *
+		2));
+	const put = (at, s) => [...s].forEach((c, i) => d.setUint8(at + i, c
+		.charCodeAt()));
+	put(0, 'RIFF'); d.setUint32(4, 36 + n * 2, true); put(8, 'WAVEfmt ');
+	d.setUint32(16, 16, true); d.setUint16(20, 1, true); d.setUint16(22, 1,
+		true); d.setUint32(24, rate, true); d.setUint32(28, rate * 2,
+		true); d.setUint16(32, 2, true); d.setUint16(34, 16, true);
+	put(36, 'data'); d.setUint32(40, n * 2, true);
+	for (let i = 0; i < n; i++)
+		d.setInt16(44 + i * 2, Math.sin(i / 3) * 9000, true);
+	return d.buffer;
+}
+
+// A film that's only gray: a picture of VP8 where everything is 0 is that.
+const el = (id, ...in_) => {
+	const b = in_.flatMap(x => typeof x === 'string' ? [...x].map(c => c
+		.charCodeAt()) : x), n = b.length;
+	return [...id, 0x10 | n >> 24, n >> 16 & 255, n >> 8 & 255, n & 255,
+		...b];
+};
+const gray = (w, h) => [0x10 | (60 & 7) << 5, 60 >> 3, 0, 0x9d, 1, 0x2a, w & 255,
+	w >> 8, h & 255, h >> 8, ...new Array(200).fill(0)];
+const head = (w, h, length) => [...el([0x1a, 0x45, 0xdf, 0xa3], el([0x42, 0x82],
+	'webm')), 0x18, 0x53, 0x80, 0x67, 1, 255, 255, 255, 255, 255, 255, 255,
+	...el([0x15, 0x49, 0xa9, 0x66], el([0x2a, 0xd7, 0xb1], [15, 66, 64]),
+	length ? el([0x44, 0x89], [...new Uint8Array(new Float32Array([length])
+	.buffer)].reverse()) : []), ...el([0x16, 0x54, 0xae, 0x6b], el([0xae],
+	el([0xd7], [1]), el([0x73, 0xc5], [1]), el([0x83], [1]), el([0x86],
+	'V_VP8'), el([0xe0], el([0xb0], [w >> 8, w & 255]), el([0xba], [h >> 8,
+	h & 255]))))];
+const cluster = (at, times, w, h) => el([0x1f, 0x43, 0xb6, 0x75], el([0xe7], [at
+	>> 8, at & 255]), ...times.map(t => el([0xa3], [0x81, t >> 8, t & 255,
+	0x80, ...gray(w, h)])));
+const bytes = (...all) => new Uint8Array(all.flat());
+const film = bytes(head(64, 48, 1000), cluster(0, [0, 100, 200, 300, 400], 64,
+	48), cluster(500, [0, 100, 200, 300, 400], 64, 48));
+
+(async () => {
+	const probe = document.createElement('video');
+	say('kinds', ['video/webm; codecs="vp9, opus"', 'video/webm', 'audio/ogg',
+		'audio/mpeg', 'video/mp4; codecs="avc1.42E01E"', 'image/png',
+		'video/mp4; codecs="vp09.00.10.08"'].map(t =>
+		probe.canPlayType(t)));
+	say(probe.paused, probe.duration === null, String(probe.duration),
+		probe.readyState, probe.networkState, probe.volume,
+		probe.playbackRate, probe.buffered.length, probe.currentSrc);
+	try { probe.volume = 2; } catch (e) { say(e.name); }
+	try { probe.buffered.end(0); } catch (e) { say(e.name); }
+
+	// Sound
+	const a = new Audio(URL.createObjectURL(new Blob([wave()], { type:
+		'audio/wav' }))), told = [];
+	for (const k of ['loadstart', 'durationchange', 'loadedmetadata',
+		'loadeddata', 'canplay', 'canplaythrough', 'play', 'playing',
+		'pause', 'ended', 'seeking', 'seeked', 'volumechange',
+		'ratechange'])
+		a.addEventListener(k, () => told.push(k));
+	await wait(a, 'canplaythrough');
+	say(told.splice(0).join(' '));
+	say(a.duration, a.readyState, a.buffered.length, a.buffered.end(0),
+		a.seekable.end(0), a instanceof HTMLAudioElement);
+	a.muted = true;
+	a.currentTime = 0.7;
+	say(a.seeking, a.currentTime);
+	await wait(a, 'seeked');
+	await a.play();
+	say(a.paused, a.ended);
+	await wait(a, 'ended');
+	say(a.paused, a.ended, a.currentTime);
+	say(told.splice(0).join(' '));
+	a.currentTime = 0;
+	await wait(a, 'seeked');
+	a.playbackRate = 4;
+	const from = performance.now();
+	await a.play();
+	await wait(a, 'ended');
+	const took = performance.now() - from;
+	say('faster', took > 150 && took < 700);
+
+	// What can't be played
+	const bad = new Audio('data:audio/wav,nothing');
+	const no = bad.play().catch(e => e.name);
+	await wait(bad, 'error');
+	say(await no, bad.error.code, bad.networkState, bad.error instanceof
+		MediaError);
+
+	// A film
+	const v = document.createElement('video');
+	here.append(v);
+	say(v.offsetWidth, v.offsetHeight);
+	v.src = URL.createObjectURL(new Blob([film], { type: 'video/webm' }));
+	await wait(v, 'loadeddata');
+	say(v.videoWidth, v.videoHeight, v.duration, v.offsetWidth,
+		v.offsetHeight);
+	v.width = 128;
+	say(v.offsetWidth, v.offsetHeight);
+	const c = document.createElement('canvas').getContext('2d');
+	c.drawImage(v, 0, 0);
+	say([...c.getImageData(63, 47, 1, 1).data], [...c.getImageData(64, 47, 1,
+		1).data]);
+	v.currentTime = 0.65;
+	await wait(v, 'seeked');
+	say(v.currentTime, v.readyState);
+	const next = new Promise(ok => v.requestVideoFrameCallback((t, how) => ok(
+		how)));
+	await v.play();
+	const how = await next;
+	say(how.width, how.height, near(how.mediaTime, 0.7, 0.2));
+	v.pause();
+	say(v.paused);
+	v.remove();
+
+	// The same film from a script, in another order
+	const m = new MediaSource(), w = document.createElement('video');
+	w.src = URL.createObjectURL(m);
+	say(m.readyState, MediaSource.isTypeSupported(
+		'video/webm; codecs="vp8"'), MediaSource.isTypeSupported(
+		'video/mp4; codecs="avc1.42E01E"'));
+	await wait(m, 'sourceopen');
+	try { m.addSourceBuffer('video/nothing'); } catch (e) { say(e.name); }
+	const b = m.addSourceBuffer('video/webm; codecs="vp8"');
+	say(m.sourceBuffers.length, m.sourceBuffers[0] === b, b.updating);
+	const give = async x => {
+		b.appendBuffer(x);
+		await wait(b, 'updateend');
+	};
+	b.appendBuffer(bytes(head(32, 32)));
+	try { b.appendBuffer(film); } catch (e) { say(e.name, b.updating); }
+	await wait(b, 'updateend');
+	say(w.readyState, b.buffered.length);
+	await give(bytes(cluster(500, [0, 100, 200, 300, 400], 32, 32)));
+	say(b.buffered.start(0), b.buffered.end(0), w.readyState);
+	const c0 = bytes(cluster(0, [0, 100, 200, 300, 400], 32, 32));
+	await give(c0.subarray(0, 300));
+	await give(c0.subarray(300));
+	say(b.buffered.length, b.buffered.start(0), b.buffered.end(0));
+	b.timestampOffset = 1;
+	await give(c0);
+	say(b.buffered.length, b.buffered.end(0));
+	b.remove(0.5, 1);
+	await wait(b, 'updateend');
+	say(b.buffered.length, b.buffered.end(0), b.buffered.start(1));
+	m.endOfStream();
+	say(m.readyState, m.duration, w.duration);
+	w.currentTime = 1.45;
+	await wait(w, 'seeked');
+	await w.play();
+	await wait(w, 'ended');
+	say(w.currentTime, w.videoWidth);
+
+	// Their places
+	here.innerHTML = '<audio controls></audio><audio></audio><video ' +
+		'poster="data:image/gif;base64,R0lGODlhAQABAAAAACw=" width=50 height=40>' +
+		'</video>';
+	say([...here.children].map(x => [x.offsetWidth, x.offsetHeight]));
+	say('done');
+})().catch(e => say('wrong:', e.name, e.message, e.stack));
+</script>

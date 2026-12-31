@@ -180,6 +180,8 @@ sound_free(struct sound *s)
 		vorbis_free(s->own);
 	else if (s->kind == SOUND_OPUS)
 		opus_free(s->own);
+	else if (s->kind == SOUND_FLAC)
+		flac_free(s->own);
 	else if (s->own != s)
 		free(s->own);
 	free(s->out);

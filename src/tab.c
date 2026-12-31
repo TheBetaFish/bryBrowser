@@ -2,6 +2,7 @@
 /* Tabs: each shows a page that has a process of its own. This side of them is
  * trusted, the other isn't. */
 #include "tab.h"
+#include "speaker.h"
 #include "cell.h"
 #include "cookies.h"
 #include "fetch.h"
@@ -158,6 +159,31 @@ room_free(struct room *r)
 	memset(r, 0, sizeof(*r));
 }
 
+/* A page has something to play. */
+static void
+hear_sound(struct tab *t)
+{
+	void *p;
+	int fd;
+
+	if (t->voices == NULL) {
+		fd = cell_share(sizeof(struct voices));
+		p = fd >= 0 ? mmap(NULL, sizeof(struct voices), PROT_READ |
+		    PROT_WRITE, MAP_SHARED, fd, 0) : MAP_FAILED;
+		if (p == MAP_FAILED) {
+			if (fd >= 0)
+				close(fd);
+			return;
+		}
+		t->voices = p;
+		speaker_add(t->voices);
+		wire_begin(&t->to, TO_SOUND);
+		wire_give(&t->to, fd);
+		wire_end(&t->to);
+	}
+	speaker_wake();
+}
+
 /* The page's process ends. The last picture of it stays for a while. */
 static void
 cell_leave(struct tab *t)
@@ -177,6 +203,9 @@ cell_leave(struct tab *t)
 			w->t = NULL;
 			net_stop(w->r);
 		}
+	if (t->voices != NULL)
+		speaker_drop(t->voices);
+	t->voices = NULL;
 	free(t->said);
 	t->said = NULL;
 	t->says = 0;
@@ -1417,6 +1446,9 @@ hear(struct tab *t, struct msg *m)
 	switch (m->what) {
 	case FROM_FRAME:
 		hear_frame(t, r);
+		break;
+	case FROM_SOUND:
+		hear_sound(t);
 		break;
 	case FROM_STATE:
 		hear_state(t, r);

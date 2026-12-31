@@ -21,6 +21,9 @@ It isn't built on WebKit, Chromium or Firefox. All of this is its own code:
 - layout: blocks, lines, floats, tables, flexbox, grid, things placed freely, and
   things that stick
 - pictures: PNG, JPEG, GIF, WebP, BMP, ICO and SVG, moving ones too
+- films and sound: WebM, MP4, Ogg, MP3, FLAC and WAV files with VP8, VP9, Opus,
+  Vorbis, MP3, FLAC or plain sound in them, on pages, from scripts that load
+  them in parts, and opened directly
 - forms, tabs, bookmarks, history, downloads, search on the page, zoom, dark
   pages, selecting and copying
 - saved passwords, private windows, blocking ads, and printing, also into PDF
@@ -64,7 +67,8 @@ but with their text over it, so that it can be searched and copied.
 
 `make check` runs the tests, and `make fuzz` builds a program that gives broken
 pages, pictures and WebAssembly to it. `make fuzztls` does the same for certificates and
-encryption, `make fuzzh2` for HTTP/2, and `make fuzztab` pits hostile pages' processes against the
+encryption, `make fuzzh2` for HTTP/2, `make fuzzfilm` and `make fuzzplay` for
+films and sound, and `make fuzztab` pits hostile pages' processes against the
 window. Python 3 and the `openssl` program are needed for the tests, but not for
 the browser.
 
@@ -84,6 +88,11 @@ instructions. That needs memory that can be written and run, so each page's
 process gets 64 MB for it before it's locked in, and on Linux no more afterwards. A hole in the browser is a
 little easier to use with such memory around, but what gets in that way is still
 locked in with the page.
+
+Films are read and turned into pictures in there, too. A page can't reach the
+speakers: it leaves its sound in a piece of memory, and the window plays that.
+On Linux it does so by running `pacat`, `aplay` or `pw-cat`, whichever is there.
+Sound only starts by itself after you've done something on the page.
 
 The window doesn't believe what a page's process says. It holds the cookies, talks
 to servers, and checks each request against the page's address: a page can't load
@@ -151,10 +160,10 @@ gone when you close it. The sites and your network still see that you were there
   `src/brotli.c` has (about one in thirty). Variable fonts only have their usual
   weight. Text in those, and where pages ask for a font of the computer, is in
   BDE's typeface.
-- Video, sound, AVIF, and HTTP/3
+- H.264 and AAC, which most MP4 files have; AV1 and AVIF; HTTP/3
 - Frames can talk to each other, but not reach into each other, even if they're
   from the same site. *Back* doesn't go back in a frame, only in the whole page.
-- For scripts: WebGL and service workers. WebAssembly has no SIMD, threads,
+- For scripts: WebGL, Web Audio, copy-protected films, and service workers. WebAssembly has no SIMD, threads,
   exceptions or tail calls yet. A `var` that's new in an
   `eval()` is a global one. What scripts do often is compiled only on amd64;
   on other processors everything is interpreted.

@@ -253,6 +253,15 @@ flac_new(struct sound *s, const uint8_t *head, size_t n)
 	return f;
 }
 
+void
+flac_free(void *own)
+{
+	struct flac *f = own;
+
+	free(f->side[0]);
+	free(f);
+}
+
 int
 flac_read(struct sound *s, const uint8_t *data, size_t n)
 {

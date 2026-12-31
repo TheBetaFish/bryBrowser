@@ -2,6 +2,7 @@
 /* Running a page's scripts: when each one's turn is, timers, what the browser
  * does for them, and what stops them. */
 #include "canvas.h"
+#include "jsmedia.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -842,6 +843,7 @@ FN(fn_fetch)
 	r->method = xstrdup(method);
 	r->headers = lines.p;
 	r->blind = strcmp(mode, "no-cors") == 0;
+	r->media = strcmp(mode, "media") == 0;
 	r->cred = strcmp(cred, "omit") == 0 ? CRED_NONE : strcmp(cred,
 	    "include") == 0 ? CRED_ALL : CRED_SAME;
 	if (body != NULL && strcmp(method, "GET") != 0 && strcmp(method,
@@ -1621,6 +1623,9 @@ world_new(struct page *p)
 	for (n = p->doc->root; n != NULL; n = node_next(n, NULL))
 		if (n->tag == TAG_script && n->space == SPACE_HTML)
 			world_script(w, n, true);
+		else if ((n->tag == TAG_video || n->tag == TAG_audio) &&
+		    n->space == SPACE_HTML)
+			dom_film(w, n);
 	return w;
 }
 
@@ -1657,6 +1662,7 @@ world_free(struct world *w)
 	for (i = 0; i < COUNT(w->queries); i++)
 		if (w->queries[i].q != NULL)
 			css_query_free(w->queries[i].q);
+	media_free(w);
 	canvas_free(w);
 	js_free(w->J);
 	free(w);

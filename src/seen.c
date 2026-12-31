@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: 0BSD */
 #include "seen.h"
+#include "jsmedia.h"
 #include "edit.h"
 #include "picture.h"
 
@@ -225,14 +226,16 @@ item_key(struct seen *s, const struct sight *q, const struct item *t)
 		}
 		return h;
 	case ITEM_THING:
+		if (n->tag == TAG_video || n->tag == TAG_audio)
+			h = stir(h, media_key(n));
 		/* What's in a form can change in many ways. */
-		if ((n->tag != TAG_img && n->tag != TAG_svg && (n->tag !=
+		else if ((n->tag != TAG_img && n->tag != TAG_svg && (n->tag !=
 		    TAG_canvas || n->pic == NULL)) || n->pic_failed || q->focus
 		    == n)
 			return stir(h, ++odd);
 		h = stir_bytes(h, b->border, sizeof(b->border));
 		h = stir_bytes(h, b->padding, sizeof(b->padding));
-		return stir_picture(h, n->pic);
+		return n->pic != NULL ? stir_picture(h, n->pic) : h;
 	default:
 		return h;
 	}

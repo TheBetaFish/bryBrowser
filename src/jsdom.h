@@ -11,7 +11,8 @@
 	H(fire) H(tick) H(error) H(dom_error) H(rejected) H(mutated) \
 	H(connected) H(disconnected) H(attribute) H(create) H(fetched) \
 	H(popped) H(media) H(handler) H(slots) H(laid) H(stored) \
-	H(told) H(flowed)
+	H(told) H(flowed) H(played) \
+	H(filmed)
 enum hook {
 #define H(x) HOOK_##x,
 	HOOKS(H)
@@ -96,6 +97,7 @@ jsv dom_wrap(struct world *w, struct node *n);	/* or null */
 struct node *dom_node(js *J, jsv v);		/* or NULL */
 struct node *dom_self(js *J, jsv v);		/* throws */
 _Noreturn void dom_fail(struct world *w, const char *name, const char *why);
+void dom_film(struct world *w, struct node *n);	/* it was there first */
 bool dom_connected(const struct world *w, const struct node *n);
 void dom_changed(struct world *w);		/* the page has to be styled */
 const char *dom_keep(struct world *w, jsv v, size_t *n);

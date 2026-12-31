@@ -634,13 +634,14 @@ svg_colors(struct page *p, struct node *n)
 static void
 picture_want(struct page *p, struct node *n)
 {
-	const char *src = node_attr(n, "src"), *v;
+	bool film = n->tag == TAG_video;
+	const char *src = node_attr(n, film ? "poster" : "src"), *v;
 	char *url = NULL, *link = NULL;
 	struct entry *e;
 
 	/* Many pages leave the real address for a script to put in. */
-	if (src == NULL || *src == '\0' || starts(src, "data:image/gif") ||
-	    starts(src, "data:image/svg")) {
+	if (!film && (src == NULL || *src == '\0' || starts(src,
+	    "data:image/gif") || starts(src, "data:image/svg"))) {
 		static const char *const later[] = { "data-src",
 		    "data-lazy-src", "data-original", "data-srcset" };
 		int i;
@@ -654,8 +655,8 @@ picture_want(struct page *p, struct node *n)
 		if (i == 3)
 			src = link = srcset(src);
 	}
-	if ((src == NULL || *src == '\0') && (v = node_attr(n, "srcset")) !=
-	    NULL)
+	if (!film && (src == NULL || *src == '\0') && (v = node_attr(n,
+	    "srcset")) != NULL)
 		src = link = srcset(v);
 	if (src != NULL && starts(src, "blob:") && p->world != NULL) {
 		v = world_blob(p->world, src);
@@ -873,6 +874,10 @@ doc_set(struct page *p, char *text, size_t len, bool plain)
 			break;
 		case TAG_img:
 			picture_want(p, n);
+			break;
+		case TAG_video:
+			if (node_attr(n, "poster") != NULL)
+				picture_want(p, n);
 			break;
 		case TAG_input:
 			if (field_kind(n) == FIELD_IMAGE)
@@ -1101,6 +1106,25 @@ page_open(struct page *p, struct request *r)
 		buf_printf(&b, "<!doctype html><title>Picture</title><style>"
 		    "body{margin:0;background:#222;text-align:center}img{"
 		    "max-width:100%%}</style><img src=\"%s\">", link.p);
+		buf_free(&link);
+		show(p, url, b.p, b.n, false);
+	} else if (net_plays(type)) {
+		struct buf b = { 0 }, link = { 0 };
+
+		url_escape(&link, url, strlen(url), false);
+		buf_printf(&b, "<!doctype html><title>%s</title><style>body{"
+		    "margin:0;background:#111;color:#ddd;font-family:sans-"
+		    "serif;height:100vh;display:flex;align-items:center;"
+		    "justify-content:center}video{max-width:100vw;max-height:"
+		    "100vh}audio{width:min(90vw,600px)}</style><%s controls "
+		    "autoplay src=\"%s\"></%s><script>document.body."
+		    "firstChild.onerror=e=>{const p=document.createElement("
+		    "'p');p.textContent='bryBrowser can\\'t play this: '+e."
+		    "target.error.message+'. Ctrl+S saves it.';e.target."
+		    "replaceWith(p)}</script>", starts(type, "video/") ?
+		    "Film" : "Sound", starts(type, "video/") ? "video" :
+		    "audio", link.p, starts(type, "video/") ? "video" :
+		    "audio");
 		buf_free(&link);
 		show(p, url, b.p, b.n, false);
 	} else {
@@ -2032,6 +2056,9 @@ node_in(struct page *p, struct node *n)
 		return;
 	if (n->tag == TAG_img && n->pic_url == NULL && !n->pic_failed)
 		picture_want(p, n);
+	else if (n->tag == TAG_video && n->pic_url == NULL && n->pic == NULL &&
+	    node_attr(n, "poster") != NULL)
+		picture_want(p, n);
 	else if (n->tag == TAG_svg && !n->pic_own)
 		svg_in(p, n);
 	else if (n->tag == TAG_details)
@@ -2154,6 +2181,18 @@ page_attr(struct page *p, struct node *n, const char *name, const char *was)
 				picture_want(p, n);
 		}
 		break;
+	case TAG_video:
+		/* Until there's a picture of the film itself */
+		if (strcmp(name, "poster") == 0 && (n->pic == NULL ||
+		    !n->pic->film)) {
+			n->pic = NULL;
+			n->pic_url = NULL;
+			n->pic_failed = false;
+			if (v != NULL)
+				picture_want(p, n);
+			p->need_layout = true;
+		}
+		break;
 	case TAG_link:
 		if (strcmp(name, "href") == 0 || strcmp(name, "rel") == 0 ||
 		    strcmp(name, "media") == 0 || strcmp(name, "disabled") ==
@@ -2239,7 +2278,8 @@ page_came(struct page *p, bool *failed)
 		    (size_t)(p->nwaits - i - 1));
 		p->nwaits--;
 		*failed = w.entry->failed;
-		if (w.entry->what == WHAT_PICTURE) {
+		if (w.entry->what == WHAT_PICTURE && (w.node->tag != TAG_video
+		    || w.node->pic == NULL || !w.node->pic->film)) {
 			if (w.node->pic == NULL && w.entry->pic != NULL)
 				p->need_layout = true;
 			w.node->pic = w.entry->pic;

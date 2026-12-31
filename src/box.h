@@ -69,6 +69,7 @@ struct box {
 	double cut;		/* so much of the next piece isn't meant */
 	struct cue { double time; uint64_t at; } *cues;
 	int ncues;
+	uint64_t cues_at;	/* they're there, or 0 */
 	int rate;		/* bytes in a second, about */
 	uint8_t toc[100];
 	uint32_t frames;
@@ -90,15 +91,17 @@ bool box_feed(struct box *b, uint64_t at, double time, const void *data,
 void box_end(struct box *b);
 /* Where to read on for that moment: not after it. */
 uint64_t box_where(struct box *b, double time);
-/* The end of the file can tell how long an Ogg one is. */
+/* It's good to know what's further on, from there: how long an Ogg file is, or
+ * where what is in a WebM one. Then box_tail() gets it. Or 0 */
+uint64_t box_wants(const struct box *b);
 void box_tail(struct box *b, const uint8_t *data, size_t n);
-bool box_needs_tail(const struct box *b);
 struct track *box_track(struct box *b);		/* a new one, or NULL */
 void box_give(struct box *b, int track, const void *data, size_t n,
     double time, double lasts, bool key);
 
 /* Each uses what it can, and returns how much; it can set skip. */
 size_t webm_feed(struct box *b, const uint8_t *p, size_t n);
+void webm_cues(struct box *b, const uint8_t *p, size_t n);
 size_t mp4_feed(struct box *b, const uint8_t *p, size_t n);
 uint64_t mp4_where(struct box *b, double time);
 

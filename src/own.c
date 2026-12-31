@@ -298,9 +298,9 @@ help_page(struct buf *b)
 	    "stay signed in. It's all on this computer, and <a "
 	    "href=about:forget>you can make it forget</a>. The tabs only open "
 	    "again if that's checked in the menu.<h2>What it can't do yet</h2>"
-	    "<p>There's no video or sound, and there are no 3D graphics "
-	    "or AVIF pictures. Pages that need a lot of JavaScript "
-	    "are slow.<h2>About</h2><p>This is bryBrowser " VERSION ", a "
+	    "<p>It can't play H.264 films or AAC sound, which most MP4 "
+	    "files have. There are no 3D graphics or AVIF pictures. Pages "
+	    "that need a lot of JavaScript are slow.<h2>About</h2><p>This is bryBrowser " VERSION ", a "
 	    "browser for the bryairBSD desktop, written from scratch.");
 }
 

@@ -122,7 +122,7 @@ enum test_kind {
 	T_NTH_LAST_TYPE, T_ONLY, T_ONLY_TYPE, T_NOT, T_IS, T_HAS, T_LINK,
 	T_VISITED, T_CHECKED, T_DISABLED, T_ENABLED, T_OPEN, T_LANG, T_HOVER,
 	T_ACTIVE, T_FOCUS, T_FOCUS_WITHIN, T_REQUIRED, T_OPTIONAL, T_READ_ONLY,
-	T_READ_WRITE, T_EMPTY_FIELD, T_TARGET, T_ALWAYS, T_SCOPE, T_MIXED,
+	T_READ_WRITE, T_EMPTY_FIELD, T_TARGET, T_FULL, T_ALWAYS, T_SCOPE, T_MIXED,
 };
 
 struct test {
@@ -261,6 +261,7 @@ pseudo_read(struct sheet *s, const char *p, const char *end,
 		{ "read-only", T_READ_ONLY, 0, 0 },
 		{ "read-write", T_READ_WRITE, 0, 0 },
 		{ "placeholder-shown", T_EMPTY_FIELD, 0, 0 },
+		{ "fullscreen", T_FULL, 0, 0 },
 		{ "target", T_TARGET, 0, 0 }, { "defined", T_ALWAYS, 0, 0 },
 		{ "scope", T_SCOPE, 0, 0 },
 		{ "indeterminate", T_MIXED, 0, 0 },
@@ -271,7 +272,6 @@ pseudo_read(struct sheet *s, const char *p, const char *end,
 		{ "in-range", T_NEVER, 0, 0 },
 		{ "out-of-range", T_NEVER, 0, 0 },
 		{ "default", T_NEVER, 0, 0 }, { "host", T_NEVER, 0, 0 },
-		{ "fullscreen", T_NEVER, 0, 0 },
 		{ "modal", T_NEVER, 0, 0 },
 		{ "popover-open", T_NEVER, 0, 0 },
 		{ "autofill", T_NEVER, 0, 0 },
@@ -737,6 +737,8 @@ test_fits(const struct match *m, const struct test *t, const struct node *n)
 		    "disabled") == NULL) == (t->kind == T_READ_WRITE);
 	case T_EMPTY_FIELD:
 		return node_attr(n, "placeholder") != NULL && css_empty(n);
+	case T_FULL:
+		return node_attr(n, "full-screen") != NULL;
 	case T_TARGET:
 		v = m->d->url != NULL ? strchr(m->d->url, '#') : NULL;
 		return v != NULL && n->id != NULL && strcmp(v + 1, n->id) == 0;

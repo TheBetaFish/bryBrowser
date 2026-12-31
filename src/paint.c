@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: 0BSD */
 #include "paint.h"
+#include "jsmedia.h"
 #include "blend.h"
 #include "edit.h"
 #include "font.h"
@@ -1115,6 +1116,12 @@ thing(struct image *im, struct sight *s, const struct item *t, float ox,
 	in.y1 = fminf(in.y1, whole(y + h));
 	round_fit(&in);
 	switch (n->tag) {
+	case TAG_video:
+	case TAG_audio:
+		if (n->pic != NULL && n->tag == TAG_video)
+			picture_fit(im, s, n->pic, st, &in, x, y, w, h, o);
+		media_bar(im, n, st, x, y, w, h, s->zoom, o);
+		return;
 	case TAG_canvas:
 		if (n->pic != NULL)
 			picture_fit(im, s, n->pic, st, &in, x, y, w, h, o);

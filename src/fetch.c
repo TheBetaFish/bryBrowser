@@ -12,6 +12,8 @@ struct fetch {
 	char *names;			/* of the headers that need a yes */
 	char *method;
 	bool blind, with_cookies;
+	bool media;			/* films and sound may come from
+					 * anywhere, as pictures do */
 };
 
 /* Is this in a header's list? */
@@ -164,7 +166,9 @@ fetch_begin(const char *page, struct reader *m, int *id, struct fetch **f,
 	body = get_bytes(m, &len);
 	*f = NULL;
 	k = xcalloc(1, sizeof(*k));
-	k->blind = get_num(m, 0, 1);
+	cred = get_num(m, 0, 2);
+	k->blind = cred == 1;
+	k->media = cred == 2;
 	cred = get_num(m, CRED_NONE, CRED_ALL);
 	for (p = method; is_alpha(*p) || *p == '-'; p++)
 		;
@@ -179,6 +183,7 @@ fetch_begin(const char *page, struct reader *m, int *id, struct fetch **f,
 	k->origin = url_origin(page);
 	cross = !url_same_origin(page, url);
 	k->blind = k->blind && cross;
+	k->media = k->media && cross && strcmp(method, "GET") == 0;
 	simple = strcmp(method, "GET") == 0 || strcmp(method, "HEAD") == 0 ||
 	    strcmp(method, "POST") == 0;
 	/* Without asking, only what a form could do, too */
@@ -211,7 +216,8 @@ fetch_begin(const char *page, struct reader *m, int *id, struct fetch **f,
 		} else {
 			plain = same(name, "accept") || same(name,
 			    "accept-language") || same(name,
-			    "content-language");
+			    "content-language") || (same(name, "range") &&
+			    starts(value, "bytes="));
 			if (plain || !k->blind)
 				buf_printf(&lines, "%s: %s\r\n", name, value);
 		}
@@ -223,7 +229,7 @@ fetch_begin(const char *page, struct reader *m, int *id, struct fetch **f,
 		free(name);
 		free(value);
 	}
-	if (cross || (strcmp(method, "GET") != 0 && strcmp(method, "HEAD") !=
+	if ((cross && !k->media) || (strcmp(method, "GET") != 0 && strcmp(method, "HEAD") !=
 	    0))
 		buf_printf(&lines, "Origin: %s\r\n", k->origin);
 	k->method = xstrdup(method);
@@ -235,7 +241,8 @@ fetch_begin(const char *page, struct reader *m, int *id, struct fetch **f,
 	r->what = WHAT_ASK;
 	r->method = xstrdup(method);
 	r->headers = lines.p;
-	r->blind = cred == CRED_NONE || (cross && !k->with_cookies);
+	r->blind = cred == CRED_NONE || (cross && !k->with_cookies &&
+	    !k->media);
 	r->flow = !k->blind;
 	if (has) {
 		r->body = xmalloc(len + 1);
@@ -265,6 +272,33 @@ fetch_begin(const char *page, struct reader *m, int *id, struct fetch **f,
 		r = q;
 	}
 	return r;
+}
+
+/* Of another site's film, only that's told what's needed to read it; and other
+ * files aren't given at all. */
+static void
+media_check(struct request *r)
+{
+	static const char *const some[] = { "content-range:", "content-length:",
+	    "content-type:", "accept-ranges:" };
+	const char *type = r->type != NULL ? r->type : "", *p = r->heads;
+	struct buf b = { 0 };
+	int i;
+
+	if (!starts(type, "video/") && !starts(type, "audio/") && !starts(type,
+	    "application/ogg") && !starts(type, "application/octet-stream") &&
+	    !starts(type, "binary/octet-stream") && *type != '\0')
+		r->error = xstrdup("That's neither a film nor sound.");
+	while (p != NULL && *p != '\0') {
+		size_t n = strcspn(p, "\n");
+
+		for (i = 0; i < COUNT(some); i++)
+			if (starts(p, some[i]))
+				buf_printf(&b, "%.*s\n", (int)n, p);
+		p += n + (p[n] == '\n');
+	}
+	free(r->heads);
+	r->heads = b.p;
 }
 
 /* The other site was asked: does it agree? */
@@ -309,6 +343,8 @@ fetch_came(struct fetch *f, struct request *r)
 			return next;
 		}
 		r->error = xstrdup("The other site doesn't allow this (CORS).");
+	} else if (f->media) {
+		media_check(r);
 	} else if (f->blind) {
 		free(r->heads);
 		free(r->type);

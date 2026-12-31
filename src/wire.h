@@ -51,6 +51,7 @@ enum {
 				 * (there, bytes): see vault.h */
 	TO_LOGIN,		/* name, password: the user has picked it */
 	TO_PRINT,		/* width, height, backgrounds */
+	TO_SOUND,		/* and a file: struct voices */
 };
 
 /* From a page to the window */
@@ -100,6 +101,8 @@ enum {
 	FROM_LOGINS,		/* the user could sign in here */
 	FROM_PAPER,		/* print() */
 	FROM_PRINT,		/* pages, bytes of a PDF file; none: the end */
+	FROM_SOUND,		/* there's some to play: it wants TO_SOUND, or
+				 * has it already */
 };
 
 /* For TO_SHOW. Awake: it isn't seen, but has things to do. */

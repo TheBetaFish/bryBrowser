@@ -456,8 +456,8 @@ is_thing(const struct node *n)
 	case TAG_progress: case TAG_meter: case TAG_svg: case TAG_iframe:
 	case TAG_embed:
 		return true;
-	case TAG_canvas:	/* Without scripts, what's in it counts. */
-		return scripts;
+	case TAG_canvas: case TAG_video: case TAG_audio:
+		return scripts;		/* Without, what's in it counts. */
 	default:
 		return false;
 	}

@@ -17,7 +17,8 @@ enum {
 	PACK_WITH = 0x4255, CUES = 0x1c53bb6b, CUE = 0xbb, CUE_TIME = 0xb3,
 	CUE_PLACE = 0xb7, CUE_AT = 0xf1, CLUSTER = 0x1f43b675, STAMP = 0xe7,
 	SIMPLE = 0xa3, GROUP = 0xa0, BLOCK = 0xa1, LASTS = 0x9b, BACK = 0xfb,
-	CUT = 0x75a2,
+	CUT = 0x75a2, WHERE = 0x114d9b74, PLACE = 0x4dbb, PLACE_ID = 0x53ab,
+	PLACE_AT = 0x53ac,
 };
 #define UNKNOWN UINT64_MAX
 
@@ -325,6 +326,19 @@ block(struct box *b, const uint8_t *p, uint64_t len, double lasts, int key)
 		}
 }
 
+/* From cues_at on: where what is */
+void
+webm_cues(struct box *b, const uint8_t *p, size_t n)
+{
+	struct piece_of e;
+	int k = head(p, n, &e);
+
+	if (k <= 0 || e.id != CUES || e.n > n - (size_t)k)
+		return;
+	e.p = p + k;
+	cues_read(b, e);
+}
+
 size_t
 webm_feed(struct box *b, const uint8_t *p, size_t n)
 {
@@ -363,6 +377,7 @@ webm_feed(struct box *b, const uint8_t *p, size_t n)
 	case INFO:
 	case TRACKS:
 	case CUES:
+	case WHERE:
 	case STAMP:
 	case SIMPLE:
 	case GROUP:
@@ -396,6 +411,22 @@ webm_feed(struct box *b, const uint8_t *p, size_t n)
 		b->ready = true;
 	} else if (e.id == CUES)
 		cues_read(b, e);
+	else if (e.id == WHERE) {
+		EACH(f, e) {
+			uint64_t id = 0, at = 0;
+
+			if (f.id != PLACE)
+				continue;
+			EACH(g, f) {
+				if (g.id == PLACE_ID)
+					id = whole(&g);
+				else if (g.id == PLACE_AT)
+					at = whole(&g);
+			}
+			if (id == CUES && at > 0 && at < 1ull << 50)
+				b->cues_at = b->base + at;
+		}
+	}
 	else if (e.id == STAMP)
 		b->now = (double)whole(&e) * b->scale;
 	else if (!b->ready)

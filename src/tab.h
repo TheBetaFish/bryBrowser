@@ -101,6 +101,7 @@ struct tab {
 
 	/* Its pictures */
 	struct room room, old;
+	struct voices *voices;	/* what it wants to be heard, or NULL */
 	int front;		/* the one to show, or -1 */
 	bool front_old;		/* that's in the old room */
 	int front_w, front_h;

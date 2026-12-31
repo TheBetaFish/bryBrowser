@@ -1320,9 +1320,8 @@ class Element extends Node {
 	setPointerCapture() {}
 	releasePointerCapture() {}
 	hasPointerCapture() { return false; }
-	requestFullscreen() {
-		return Promise.reject(new TypeError('Not possible.'));
-	}
+	requestFullscreen() { return fullSet(this); }
+	webkitRequestFullscreen() { return fullSet(this); }
 	requestPointerLock() {}
 	animate(frames, how) {
 		const a = new Animation(new KeyframeEffect(this, frames, how));
@@ -1821,7 +1820,8 @@ class HTMLElement extends Element {
 }
 handlers(HTMLElement.prototype, usualEvents);
 const focusable = el => el.matches('a[href],area[href],button,input,select,' +
-	'textarea,iframe,summary,[tabindex],[contenteditable]') &&
+	'textarea,iframe,summary,[tabindex],[contenteditable],' +
+	'video[controls],audio[controls]') &&
 	!el.matches(':disabled') && !!$.box(el);
 function offset(el, i) {
 	const b = $.box(el);
@@ -1907,6 +1907,55 @@ function dataset(el) {
 	});
 }
 class DOMStringMap {}
+
+// ---- What fills the window ----
+
+// The desktop has no full screen for windows, so this is all of the page's place.
+let full = null, fullBack = null;
+function fullTell(el) {
+	if (el[PLAYS])
+		barShow(el[PLAYS]);
+	later(() => {
+		for (const k of ['fullscreenchange', 'webkitfullscreenchange'])
+			dispatch(el.isConnected ? el : document, new Event(k, {
+				bubbles: true, composed: true }), true);
+	});
+}
+function fullMarks(el, on) {
+	el.toggleAttribute('full-screen', on);
+	for (let n = el.parentNode ?? el.host; n; n = n.parentNode ?? n.host)
+		n.toggleAttribute?.('full-around', on);
+}
+function fullSet(el) {
+	if (kin.kind !== 0 || !el.isConnected || performance.now() - lastDone >
+		5000) {
+		later(() => dispatch(el, new Event('fullscreenerror', { bubbles:
+			true, composed: true }), true));
+		return Promise.reject(new TypeError('Only when the user has ' +
+			'just done something, and not in a frame.'));
+	}
+	if (full !== el) {
+		full ? fullClear() : fullBack = [scrollX, scrollY];
+		fullMarks(full = el, true);
+		fullTell(el);
+	}
+	return Promise.resolve();
+}
+function fullClear() {
+	const el = full;
+	full = null;
+	fullMarks(el, false);
+	for (const n of document.querySelectorAll('[full-around]'))
+		n.removeAttribute('full-around');
+	return el;
+}
+function fullEnd() {
+	if (!full)
+		return Promise.reject(new TypeError('Nothing fills the window.'));
+	fullTell(fullClear());
+	scrollTo(...fullBack);
+	return Promise.resolve();
+}
 
 // Properties that say what an attribute does
 const boolean = (c, all) => {
@@ -2203,46 +2252,783 @@ const Track = element('HTMLTrackElement', 'track');
 address(Track, 'src'); string(Track, 'kind srclang label');
 boolean(Track, 'default');
 
-// There's no sound and there are no films.
+// ---- Films and sound ----
+
+const PLAYS = Symbol('plays');
+class TimeRanges {
+	#v;
+	constructor(key, v) { closed(key); this.#v = v; }
+	get length() { return this.#v.length / 2; }
+	#at(i, k) {
+		if (!(i >= 0 && i < this.length))
+			fail('IndexSizeError', 'There is no such range.');
+		return this.#v[Math.trunc(i) * 2 + k];
+	}
+	start(i) { return this.#at(i, 0); }
+	end(i) { return this.#at(i, 1); }
+}
+const rangesOf = v => new TimeRanges(TRUSTED, v);
+class MediaError {
+	#code; #message;
+	constructor(key, code, message) {
+		closed(key);
+		this.#code = code;
+		this.#message = message;
+	}
+	get code() { return this.#code; }
+	get message() { return this.#message; }
+}
+numbers(MediaError, { MEDIA_ERR_ABORTED: 1, MEDIA_ERR_NETWORK: 2,
+	MEDIA_ERR_DECODE: 3, MEDIA_ERR_SRC_NOT_SUPPORTED: 4 });
+
+const inWebM = /^(vp8(\.0)?|vp9(\.0)?|vp09\.0[01]\.\d\d\.08.*|opus|vorbis)$/i,
+	inMp4 = /^(vp09\.0[01]\.\d\d\.08.*|opus|flac|mp3|mp4a\.(6b|69|34))$/i,
+	inOgg = /^(opus|vorbis|flac)$/i;
+const FILES = { 'video/webm': inWebM, 'audio/webm': inWebM, 'video/mp4': inMp4,
+	'audio/mp4': inMp4, 'audio/x-m4a': inMp4, 'audio/ogg': inOgg,
+	'application/ogg': inOgg, 'video/ogg': inOgg, 'audio/mpeg': /^mp3$/i,
+	'audio/mp3': /^mp3$/i, 'audio/flac': /^flac$/i, 'audio/x-flac':
+	/^flac$/i, 'audio/wav': /^1$/, 'audio/x-wav': /^1$/, 'audio/wave':
+	/^1$/, 'audio/vnd.wave': /^1$/ };
+// 'probably', 'maybe' or ''
+function canPlay(type) {
+	const [, kind, more] = text(type).match(/^\s*([^;\s]*)\s*;?(.*)$/s);
+	const f = FILES[kind.toLowerCase()];
+	if (!f)
+		return '';
+	const c = more.match(/codecs\s*=\s*("([^"]*)"|'([^']*)'|([^;\s]*))/i);
+	if (!c)
+		return 'maybe';
+	const all = (c[2] ?? c[3] ?? c[4] ?? '').split(',').map(s => s.trim())
+		.filter(s => s);
+	return !all.length ? 'maybe' : all.every(s => f.test(s)) ? 'probably' :
+		'';
+}
+
+const sourceUrls = new Map();		// blob: addresses of a MediaSource
+const allMedia = new Set();		// those that are doing something
+function stateOf(el) {
+	let s = el[PLAYS];
+	if (!s) {
+		s = { el, turn: 0, network: 0, ready: 0, error: null, url: '',
+			paused: true, ended: false, seeking: false, rate: 1,
+			usual: 1, volume: 1, muted: el.hasAttribute('muted'),
+			pitch: true, auto: true, wants: [], length: NaN, start:
+			0, look: null, part: -1, file: null, script: null,
+			hint: 0, tried: null, told: {} };
+		hidden(el, PLAYS, s);
+	}
+	return s;
+}
+const mediaEvent = (s, type) => {
+	const turn = s.turn;
+	later(() => {
+		if (turn === s.turn)
+			dispatch(s.el, new Event(type), true);
+	});
+};
+function refuse(s, name, why) {
+	const all = s.wants;
+	s.wants = [];
+	if (all.length)
+		later(() => {
+			for (const [, no] of all)
+				no(new DOMException(why, name));
+		});
+}
+function gainOf(s) {
+	if (s.part >= 0)
+		$.mediaDo(s.el, 'gain', s.volume, s.muted);
+}
+
+// ---- Its file ----
+
+function mediaStop(s) {
+	if (s.file?.id)
+		unask(s.file.id);
+	if (s.file)
+		s.file.id = 0;
+	clearInterval(s.clock);
+	s.clock = 0;
+	allMedia.delete(s);
+	if (s.script) {
+		s.script[STREAM].leave();
+		s.script = null;
+	}
+	$.mediaEnd(s.el);
+	s.part = -1;
+	s.file = s.look = null;
+}
+// Games make a new one for every noise. Those that are done and in no page can
+// be loaded again, if they're ever played again.
+function mediaRoom() {
+	if (allMedia.size < 60)
+		return;
+	for (const s of [...allMedia].slice(0, 30))
+		if (s.paused && !s.script && !s.el.isConnected && !s.seeking &&
+			s.ready > 1) {
+			s.turn++;
+			mediaStop(s);
+			assign(s, { network: 0, ready: 0 });
+		}
+}
+function mediaLoad(s, on) {
+	const el = s.el;
+	mediaStop(s);
+	s.turn++;
+	refuse(s, 'AbortError', 'Something else is loaded now.');
+	if (s.network !== 0) {
+		if (s.network !== 3)
+			mediaEvent(s, 'abort');
+		mediaEvent(s, 'emptied');
+	}
+	const again = on && !s.paused;
+	assign(s, { network: 0, ready: 0, error: null, ended: false, seeking:
+		false, length: NaN, start: 0, told: {}, url: '', auto: true,
+		paused: s.paused && !again });
+	s.rate = s.usual;
+	mediaChoose(s, null);
+}
+// The next one that could be played, after this <source>
+function mediaChoose(s, after) {
+	const el = s.el, turn = s.turn;
+	let url = el.getAttribute('src'), from = null;
+	if (s.object) {
+		url = s.object;
+	} else if (url === null) {
+		const all = [...el.children].filter(c => c.localName ===
+			'source');
+		for (const c of all.slice(all.indexOf(after) + 1)) {
+			const u = c.getAttribute('src'), t = c.getAttribute(
+				'type');
+			if (u && (!t || canPlay(t)) && (!c.media || matchMedia(
+				c.media).matches)) {
+				url = u;
+				from = c;
+				break;
+			}
+			mediaSay(c, 'error');
+		}
+		if (!from) {
+			s.network = all.length ? 3 : 0;
+			if (all.length)
+				refuse(s, 'NotSupportedError', NO_SOURCE);
+			return;
+		}
+	}
+	s.from = from;
+	s.network = 2;
+	s.tried = null;
+	if (!after)
+		mediaEvent(s, 'loadstart');
+	if (url === '')
+		return later(() => turn === s.turn && mediaFail(s, 4,
+			NO_SOURCE));
+	s.url = typeof url === 'string' ? absolute(url) ?? '' : '';
+	const lazy = s.paused && el.getAttribute('preload') === 'none' &&
+		!el.hasAttribute('autoplay');
+	s.network = lazy ? 1 : 2;
+	s.lazy = lazy;
+	if (!lazy)
+		later(() => turn === s.turn && mediaBegin(s));
+}
+const NO_SOURCE = 'No supported source was found.';
+const mediaSay = (el, type) => later(() => dispatch(el, new Event(type), true));
+
+function mediaBegin(s) {
+	const el = s.el;
+	s.lazy = false;
+	s.network = 2;
+	const script = s.object ?? sourceUrls.get(s.url);
+	if (script) {
+		if (script.readyState !== 'closed')
+			return mediaFail(s, 4, 'It belongs to another one.');
+		s.script = script;
+		allMedia.add(s);
+		script[STREAM].enter(s);
+		return;
+	}
+	mediaRoom();
+	s.part = $.mediaNew(el, false);
+	if (s.part < 0)
+		return mediaFail(s, 4, 'There are too many films here.');
+	allMedia.add(s);
+	gainOf(s);
+	$.mediaDo(el, 'rate', s.rate, s.pitch);
+	if (!s.paused)
+		$.mediaDo(el, 'play', 1);
+	s.file = { id: 0, at: 0, time: 0, total: 0, hold: [], owed: 0, over:
+		false, came: false, bad: 0, goal: 0, tries: 0 };
+	const b = blobs.get(s.url);
+	if (b instanceof Blob) {
+		// It's all there.
+		s.file.all = bytesOf(b);
+		s.file.total = s.file.all.length;
+		$.mediaTail(el, s.part, s.file.total, null);
+	}
+	mediaPull(s, 0, 0);
+}
+// Read from here on, where it's about that time.
+function mediaPull(s, at, time) {
+	const f = s.file, el = s.el;
+	if (f.id)
+		unask(f.id);
+	assign(f, { id: 0, at, time, hold: [], owed: 0, over: false });
+	if (f.all) {
+		f.hold = [f.all.subarray(at)];
+		f.over = true;
+		return mediaMore(s);
+	}
+	const how = el.crossOrigin, part = s.part, turn = s.turn;
+	const id = ask('GET', s.url, [['range', `bytes=${at}-`]], null, how ===
+		null ? 'media' : 'cors', how === 'use-credentials' || how ===
+		null ? 'include' : 'same-origin', a => {
+		if (f.id !== id || s.file !== f)
+			return null;
+		if (a.why || (a.status !== 200 && a.status !== 206)) {
+			f.id = 0;
+			if (a.status === 416) {
+				f.over = true;
+				return mediaMore(s);
+			}
+			return mediaTorn(s, a.why ?? `The answer was ${
+				a.status}.`);
+		}
+		if (a.status === 200)
+			f.at = 0;
+		if (how === null && a.url && split(a.url)?.origin !== origin)
+			$.mediaDo(el, 'foreign');
+		f.total = +(/\/(\d+)\s*$/.exec(a.headers.get('content-range') ??
+			'')?.[1] ?? (a.status === 200 && !a.headers.get(
+			'content-encoding') && a.headers.get('content-length')) ??
+			0) || f.total;
+		$.mediaTail(el, part, f.total, null);
+		const more = (b, end, why) => {
+			if (f.id !== id || s.file !== f || turn !== s.turn)
+				return;
+			f.owed += b.length;
+			if (b.length) {
+				f.hold.push(b);
+				f.bad = 0;
+			}
+			if (end) {
+				f.id = 0;
+				f.over = !why;
+				f.torn = why;
+			}
+			mediaMore(s);
+		};
+		more(a.bytes, !a.more);
+		return more;
+	});
+	f.id = id;
+}
+// It broke off. Later it may go on.
+function mediaTorn(s, why) {
+	const f = s.file, turn = s.turn;
+	if (!f.came || ++f.bad > 4)
+		return mediaFail(s, f.came ? 2 : 4, why);
+	window.setTimeout(() => {
+		if (turn === s.turn && s.file === f && !f.id && !f.over)
+			mediaPull(s, f.at, f.time);
+	}, 300 * f.bad ** 2);
+}
+// Is there enough for now?
+function mediaFull(s) {
+	const l = s.look, f = s.file;
+	if (!l || l[0] < 2 || s.seeking)
+		return false;
+	return l[3] > (s.paused && !s.told.played && s.el.getAttribute(
+		'preload') !== 'auto' ? 3 : f.all ? 60 : 40) || (l[4] > 6e7 &&
+		l[3] > 6);
+}
+// Give what came to the player, unless that has enough.
+function mediaMore(s) {
+	const f = s.file, el = s.el, k = s.part;
+	const turn = s.turn;
+	while (f.hold.length && !mediaFull(s)) {
+		const b = f.hold[0], n = Math.min(b.length, 262144);
+		if (n === b.length)
+			f.hold.shift();
+		else
+			f.hold[0] = b.subarray(n);
+		const ok = $.mediaFeed(el, k, f.at, f.time, b.buffer, b
+			.byteOffset, b.byteOffset + n);
+		f.at += n;
+		f.came = true;
+		if (f.id && f.owed) {
+			$.taken(f.id, n);
+			f.owed -= n;
+		}
+		if (!s.told.progress) {
+			s.told.progress = true;
+			mediaEvent(s, 'progress');
+		}
+		if (!ok)
+			break;
+		if ($.mediaAsk(el, 'back', k))
+			return mediaPull(s, $.mediaAsk(el, 'where', k, 0), 0);
+		mediaTail(s);
+		// Was it the right place?
+		if (f.goal > 0 && !$.mediaAsk(el, 'has', f.goal)) {
+			const first = $.mediaAsk(el, 'first');
+			if (first > f.goal + 0.3) {
+				const least = $.mediaAsk(el, 'where', k, 0);
+				const at = Math.max(least, $.mediaAsk(el,
+					'where', k, f.goal) - 262144 * 4 **
+					f.tries++);
+				$.mediaDo(el, 'clear', k);
+				$.mediaDo(el, 'seek', f.goal);
+				if (at <= least)
+					f.goal = 0;
+				return mediaPull(s, at, 0);
+			}
+		} else
+			f.goal = 0;
+		played(el);
+		if (turn !== s.turn || s.file !== f)
+			return;
+	}
+	if (!f.hold.length && !f.id) {
+		if (f.torn && !f.over && !mediaFull(s))
+			return mediaTorn(s, f.torn);
+		if (f.over && !f.ended) {
+			if (f.total && f.at < f.total && f.came && !f.all) {
+				f.over = false;
+				return mediaPull(s, f.at, f.time);
+			}
+			f.ended = true;
+			$.mediaDo(el, 'end', k);
+			if (s.network === 2) {
+				s.network = 1;
+				mediaEvent(s, 'progress');
+				mediaEvent(s, 'suspend');
+			}
+		}
+	}
+	const busy = !!f.id && !mediaFull(s);
+	if (s.network !== 3 && s.network !== (busy ? 2 : 1)) {
+		s.network = busy ? 2 : 1;
+		if (!busy)
+			mediaEvent(s, 'suspend');
+	}
+	played(el);
+}
+// At the end stands how long an Ogg file is, or where what is in a WebM one.
+function mediaTail(s) {
+	const f = s.file, el = s.el, k = s.part;
+	if (f.tail)
+		return;
+	let from = $.mediaAsk(el, 'tail', k);
+	if (!from || from >= (f.total || Infinity))
+		return;
+	f.tail = true;
+	if (from === 1)
+		from = 0;
+	const to = Math.min(from + 4e6, f.total || Infinity);
+	if (f.all) {
+		$.mediaTail(el, k, f.total, f.all.slice(from, to).buffer);
+		return;
+	}
+	const got = [];
+	ask('GET', s.url, [['range', `bytes=${from}-${to - 1}`]], null,
+		el.crossOrigin === null ? 'media' : 'cors', 'include', a => {
+		if (a.why || a.status !== 206 || s.file !== f)
+			return null;
+		const more = (b, end) => {
+			got.push(b);
+			if (a.more)
+				$.taken(a.id, b.length);
+			if (!end || s.file !== f)
+				return;
+			const all = new Uint8Array(got.reduce((n, x) => n +
+				x.length, 0));
+			let at = 0;
+			for (const x of got) {
+				all.set(x, at);
+				at += x.length;
+			}
+			$.mediaTail(el, k, f.total, all.buffer);
+			played(el);
+		};
+		more(a.bytes, !a.more);
+		return more;
+	});
+}
+function mediaFail(s, code, why) {
+	const from = s.from, turn = s.turn;
+	if (code === 4 && from) {
+		mediaStop(s);
+		mediaSay(from, 'error');
+		return later(() => turn === s.turn && mediaChoose(s, from));
+	}
+	if (s.file?.id)
+		unask(s.file.id);
+	if (s.file)
+		s.file.id = 0;
+	s.error = new MediaError(TRUSTED, code, why ?? '');
+	s.network = code === 4 ? 3 : 1;
+	$.log(1, `${s.url}: ${why}`);
+	mediaEvent(s, 'error');
+	refuse(s, 'NotSupportedError', why || NO_SOURCE);
+	if (code === 4)
+		mediaStop(s);
+}
+
+// ---- What the player says ----
+
+function lengthIs(s, v) {
+	if (s.length === v || (v !== v && s.length !== s.length))
+		return;
+	s.length = v;
+	mediaEvent(s, 'durationchange');
+}
+function played(el) {
+	const s = el[PLAYS];
+	if (!s || s.part < 0)
+		return;
+	const l = s.look = $.mediaLook(el), t = s.told;
+	if (!l || s.error)
+		return;
+	const [ready, time, length, , , w, h, film, , there, runs, ended, bad] =
+		l;
+	if (bad && !s.script)
+		return mediaFail(s, t.meta ? 3 : 4, bad);
+	const known = ready > 0 && (!film || w > 0) && (!s.script ||
+		s.script.readyState !== 'closed');
+	if (known && !s.script)
+		lengthIs(s, length > 0 ? Math.round(length * 1e6) / 1e6 :
+			Infinity);
+	if (known && !t.meta) {
+		t.meta = true;
+		s.ready = 1;
+		mediaEvent(s, 'loadedmetadata');
+		if (film)
+			mediaEvent(s, 'resize');
+		t.size = w + 'x' + h;
+		if (s.start > 0) {
+			const x = s.start;
+			s.start = 0;
+			mediaSeek(s, x);
+			return played(el);
+		}
+	} else if (known && film && t.size !== w + 'x' + h) {
+		t.size = w + 'x' + h;
+		mediaEvent(s, 'resize');
+	}
+	if (!t.meta)
+		return;
+	if (s.seeking && there) {
+		s.seeking = false;
+		mediaEvent(s, 'timeupdate');
+		mediaEvent(s, 'seeked');
+	}
+	const was = s.ready;
+	// It takes a moment to have a voice, but that's no reason to wait.
+	s.ready = there || (!s.seeking && ready > 1) ? Math.max(ready, 2) : 1;
+	if (s.ready >= 2 && !t.data) {
+		t.data = true;
+		mediaEvent(s, 'loadeddata');
+	}
+	if (s.ready >= 3 && was < 3)
+		mediaEvent(s, 'canplay');
+	if (s.ready === 4 && was < 4)
+		mediaEvent(s, 'canplaythrough');
+	if (was >= 3 && s.ready < 3 && !s.paused && !ended && !s.seeking) {
+		mediaEvent(s, 'timeupdate');
+		mediaEvent(s, 'waiting');
+	}
+	if (s.ready >= 3 && s.auto && s.paused && el.hasAttribute('autoplay') &&
+		mayPlay(s)) {
+		s.paused = false;
+		mediaEvent(s, 'play');
+		$.mediaDo(el, 'play', 1);
+	}
+	if (runs !== t.runs) {
+		t.runs = runs;
+		if (runs) {
+			t.played = true;
+			mediaEvent(s, 'playing');
+			const all = s.wants;
+			s.wants = [];
+			for (const [ok] of all)
+				ok();
+			s.clock ||= setInterval(() => {
+				t.progress = false;
+				dispatch(el, new Event('timeupdate'), true);
+				if (s.file)
+					mediaMore(s);
+			}, 250);
+		} else {
+			clearInterval(s.clock);
+			s.clock = 0;
+		}
+		barShow(s);
+	}
+	if (ended && !s.ended && !s.seeking) {
+		if (el.loop && !s.script) {
+			mediaSeek(s, 0);
+			return;
+		}
+		s.ended = true;
+		mediaEvent(s, 'timeupdate');
+		if (!s.paused) {
+			s.paused = true;
+			$.mediaDo(el, 'play', 0);
+			mediaEvent(s, 'pause');
+		}
+		mediaEvent(s, 'ended');
+		barShow(s);
+	} else if (!ended)
+		s.ended = false;
+}
+// Nothing should be loud before the user has done something here, unless they
+// have opened just that.
+function mayPlay(s) {
+	return s.muted || s.volume === 0 || lastDone > 0 || s.url === location
+		.href || (s.look && s.look[
+		0] > 0 && !s.look[8]);
+}
+function mediaSeek(s, t) {
+	const f = s.file, el = s.el;
+	t = Math.max(0, Math.min(t, s.length === s.length ? s.length : t));
+	if (s.part < 0 || s.ready < 1) {
+		s.start = t;
+		return;
+	}
+	s.seeking = true;
+	s.ended = false;
+	mediaEvent(s, 'seeking');
+	if (f && !$.mediaAsk(el, 'has', t)) {
+		const at = $.mediaAsk(el, 'where', s.part, t);
+		$.mediaDo(el, 'clear', s.part);
+		$.mediaDo(el, 'seek', t);
+		f.goal = t;
+		f.tries = 0;
+		f.ended = false;
+		mediaPull(s, at, t);
+	} else
+		$.mediaDo(el, 'seek', t);
+	if (s.part >= 0)
+		played(el);
+}
+
 const Media = element('HTMLMediaElement', '', HTMLElement, {
-	canPlayType() { return ''; }, load() {}, pause() {},
+	canPlayType(type) { return canPlay(type); },
+	load() { mediaLoad(stateOf(this)); },
 	play() {
-		return Promise.reject(new DOMException('No supported source ' +
-			'was found.', 'NotSupportedError'));
+		const s = stateOf(this);
+		return new Promise((ok, no) => {
+			if (s.error?.code === 4)
+				return no(new DOMException(NO_SOURCE,
+					'NotSupportedError'));
+			if (s.look && !mayPlay(s))
+				return no(new DOMException('The user has to do ' +
+					'something here first.',
+					'NotAllowedError'));
+			s.wants.push([ok, no]);
+			s.auto = false;
+			if (s.network === 0 || s.network === 3)
+				mediaLoad(s, true);
+			if (s.ended || (s.look?.[11] && s.ready))
+				mediaSeek(s, 0);
+			if (s.paused) {
+				s.paused = false;
+				mediaEvent(s, 'play');
+				if (s.ready < 3)
+					mediaEvent(s, 'waiting');
+			}
+			if (s.lazy)
+				mediaBegin(s);
+			if (s.part >= 0) {
+				$.mediaDo(this, 'play', 1);
+				if (s.file)
+					mediaMore(s);
+				if (s.look?.[10]) {
+					s.wants = s.wants.filter(w => w[0] !==
+						ok);
+					ok();
+				}
+			}
+			barShow(s);
+		});
 	},
-	fastSeek() {},
-	get paused() { return true; }, get ended() { return false; },
-	get duration() { return NaN; }, get readyState() { return 0; },
-	get networkState() { return 3; }, get error() { return null; },
-	get currentSrc() { return this.src; }, get seeking() { return false; },
-	get buffered() { return ranges; }, get played() { return ranges; },
-	get seekable() { return ranges; }, get textTracks() { return []; },
-	addTextTrack() { return {}; }, captureStream: undefined,
+	pause() {
+		const s = stateOf(this);
+		s.auto = false;
+		if (s.paused)
+			return;
+		s.paused = true;
+		if (s.part >= 0)
+			$.mediaDo(this, 'play', 0);
+		mediaEvent(s, 'timeupdate');
+		mediaEvent(s, 'pause');
+		refuse(s, 'AbortError', 'It was stopped by pause().');
+		barShow(s);
+	},
+	fastSeek(t) { this.currentTime = t; },
+	get paused() { return stateOf(this).paused; },
+	get ended() { return stateOf(this).ended; },
+	get duration() { return stateOf(this).length; },
+	get readyState() { return stateOf(this).ready; },
+	get networkState() { return stateOf(this).network; },
+	get error() { return stateOf(this).error; },
+	get currentSrc() { return stateOf(this).url; },
+	get seeking() { return stateOf(this).seeking; },
+	get buffered() { return rangesOf($.mediaRanges(this, -1)); },
+	get played() {
+		const t = this.currentTime;
+		return rangesOf(t > 0 ? [0, t] : []);
+	},
+	get seekable() {
+		const s = stateOf(this);
+		return rangesOf(s.ready < 1 ? [] : s.length < Infinity ? [0,
+			s.length] : s.script ? $.mediaRanges(this, -1).slice(
+			-2) : []);
+	},
+	get textTracks() {
+		return kept(this, 'texts', () => new TextTrackList(TRUSTED));
+	},
+	get audioTracks() { return kept(this, 'sounds', () => []); },
+	get videoTracks() { return kept(this, 'films', () => []); },
+	addTextTrack(kind, label = '', language = '') {
+		return this.textTracks[KEEP].add(kind, label, language);
+	},
+	get currentTime() {
+		const s = stateOf(this);
+		return s.part < 0 || !s.look ? s.start : s.seeking || s.ready <
+			1 ? $.mediaLook(this)[1] : Math.min($.mediaLook(this)[
+			1], s.length === s.length ? s.length : Infinity);
+	},
+	set currentTime(t) {
+		t = +t;
+		if (!isFinite(t))
+			throw new TypeError('That is no time.');
+		mediaSeek(stateOf(this), t);
+	},
+	get volume() { return stateOf(this).volume; },
+	set volume(v) {
+		v = +v;
+		if (!(v >= 0 && v <= 1))
+			fail('IndexSizeError', 'It has to be from 0 to 1.');
+		const s = stateOf(this);
+		if (s.volume === v)
+			return;
+		s.volume = v;
+		gainOf(s);
+		mediaEvent(s, 'volumechange');
+	},
+	get muted() { return stateOf(this).muted; },
+	set muted(v) {
+		const s = stateOf(this);
+		if (s.muted === !!v)
+			return;
+		s.muted = !!v;
+		gainOf(s);
+		mediaEvent(s, 'volumechange');
+	},
+	get playbackRate() { return stateOf(this).rate; },
+	set playbackRate(v) {
+		const s = stateOf(this);
+		v = +v;
+		if (v < 0 || (v !== 0 && (v < 0.0625 || v > 16)) || v !== v)
+			fail('NotSupportedError', 'That speed is impossible.');
+		if (s.rate === v)
+			return;
+		s.rate = v;
+		if (s.part >= 0)
+			$.mediaDo(this, 'rate', v, s.pitch);
+		mediaEvent(s, 'ratechange');
+	},
+	get defaultPlaybackRate() { return stateOf(this).usual; },
+	set defaultPlaybackRate(v) { stateOf(this).usual = +v; },
+	get preservesPitch() { return stateOf(this).pitch; },
+	set preservesPitch(v) {
+		const s = stateOf(this);
+		s.pitch = !!v;
+		if (s.part >= 0)
+			$.mediaDo(this, 'rate', s.rate, s.pitch);
+	},
+	get srcObject() { return stateOf(this).object ?? null; },
+	set srcObject(o) {
+		const s = stateOf(this);
+		if (o !== null && !(o instanceof MediaSource))
+			throw new TypeError('That can not be played.');
+		s.object = o;
+		mediaLoad(s);
+	},
+	setMediaKeys() {
+		return Promise.reject(new DOMException('There are no such keys.',
+			'NotSupportedError'));
+	},
+	get mediaKeys() { return null; }, get sinkId() { return ''; },
+	setSinkId() { return Promise.resolve(); },
 });
-const ranges = { length: 0, start() { fail('IndexSizeError', ''); },
-	end() { fail('IndexSizeError', ''); } };
-for (const [k, v] of [['volume', 1], ['currentTime', 0], ['playbackRate', 1],
-	['defaultPlaybackRate', 1], ['muted', false]])
-	get(Media.prototype, k, function () {
-		return this[KEEP]?.[k] ?? v;
-	}, function (x) { kept(this, k, () => v); this[KEEP][k] = x; });
-delete Media.prototype.captureStream;
 numbers(Media, { HAVE_NOTHING: 0, HAVE_METADATA: 1, HAVE_CURRENT_DATA: 2,
 	HAVE_FUTURE_DATA: 3, HAVE_ENOUGH_DATA: 4, NETWORK_EMPTY: 0,
 	NETWORK_IDLE: 1, NETWORK_LOADING: 2, NETWORK_NO_SOURCE: 3 });
-address(Media, 'src'); string(Media, 'preload controlsList');
-boolean(Media, 'autoplay loop controls');
+address(Media, 'src'); string(Media, 'controlsList');
+boolean(Media, 'autoplay loop controls disableRemotePlayback');
 nullable(Media, 'crossOrigin');
+get(Media.prototype, 'preload', function () {
+	const v = this.getAttribute('preload');
+	return v === '' ? 'auto' : ['none', 'auto'].includes(v) ? v : 'metadata';
+}, function (v) { this.setAttribute('preload', v); });
 get(Media.prototype, 'defaultMuted', function () {
 	return this.hasAttribute('muted'); }, function (v) {
 	this.toggleAttribute('muted', !!v); });
+const sized = el => {
+	const l = stateOf(el).look;
+	return l && stateOf(el).ready > 0 ? l : [];
+};
+const frameWaits = new Map();
+let frameTurn = 0;
 const Video = element('HTMLVideoElement', 'video', Media, {
-	get videoWidth() { return 0; }, get videoHeight() { return 0; } });
+	get videoWidth() { return sized(this)[5] ?? 0; },
+	get videoHeight() { return sized(this)[6] ?? 0; },
+	getVideoPlaybackQuality() {
+		const l = $.mediaLook(this) ?? [];
+		return { creationTime: performance.now(), totalVideoFrames:
+			l[13] ?? 0, droppedVideoFrames: l[14] ?? 0,
+			corruptedVideoFrames: 0 };
+	},
+	get webkitDecodedFrameCount() { return $.mediaLook(this)?.[13] ?? 0; },
+	get webkitDroppedFrameCount() { return $.mediaLook(this)?.[14] ?? 0; },
+	// With the next picture, or when there would be one
+	requestVideoFrameCallback(f) {
+		const id = ++frameTurn, last = $.mediaLook(this)?.[1];
+		const go = now => {
+			const l = $.mediaLook(this);
+			if (!l || (l[1] === last && !l[10]) || l[0] < 2)
+				return void frameWaits.set(id,
+					requestAnimationFrame(go));
+			frameWaits.delete(id);
+			f(now, { presentationTime: now, expectedDisplayTime:
+				now, width: l[5], height: l[6], mediaTime: l[1],
+				presentedFrames: l[13] });
+		};
+		frameWaits.set(id, requestAnimationFrame(go));
+		return id;
+	},
+	cancelVideoFrameCallback(id) {
+		cancelAnimationFrame(frameWaits.get(id));
+		frameWaits.delete(id);
+	},
+	webkitEnterFullscreen() { fullSet(this).catch(nothing); },
+	webkitExitFullscreen() { fullEnd().catch(nothing); },
+	get webkitDisplayingFullscreen() { return full === this; },
+	get webkitSupportsFullscreen() { return kin.kind === 0; },
+	requestPictureInPicture() {
+		return Promise.reject(new DOMException('Not possible.',
+			'NotSupportedError'));
+	},
+});
 address(Video, 'poster'); number(Video, 'width height');
-boolean(Video, 'playsInline');
+boolean(Video, 'playsInline disablePictureInPicture');
 const Audio = element('HTMLAudioElement', 'audio', Media);
 function NewAudio(src) {
 	const a = document.createElement('audio');
+	a.setAttribute('preload', 'auto');
 	if (src !== undefined)
 		a.setAttribute('src', src);
 	return a;
@@ -2250,6 +3036,467 @@ function NewAudio(src) {
 NewAudio.prototype = Audio.prototype;
 hidden(window, 'Audio', NewAudio);
 hidden(NewAudio, 'name', 'Audio');
+
+// Words for films: they're kept, but not shown.
+class TextTrack extends EventTarget {
+	constructor(key, kind, label, language) {
+		closed(key);
+		super();
+		hidden(this, KEEP, { kind, label, language, mode: 'disabled',
+			cues: [] });
+	}
+	get kind() { return this[KEEP].kind; }
+	get label() { return this[KEEP].label; }
+	get language() { return this[KEEP].language; }
+	get id() { return ''; }
+	get mode() { return this[KEEP].mode; }
+	set mode(v) { this[KEEP].mode = v; }
+	get cues() { return this[KEEP].cues; }
+	get activeCues() { return []; }
+	addCue(c) { this[KEEP].cues.push(c); }
+	removeCue(c) {
+		this[KEEP].cues = this[KEEP].cues.filter(x => x !== c);
+	}
+}
+class TextTrackList extends EventTarget {
+	constructor(key) {
+		closed(key);
+		super();
+		hidden(this, KEEP, { n: 0, add: (...a) => {
+			const t = new TextTrack(TRUSTED, ...a);
+			hidden(this, this[KEEP].n++, t);
+			return t;
+		} });
+	}
+	get length() { return this[KEEP].n; }
+	getTrackById() { return null; }
+	*[Symbol.iterator]() {
+		for (let i = 0; i < this.length; i++)
+			yield this[i];
+	}
+}
+handlers(TextTrackList.prototype, ['change', 'addtrack', 'removetrack']);
+handlers(TextTrack.prototype, ['cuechange']);
+class VTTCue extends EventTarget {
+	constructor(from, to, words) {
+		super();
+		assign(this, { startTime: from, endTime: to, text: text(words),
+			id: '', pauseOnExit: false, line: 'auto', position:
+			'auto', size: 100, align: 'center', vertical: '',
+			snapToLines: true });
+	}
+	getCueAsHTML() {
+		const f = document.createDocumentFragment();
+		f.textContent = this.text.replace(/<[^>]*>/g, '');
+		return f;
+	}
+}
+
+// ---- Films that scripts put together ----
+
+class SourceBufferList extends EventTarget {
+	constructor(key) {
+		closed(key);
+		super();
+		hidden(this, KEEP, []);
+	}
+	get length() { return this[KEEP].length; }
+	*[Symbol.iterator]() { yield* this[KEEP]; }
+}
+handlers(SourceBufferList.prototype, ['addsourcebuffer', 'removesourcebuffer']);
+function listSet(l, all, type) {
+	const n = Math.max(l[KEEP].length, all.length);
+	l[KEEP] = all;
+	for (let i = 0; i < n; i++)
+		if (i < all.length)
+			defineProperty(l, i, { value: all[i], configurable:
+				true, enumerable: true });
+		else
+			delete l[i];
+	later(() => dispatch(l, new Event(type), true));
+}
+class SourceBuffer extends EventTarget {
+	#of; #part; #busy = 0; #shift = 0; #from = 0; #to = Infinity;
+	#mode = 'segments'; #type;
+	constructor(key, of, part, type) {
+		closed(key);
+		super();
+		this.#of = of;
+		this.#part = part;
+		this.#type = type;
+		if (/^audio\/(mpeg|aac)/.test(type)) {
+			this.#mode = 'sequence';
+			this.#tell();
+		}
+		hidden(this, STREAM, () => { this.#of = null; });
+	}
+	#el() {
+		const s = this.#of?.[STREAM].at;
+		if (!s)
+			fail('InvalidStateError', 'It was removed.');
+		return s.el;
+	}
+	#free() {
+		const el = this.#el();
+		if (this.#busy)
+			fail('InvalidStateError', 'It is still busy.');
+		return el;
+	}
+	#tell() {
+		$.mediaDo(this.#el(), 'shift', this.#part, this.#shift,
+			this.#from, this.#to === Infinity ? 1e30 : this.#to,
+			this.#mode === 'sequence');
+	}
+	get mode() { return this.#mode; }
+	set mode(v) {
+		this.#free();
+		if (v !== 'segments' && v !== 'sequence')
+			return;
+		this.#mode = v;
+		this.#tell();
+	}
+	get updating() { return this.#busy > 0; }
+	get buffered() {
+		return rangesOf($.mediaRanges(this.#el(), this.#part));
+	}
+	get timestampOffset() {
+		return this.#mode === 'sequence' ? $.mediaAsk(this.#el(),
+			'shift', this.#part) : this.#shift;
+	}
+	set timestampOffset(v) {
+		this.#free();
+		this.#of[STREAM].open();
+		this.#shift = +v;
+		this.#tell();
+	}
+	get appendWindowStart() { return this.#from; }
+	set appendWindowStart(v) {
+		this.#free();
+		this.#from = +v;
+		this.#tell();
+	}
+	get appendWindowEnd() { return this.#to; }
+	set appendWindowEnd(v) {
+		this.#free();
+		this.#to = +v;
+		this.#tell();
+	}
+	get audioTracks() { return []; }
+	get videoTracks() { return []; }
+	get textTracks() { return []; }
+	#begin(f) {
+		const turn = this.#busy = ++frameTurn, of = this.#of;
+		later(() => {
+			if (this.#busy !== turn || !this.#of?.[STREAM].at)
+				return;
+			dispatch(this, new Event('updatestart'), true);
+			if (this.#busy !== turn || !this.#of?.[STREAM].at)
+				return;
+			const ok = f();
+			this.#busy = 0;
+			dispatch(this, new Event(ok ? 'update' : 'error'), true);
+			dispatch(this, new Event('updateend'), true);
+			if (!ok && of.readyState !== 'closed')
+				of.endOfStream('decode');
+			const s = of[STREAM].at;
+			if (s)
+				played(s.el);
+		});
+	}
+	appendBuffer(data) {
+		const b = ArrayBuffer.isView(data) ? new Uint8Array(data.buffer,
+			data.byteOffset, data.byteLength) : new Uint8Array(data);
+		const el = this.#free(), copy = b.slice(), of = this.#of;
+		of[STREAM].open();
+		const l = $.mediaLook(el);
+		if (l && l[4] > 15e7 && l[3] > 60)
+			fail('QuotaExceededError', 'There is too much already.');
+		this.#begin(() => $.mediaFeed(el, this.#part, 0, 0, copy.buffer,
+			0, copy.length));
+	}
+	appendBufferAsync(data) {
+		return new Promise((ok, no) => {
+			this.appendBuffer(data);
+			this.addEventListener('update', ok, { once: true });
+			this.addEventListener('error', no, { once: true });
+		});
+	}
+	abort() {
+		const el = this.#el();
+		if (this.#of.readyState !== 'open')
+			fail('InvalidStateError', 'It is not open.');
+		if (this.#busy) {
+			this.#busy = 0;
+			later(() => {
+				dispatch(this, new Event('abort'), true);
+				dispatch(this, new Event('updateend'), true);
+			});
+		}
+		$.mediaDo(el, 'cut', this.#part);
+		this.#from = 0;
+		this.#to = Infinity;
+		this.#tell();
+	}
+	remove(from, to) {
+		const el = this.#free();
+		if (!(from >= 0) || !(to > from))
+			throw new TypeError('That is not a part of it.');
+		this.#of[STREAM].open();
+		this.#begin(() => {
+			$.mediaDo(el, 'remove', this.#part, from, to === Infinity
+				? 1e30 : to);
+			return true;
+		});
+	}
+	changeType(type) {
+		this.#free();
+		if (!MediaSource.isTypeSupported(type))
+			fail('NotSupportedError', 'That can not be played.');
+		this.#type = type;
+		$.mediaDo(this.#el(), 'cut', this.#part);
+	}
+}
+handlers(SourceBuffer.prototype, ['updatestart', 'update', 'updateend', 'error',
+	'abort']);
+class MediaSource extends EventTarget {
+	#state = 'closed'; #length = NaN;
+	#all = new SourceBufferList(TRUSTED); #active = new SourceBufferList(
+		TRUSTED);
+	constructor() {
+		super();
+		const own = this;
+		hidden(this, STREAM, { at: null,
+			enter(s) {
+				this.at = s;
+				own.#state = 'open';
+				later(() => dispatch(own, new Event(
+					'sourceopen'), true));
+			},
+			leave() {
+				this.at = null;
+				own.#state = 'closed';
+				own.#length = NaN;
+				for (const b of own.#all)
+					b[STREAM]();
+				listSet(own.#all, [], 'removesourcebuffer');
+				listSet(own.#active, [], 'removesourcebuffer');
+				later(() => dispatch(own, new Event(
+					'sourceclose'), true));
+			},
+			open() {
+				if (own.#state !== 'ended')
+					return;
+				own.#state = 'open';
+				if (this.at.part >= 0)
+					$.mediaDo(this.at.el, 'over', 0);
+				later(() => dispatch(own, new Event(
+					'sourceopen'), true));
+			},
+		});
+	}
+	static isTypeSupported(type) {
+		return /codecs|webm|^audio\/mpeg/i.test(type) ?
+			canPlay(type) !== '' && !/ogg|wav|flac;|flac$/i.test(text(
+			type).split(';')[0]) : false;
+	}
+	static get canConstructInDedicatedWorker() { return false; }
+	get sourceBuffers() { return this.#all; }
+	get activeSourceBuffers() { return this.#active; }
+	get readyState() { return this.#state; }
+	get duration() { return this.#length; }
+	set duration(v) {
+		v = +v;
+		if (!(v >= 0))
+			throw new TypeError('That is no length.');
+		if (this.#state !== 'open' || list(this.#all).some(b =>
+			b.updating))
+			fail('InvalidStateError', 'It is not open, or busy.');
+		this.#set(v);
+	}
+	#set(v) {
+		const s = this[STREAM].at;
+		this.#length = v;
+		if (s.part >= 0)
+			$.mediaDo(s.el, 'length', v === Infinity ? 0 : v);
+		lengthIs(s, v);
+	}
+	addSourceBuffer(type) {
+		type = text(type);
+		if (!type)
+			throw new TypeError('It needs a type.');
+		if (!MediaSource.isTypeSupported(type))
+			fail('NotSupportedError', 'That can not be played.');
+		if (this.#state !== 'open')
+			fail('InvalidStateError', 'It is not open.');
+		const s = this[STREAM].at, first = s.part < 0;
+		const k = $.mediaNew(s.el, true);
+		if (k < 0)
+			fail('QuotaExceededError', 'There are too many.');
+		if (first) {
+			s.part = k;
+			gainOf(s);
+			$.mediaDo(s.el, 'rate', s.rate, s.pitch);
+			if (this.#length === this.#length)
+				$.mediaDo(s.el, 'length', this.#length ===
+					Infinity ? 0 : this.#length);
+			if (!s.paused)
+				$.mediaDo(s.el, 'play', 1);
+		}
+		const b = new SourceBuffer(TRUSTED, this, k, type);
+		listSet(this.#all, [...this.#all, b], 'addsourcebuffer');
+		listSet(this.#active, [...this.#active, b], 'addsourcebuffer');
+		return b;
+	}
+	removeSourceBuffer(b) {
+		const all = list(this.#all);
+		if (!all.includes(b))
+			fail('NotFoundError', 'It is not in there.');
+		b[STREAM]();
+		listSet(this.#all, all.filter(x => x !== b),
+			'removesourcebuffer');
+		listSet(this.#active, all.filter(x => x !== b),
+			'removesourcebuffer');
+	}
+	endOfStream(error) {
+		if (this.#state !== 'open')
+			fail('InvalidStateError', 'It is not open.');
+		const s = this[STREAM].at;
+		this.#state = 'ended';
+		later(() => dispatch(this, new Event('sourceended'), true));
+		if (error)
+			return mediaFail(s, s.ready < 1 ? 4 : error ===
+				'network' ? 2 : 3, 'The page says so.');
+		if (s.part >= 0) {
+			$.mediaDo(s.el, 'over', 1);
+			const v = $.mediaRanges(s.el, -1);
+			if (v.length)
+				this.#set(v.at(-1));
+			played(s.el);
+		}
+	}
+	setLiveSeekableRange() {}
+	clearLiveSeekableRange() {}
+}
+handlers(MediaSource.prototype, ['sourceopen', 'sourceended', 'sourceclose']);
+
+// ---- The bar with things to press ----
+
+// Around the mouse: which one has it, and since when nothing moved there
+let barAt = null, barTimer = 0, barDrag = null;
+function barShow(s) {
+	const el = s.el;
+	if (s.part < 0 || !el.controls)
+		return;
+	const audio = el.localName === 'audio', on = audio || s.paused ||
+		barAt?.el === el;
+	$.mediaDo(el, 'bar', on, barAt?.el === el ? barAt.part : -1,
+		document.fullscreenElement === el);
+}
+function barRest() {
+	clearTimeout(barTimer);
+	barTimer = setTimeout(() => {
+		const was = barAt;
+		if (barDrag)
+			return barRest();
+		barAt = null;
+		if (was)
+			barShow(stateOf(was.el));
+	}, 2500);
+}
+const barHas = el => el instanceof Media && el.hasAttribute('controls');
+function barFind(el, x, y) {
+	const b = $.box(el);
+	if (!b)
+		return [-1, 0];
+	return $.mediaAt(el, x - b[0], y - b[1], b[2], b[3]);
+}
+// The mouse did something there. True if the bar has taken it.
+function barMouse(type, el, x, y, button) {
+	if (barDrag) {
+		const s = stateOf(barDrag), at = barFind(barDrag, x, y)[1];
+		if (type === 'mousemove')
+			mediaSeek(s, at * s.length);
+		else if (type === 'mouseup')
+			barDrag = null;
+		return true;
+	}
+	if (!barHas(el)) {
+		if (barAt && type === 'mousemove') {
+			const was = barAt;
+			barAt = null;
+			barShow(stateOf(was.el));
+		}
+		return false;
+	}
+	const s = stateOf(el), [part, at] = barFind(el, x, y);
+	if (type === 'mousemove') {
+		if (barAt?.el !== el || barAt.part !== part) {
+			barAt = { el, part };
+			barShow(s);
+		}
+		barRest();
+	} else if (type === 'mousedown' && button === 0) {
+		el.focus({ preventScroll: true });
+		if (part === 1 && s.length < Infinity) {
+			barDrag = el;
+			mediaSeek(s, at * s.length);
+		} else if (part === 0 || (part < 0 && el.localName === 'video'))
+			s.paused ? el.play().catch(nothing) : el.pause();
+		else if (part === 2)
+			el.muted = !el.muted;
+		else if (part === 3)
+			document.fullscreenElement ? document.exitFullscreen() :
+				el.requestFullscreen().catch(nothing);
+		barAt = { el, part };
+		barShow(s);
+		barRest();
+	}
+	return part >= 0;
+}
+// Space and the arrows, on the one that has the focus
+function barKey(el, key) {
+	if (!barHas(el))
+		return false;
+	const s = stateOf(el), t = el.currentTime;
+	switch (key) {
+	case ' ': s.paused ? el.play().catch(nothing) : el.pause(); break;
+	case 'ArrowLeft': el.currentTime = t - 5; break;
+	case 'ArrowRight': el.currentTime = t + 5; break;
+	case 'ArrowUp': el.volume = Math.min(1, el.volume + 0.1); break;
+	case 'ArrowDown': el.volume = Math.max(0, el.volume - 0.1); break;
+	case 'm': el.muted = !el.muted; break;
+	default: return false;
+	}
+	return true;
+}
+
+give(TimeRanges, MediaError, TextTrack, TextTrackList, VTTCue, SourceBuffer,
+	SourceBufferList, MediaSource);
+
+function mediaIn(el) {
+	if (el.localName === 'source')
+		el = el.parentNode;
+	if (el instanceof Media && !stateOf(el).network && (el.hasAttribute(
+		'src') || el.querySelector('source')) && $.mediaLook(el) ===
+		null)
+		mediaLoad(stateOf(el));
+}
+function mediaAttr(el, k, v) {
+	if (el.localName === 'source')
+		return k === 'src' && mediaIn(el);
+	const s = stateOf(el);
+	if (k === 'src' && v !== null) {
+		s.object = null;
+		mediaLoad(s);
+	} else if (k === 'autoplay' && s.look)
+		played(el);
+	else if (k === 'controls')
+		barShow(s);
+}
+function mediaOut(el) {
+	if (el instanceof Media)
+		later(() => el.isConnected || el.pause());
+}
 
 // ---- Canvas ----
 
@@ -2906,6 +4153,8 @@ class CanvasRenderingContext2D {
 		from = canvasSource(from);
 		if (from?.localName === 'img' && !$.picture(from)[2])
 			return;
+		if (from?.localName === 'video' && from.readyState < 2)
+			return;
 		if (![2, 4, 8].includes(v.length))
 			throw new TypeError(
 				'It needs 3, 5 or 9 arguments.');
@@ -2914,7 +4163,8 @@ class CanvasRenderingContext2D {
 			return;
 		}
 		const size = from?.localName === 'canvas' ? [from.width, from
-			.height] : from?.nodeType === 1 ? $.picture(from) : [0,
+			.height] : from?.localName === 'video' ? [from
+			.videoWidth, from.videoHeight] : from?.nodeType === 1 ? $.picture(from) : [0,
 			0];
 		$.image(this.#at, from, 0, 0, -1, -1, v[0], v[1], v[2] ?? size[
 			0], v[3] ?? size[1]);
@@ -3067,8 +4317,8 @@ hidden(window, 'createImageBitmap', async (from, ...cut) => {
 		URL.revokeObjectURL(url);
 		from = i;
 	}
-	return bitmap(from, from.naturalWidth ?? from.width, from.naturalHeight
-		?? from.height, ...cut);
+	return bitmap(from, from.naturalWidth ?? from.videoWidth ?? from.width, from
+		.naturalHeight ?? from.videoHeight ?? from.height, ...cut);
 });
 
 give(DOMMatrix, Path2D, CanvasGradient, CanvasPattern, TextMetrics, ImageData,
@@ -4182,8 +5432,11 @@ class Document extends Node {
 	get implementation() { return implementation; }
 	get fonts() { return fonts; }
 	get timeline() { return { currentTime: $.now() - begun }; }
-	get fullscreenElement() { return null; }
-	get fullscreenEnabled() { return false; }
+	get fullscreenElement() { return full?.isConnected ? full : null; }
+	get fullscreenEnabled() { return kin.kind === 0; }
+	get webkitFullscreenElement() { return this.fullscreenElement; }
+	get webkitFullscreenEnabled() { return kin.kind === 0; }
+	get fullscreen() { return this.fullscreenElement !== null; }
 	get pointerLockElement() { return null; }
 	get designMode() { return 'off'; }
 	set designMode(v) {}
@@ -4232,7 +5485,8 @@ class Document extends Node {
 		return n;
 	}
 	getSelection() { return window.getSelection(); }
-	exitFullscreen() { return Promise.resolve(); }
+	exitFullscreen() { return fullEnd(); }
+	webkitExitFullscreen() { return fullEnd(); }
 	exitPointerLock() {}
 	execCommand(name, show, v) { return doCommand(name, v); }
 	queryCommandSupported(name) {
@@ -4336,7 +5590,8 @@ class Document extends Node {
 }
 mix(Document, parents);
 handlers(Document.prototype, [...usualEvents, 'readystatechange',
-	'visibilitychange', 'fullscreenchange', 'pointerlockchange']);
+	'visibilitychange', 'fullscreenchange', 'fullscreenerror',
+	'webkitfullscreenchange', 'pointerlockchange']);
 class HTMLDocument extends Document {
 	constructor() { closed(); super(); }
 	get embeds() { return this.getElementsByTagName('embed'); }
@@ -6576,12 +7831,18 @@ class URL {
 	}
 	static createObjectURL(b) {
 		const url = `blob:${origin}/${uuid()}`;
+		if (b instanceof MediaSource) {
+			sourceUrls.set(url, b);
+			return url;
+		}
 		$.blob(url, b.type || 'application/octet-stream',
 			bytesOf(b).slice().buffer);
 		blobs.set(url, b);
 		return url;
 	}
 	static revokeObjectURL(url) {
+		if (sourceUrls.delete(text(url)))
+			return;
 		$.blob(text(url), '');
 		blobs.delete(url);
 	}
@@ -11911,15 +13172,18 @@ function fire(type, target, other, x, y, button, buttons, detail, m, key, code,
 		return true;
 	case 'mousemove':
 		send(new PointerEvent('pointermove', { ...mouse, ...pointer }));
-		return send(new MouseEvent(type, { ...mouse, movementX: dx,
+		send(new MouseEvent(type, { ...mouse, movementX: dx,
 			movementY: dy }));
+		return !barMouse(type, target, x, y, button);
 	case 'mousedown':
 		if (!send(new PointerEvent('pointerdown', { ...mouse,
 			...pointer, pressure: 0.5 })))
 			return true;
-		return send(new MouseEvent(type, mouse));
+		return send(new MouseEvent(type, mouse)) && !barMouse(type,
+			target, x, y, button);
 	case 'mouseup':
 		send(new PointerEvent('pointerup', { ...mouse, ...pointer }));
+		barMouse(type, target, x, y, button);
 		return send(new MouseEvent(type, mouse));
 	case 'click':
 		lastDone = performance.now();
@@ -11942,12 +13206,18 @@ function fire(type, target, other, x, y, button, buttons, detail, m, key, code,
 			'Semicolon', "'": 'Quote', '[': 'BracketLeft', ']':
 			'BracketRight', '\\': 'Backslash', '`': 'Backquote' })[
 			key] ?? '';
+		if (type === 'keydown' && key === 'Escape' && full) {
+			fullEnd();
+			return false;
+		}
 		const press2 = type === 'keypress', char = key === 'Enter' ? 13
 			: key.codePointAt(0);
 		return send(new KeyboardEvent(type, { ...how, ...held, key,
 			code: c, keyCode: press2 ? char : code, charCode: press2
 			? char : 0, repeat:
-			detail > 0 }), target ?? document.body ?? document);
+			detail > 0 }), target ?? document.body ?? document) &&
+			!(type === 'keydown' && !(m & 14) && target && barKey(
+			target, key));
 	}
 	case 'beforeinput':
 		return send(new InputEvent(type, { ...how, data: key ?? null,
@@ -12106,6 +13376,12 @@ return {
 	},
 	fetched,
 	flowed,
+	played,
+	// A film's element is new here, has gone (''), or is different.
+	filmed(el, k, v) {
+		k === undefined ? mediaIn(el) : k === '' ? mediaOut(el) :
+			mediaAttr(el, k, v);
+	},
 	popped(state, was) {
 		const now = $.url(false);
 		let v = null;

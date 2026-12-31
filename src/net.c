@@ -684,6 +684,23 @@ type_set(struct request *r, const char *v)
 	r->charset = parameter(v, "charset");
 }
 
+bool
+net_plays(const char *type)
+{
+	return starts(type, "video/") || starts(type, "audio/") || starts(type,
+	    "application/ogg");
+}
+
+/* Can a page be made of it? */
+static bool
+shows(const char *type)
+{
+	return starts(type, "text/") || starts(type, "image/") || find_in(type,
+	    "xml") != NULL || find_in(type, "json") != NULL || find_in(type,
+	    "javascript") != NULL || *type == '\0' || strchr(type, '/') ==
+	    NULL;
+}
+
 /* The last part of an address, as the name for a file. */
 static char *
 name_of(const char *url)
@@ -826,7 +843,11 @@ ask_once(struct request *r, const char *url, bool post, bool fresh,
 	    "text/css,*/*;q=0.5" :
 	    "text/html,application/xhtml+xml,*/*;q=0.8");
 	buf_str(&ask, "\r\nAccept-Language: en;q=0.9,*;q=0.5\r\n"
-	    "Accept-Encoding: gzip, deflate\r\nConnection: keep-alive\r\n");
+	    "Connection: keep-alive\r\n");
+	/* A part of what's packed would be useless. */
+	buf_printf(&ask, "Accept-Encoding: %s\r\n", r->headers != NULL &&
+	    find_in(r->headers, "Range:") != NULL ? "identity" :
+	    "gzip, deflate");
 	/* Another site's page gets nothing that's meant for the user. */
 	if (!r->blind && !(cross && r->what != 0))
 		cookies_add(&ask, &u, cross, post, within);
@@ -938,6 +959,16 @@ ask_once(struct request *r, const char *url, bool post, bool fresh,
 	    strcmp(r->method, "HEAD") == 0)) {
 		length = 0;
 		chunked = false;
+	}
+	/* As a page, a film or sound is asked for again by its player, and what
+	 * can't be shown is a file. */
+	if (ok && r->what == 0 && r->method == NULL && r->type != NULL &&
+	    r->status >= 200 && r->status < 300 && !r->save) {
+		if (net_plays(r->type)) {
+			length = 0;
+			chunked = keep = false;
+		} else
+			r->save = !shows(r->type);
 	}
 	free(r->heads);
 	r->heads = heads.p;
@@ -1123,6 +1154,12 @@ type_by_name(const char *path)
 		{ ".png", "image/png" }, { ".jpg", "image/jpeg" },
 		{ ".jpeg", "image/jpeg" }, { ".gif", "image/gif" },
 		{ ".svg", "image/svg+xml" }, { ".webp", "image/webp" },
+		{ ".webm", "video/webm" }, { ".mkv", "video/x-matroska" },
+		{ ".mp4", "video/mp4" }, { ".m4v", "video/mp4" },
+		{ ".m4a", "audio/mp4" }, { ".mp3", "audio/mpeg" },
+		{ ".ogg", "audio/ogg" }, { ".oga", "audio/ogg" },
+		{ ".opus", "audio/ogg" }, { ".flac", "audio/flac" },
+		{ ".wav", "audio/wav" }, { ".mka", "audio/x-matroska" },
 	};
 	size_t n = strlen(path);
 	int i;
@@ -1140,7 +1177,9 @@ get_file(struct request *r)
 	struct url u;
 	struct stat st;
 	char part[16384], *path;
-	size_t n;
+	const char *range;
+	size_t n, most = BODY_MOST;
+	off_t from = 0;
 	ssize_t got;
 	int fd;
 
@@ -1160,12 +1199,30 @@ get_file(struct request *r)
 		free(path);
 		return;
 	}
-	while ((got = read(fd, part, sizeof(part))) > 0 && !r->stop &&
-	    r->data.n < BODY_MOST)
-		buf_add(&r->data, part, (size_t)got);
-	close(fd);
 	r->status = 200;
 	r->type = xstrdup(type_by_name(path));
+	if (r->what == 0 && r->method == NULL && net_plays(r->type))
+		most = 0;	/* Its player asks for it. */
+	/* A film can be too large to have all of it. */
+	range = r->headers != NULL ? find_in(r->headers, "range: bytes=") :
+	    NULL;
+	if (range != NULL) {
+		from = (off_t)strtoll(range + 13, NULL, 10);
+		most = 4 << 20;
+		r->status = from >= 0 && from < st.st_size && lseek(fd, from,
+		    SEEK_SET) == from ? 206 : 416;
+		if (r->status == 416)
+			most = 0;
+	}
+	while (r->data.n < most && !r->stop && (got = read(fd, part,
+	    most - r->data.n < sizeof(part) ? most - r->data.n :
+	    sizeof(part))) > 0)
+		buf_add(&r->data, part, (size_t)got);
+	close(fd);
+	if (r->status == 206)
+		r->heads = xprintf("Content-Range: bytes %lld-%lld/%lld\n",
+		    (long long)from, (long long)from + (long long)r->data.n -
+		    1, (long long)st.st_size);
 	free(path);
 }
 

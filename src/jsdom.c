@@ -2,6 +2,7 @@
 /* The document as scripts see it: elements, lists of them, their style and
  * where they are. What's easier to say in JavaScript is in web.js. */
 #include "canvas.h"
+#include "jsmedia.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -13,6 +14,32 @@
 #include "letters.h"
 
 #define FN(name) static jsv name(js *J, jsv self, int n, jsv *a)
+
+/* A <video>, an <audio> or a <source> in one is new (without a name), or one of
+ * its attributes is; or it's gone (without an element's value). */
+static void
+filmed(struct world *w, struct node *n, const char *name, const char *value)
+{
+	jsv a[3];
+
+	a[0] = dom_wrap(w, n);
+	a[1] = name != NULL ? js_text(w->J, name) : JS_UNDEF;
+	a[2] = value != NULL ? js_text(w->J, value) : JS_NULL;
+	world_hook(w, HOOK_filmed, 3, a);
+}
+
+static jsv
+film_in(js *J, void *with)
+{
+	filmed(world_of(J), with, NULL, NULL);
+	return JS_UNDEF;
+}
+
+void
+dom_film(struct world *w, struct node *n)
+{
+	world_call(w, film_in, n, NULL);
+}
 #define UNUSED (void)self, (void)n, (void)a
 #define W struct world *w = world_of(J)
 #define SELF struct node *e = dom_self(J, self)
@@ -195,7 +222,7 @@ came(struct world *w, struct node *top)
 {
 	struct node *n;
 	js *J = w->J;
-	struct js_arr *all = NULL, *scripts = NULL;
+	struct js_arr *all = NULL, *scripts = NULL, *films = NULL;
 	uint32_t i;
 
 	if (!dom_connected(w, top))
@@ -222,6 +249,13 @@ came(struct world *w, struct node *top)
 		case TAG_iframe:
 			inner_node(w->p, n);
 			break;
+		case TAG_video: case TAG_audio: case TAG_source:
+			if (n->space != SPACE_HTML)
+				break;
+			if (films == NULL)
+				films = js_arr_new(J, 0);
+			js_push(J, films, dom_wrap(w, n));
+			break;
 		case TAG_OTHER:
 			if (w->customs && strchr(n->name, '-') != NULL)
 				n->custom = true;
@@ -240,6 +274,8 @@ came(struct world *w, struct node *top)
 
 		world_hook(w, HOOK_connected, 1, &v);
 	}
+	for (i = 0; films != NULL && i < films->n; i++)
+		filmed(w, dom_node(J, films->v[i]), NULL, NULL);
 	for (i = 0; scripts != NULL && i < scripts->n; i++) {
 		n = dom_node(J, scripts->v[i]);
 		if (dom_connected(w, n))
@@ -263,6 +299,9 @@ gone(struct world *w, struct node *top, bool was_there)
 			continue;
 		n->hovered = n->pressed = false;
 		page_gone(w->p, n);
+		if ((n->tag == TAG_video || n->tag == TAG_audio) && n->space ==
+		    SPACE_HTML && n->js != NULL)
+			filmed(w, n, "", NULL);
 		if (n->custom || n->shadow != NULL) {
 			if (all == NULL)
 				all = js_arr_new(w->J, 0);
@@ -1286,6 +1325,11 @@ dom_attr(struct world *w, struct node *n, const char *name, const char *value)
 	    strcmp(name, "src") != 0 && strcmp(name, "value") != 0)
 		return;
 	page_attr(w->p, n, name, was);
+	if ((n->tag == TAG_video || n->tag == TAG_audio || n->tag ==
+	    TAG_source) && n->space == SPACE_HTML && (strcmp(name, "src") ==
+	    0 || strcmp(name, "controls") == 0 || strcmp(name, "autoplay") ==
+	    0))
+		filmed(w, n, name, value);
 	if (n->tag == TAG_canvas && (strcmp(name, "width") == 0 ||
 	    strcmp(name, "height") == 0)) {
 		canvas_attr(w, n);
@@ -2949,5 +2993,6 @@ dom_install(struct world *w, struct js_obj *to)
 
 	js_defs(w->J, to, all, COUNT(all));
 	canvas_install(w, to);
+	media_install(w, to);
 	choose_install(w, to);
 }

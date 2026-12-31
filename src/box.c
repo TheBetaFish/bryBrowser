@@ -658,7 +658,7 @@ box_feed(struct box *b, uint64_t at, double time, const void *data, size_t n)
 		b->skip = 0;
 		b->at = at;
 		b->lost = true;
-		b->lost_at = time;
+		b->lost_at = time >= 0 && time < 1e8 ? time : 0;
 		b->end = b->kind == BOX_WAV ? b->end : 0;
 		for (i = 0; i < b->ntracks; i++)
 			if (b->tracks[i].ogg != NULL) {
@@ -697,10 +697,12 @@ box_end(struct box *b)
 	}
 }
 
-bool
-box_needs_tail(const struct box *b)
+uint64_t
+box_wants(const struct box *b)
 {
-	return b->kind == BOX_OGG && b->length == 0;
+	if (b->kind == BOX_OGG && b->length == 0)
+		return b->total > 65537 ? b->total - 65536 : b->total > 0;
+	return b->kind == BOX_WEBM && b->ncues == 0 ? b->cues_at : 0;
 }
 
 void
@@ -709,7 +711,9 @@ box_tail(struct box *b, const uint8_t *p, size_t n)
 	size_t i;
 	int k;
 
-	for (i = 0; i + 27 <= n; i++) {
+	if (b->kind == BOX_WEBM)
+		webm_cues(b, p, n);
+	for (i = 0; b->kind == BOX_OGG && i + 27 <= n; i++) {
 		int64_t when;
 
 		if (memcmp(p + i, "OggS", 4) != 0)

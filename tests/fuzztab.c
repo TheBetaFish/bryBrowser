@@ -103,7 +103,7 @@ evil(int fd)
 		if (to.dead || roll(9000) == 0)
 			_exit(0);
 		for (i = 0; i < 20; i++) {
-			int what = FROM_FRAME + (int)roll(FROM_PRINT + 2 -
+			int what = FROM_FRAME + (int)roll(FROM_SOUND + 2 -
 			    FROM_FRAME);
 			struct buf *b;
 

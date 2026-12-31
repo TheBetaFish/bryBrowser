@@ -121,7 +121,7 @@ once(const struct buf *file)
 			at = box_where(b, 0);
 		} else if (b->ready && jumps > 0 && roll(3) == 0)
 			at = box_where(b, --jumps * 0.4);
-		if (at < all && box_needs_tail(b) && roll(2)) {
+		if (at < all && box_wants(b) && roll(2)) {
 			n = all < 65536 ? all : 65536;
 			box_tail(b, copy + all - n, n);
 		}
