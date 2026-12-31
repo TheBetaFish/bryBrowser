@@ -74,9 +74,13 @@ proto_of(const struct world *w, const struct node *n)
 	default:
 		break;
 	}
+	if (n->space == SPACE_SVG && n->tag != TAG_svg) {
+		v = js_is_obj(w->protos[PROTO_SVG_KINDS]) ? js_get_text(
+		    w->J, w->protos[PROTO_SVG_KINDS], n->name) : JS_UNDEF;
+		return js_is_obj(v) ? v : w->protos[PROTO_SVG];
+	}
 	if (n->space == SPACE_SVG)
-		return w->protos[n->tag == TAG_svg ? PROTO_SVG_TOP :
-		    PROTO_SVG];
+		return w->protos[PROTO_SVG_TOP];
 	if (n->space != SPACE_HTML)
 		return w->protos[PROTO_ELEMENT];
 	if (n->tag == TAG_OTHER)
@@ -2614,6 +2618,7 @@ FN(fn_proto)
 		{ "#fragment", PROTO_FRAGMENT }, { "#shadow", PROTO_SHADOW },
 		{ "#element", PROTO_ELEMENT }, { "#unknown", PROTO_UNKNOWN },
 		{ "#svg", PROTO_SVG }, { "#svgtop", PROTO_SVG_TOP },
+		{ "#svgkinds", PROTO_SVG_KINDS },
 		{ "#custom", PROTO_CUSTOM }, { "#nodes", PROTO_NODES },
 		{ "#elements", PROTO_ELEMENTS }, { "#group", PROTO_GROUP }, { "#style", PROTO_STYLE },
 	};
@@ -2634,6 +2639,22 @@ FN(fn_proto)
 	if (e->tag != TAG_OTHER)
 		w->protos[e->tag] = ARG(1);
 	return JS_UNDEF;
+}
+
+FN(fn_svg_measure)
+{
+	const char *s = js_utf8(J, js_to_str(J, ARG(0)), NULL);
+	float v[7];
+	struct js_arr *r;
+	int i;
+
+	(void)self;
+	if (!svg_measure(s, strlen(s), (float)js_to_num(J, ARG(1)), v))
+		return JS_NULL;
+	r = js_arr_new(J, 7);
+	for (i = 0; i < 7; i++)
+		js_push(J, r, js_num((double)v[i]));
+	return js_from_obj(r);
 }
 
 FN(fn_picture)
@@ -2854,6 +2875,7 @@ dom_install(struct world *w, struct js_obj *to)
 {
 	static const struct js_def all[] = {
 		{ "style", fn_style, 3, 0, 0 }, { "box", fn_box, 1, 0, 0 },
+		{ "svgMeasure", fn_svg_measure, 2, 0, 0 },
 		{ "size", fn_size, 2, 0, 0 }, { "scroll", fn_scroll, 3, 0, 0 },
 		{ "window", fn_window, 1, 0, 0 }, { "at", fn_at, 2, 0, 0 },
 		{ "animate", fn_animate, 3, 0, 0 },

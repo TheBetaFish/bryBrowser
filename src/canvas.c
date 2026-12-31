@@ -945,53 +945,6 @@ round_rect(struct canvas *c, struct shape *s, const float *v)
 	shape_close(s);
 }
 
-static void
-dashes(const struct shape *in, const struct state *s, struct shape *out)
-{
-	float all = 0, at, left;
-	int i, k = 0, first;
-	bool on;
-
-	for (i = 0; i < s->ndash; i++)
-		all += s->dash[i];
-	at = fmodf(s->v[N_DASH_AT], all);
-	at += at < 0 ? all : 0;
-	for (k = 0; at >= s->dash[k] && at > 0; k = (k + 1) % s->ndash)
-		at -= s->dash[k];
-	first = k;
-	left = s->dash[k] - at;
-	on = k % 2 == 0;
-	for (i = 0; i < in->n; i++) {
-		const struct corner *b = &in->p[i], *a = b - 1;
-		float len, done = 0, whole = s->dash[first] - at;
-
-		if (b->up) {
-			k = first;
-			left = whole;
-			on = k % 2 == 0;
-			if (on)
-				shape_move(out, b->x, b->y);
-			continue;
-		}
-		len = hypotf(b->x - a->x, b->y - a->y);
-		while (len - done > left && out->n < 200000) {
-			float t = (done += left) / len, x = a->x + (b->x - a->x)
-			    * t, y = a->y + (b->y - a->y) * t;
-
-			if (on)
-				shape_line(out, x, y);
-			else
-				shape_move(out, x, y);
-			on = !on;
-			k = (k + 1) % s->ndash;
-			left = s->dash[k];
-		}
-		left -= len - done;
-		if (on)
-			shape_line(out, b->x, b->y);
-	}
-}
-
 /* The line around a path, as a shape */
 static bool
 outline(struct canvas *c, const struct shape *in, struct shape *out)
@@ -1021,7 +974,8 @@ outline(struct canvas *c, const struct shape *in, struct shape *out)
 		}
 	}
 	if (s->ndash > 0) {
-		dashes(&own, s, &cut);
+		shape_dash(&own, s->dash, s->ndash, s->v[N_DASH_AT],
+		    &cut);
 		shape_free(&own);
 		own = cut;
 	}

@@ -1,0 +1,10 @@
+1 length: 70
+2 at: [30,20]
+3 box: [[0,0,30,40],[0,0,55,40]]
+4 matrix: [2,0,0,2,20,10]
+5 ctm: [2,0,0,2,20,10]
+6 kinds: [true,true,true,false]
+7 lengths: [5,"#x",1]
+8 names: ["[object SVGPathElement]","SVGTextElement"]
+9 point: [10,5]
+10 style: ["rgb(0, 170, 119)","none","3px","exclude"]

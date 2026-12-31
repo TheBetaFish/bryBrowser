@@ -1527,11 +1527,11 @@ keep_image(struct ctx *c, struct span v)
 static bool
 call_bg_image(struct ctx *c, const struct prop *p, struct span v)
 {
+	const char **to = (const char **)((char *)c->st + p->at);
 	struct buf b = { 0 };
 	struct span one;
 
-	(void)p;
-	c->st->bg_image = NULL;
+	*to = NULL;
 	if (span_is(v, "none"))
 		return true;
 	while (span_next(&v, &one, ',')) {
@@ -1542,7 +1542,7 @@ call_bg_image(struct ctx *c, const struct prop *p, struct span v)
 		buf_str(&b, image != NULL ? image : "none");
 	}
 	if (b.n > 0)
-		c->st->bg_image = text_in(c, b.p, b.n);
+		*to = text_in(c, b.p, b.n);
 	buf_free(&b);
 	return true;
 }
@@ -1628,38 +1628,51 @@ list_at(const char *list, int i)
 	return one;
 }
 
+static const struct back *
+back_list(struct ctx *c, const char *image, const char *place,
+    const char *sizes, const char *repeats, const char *clips, int *count)
+{
+	struct span all, one;
+	struct back *k;
+	int n = 0;
+
+	*count = 0;
+	if (image == NULL)
+		return NULL;
+	all = (struct span){ image, strlen(image) };
+	while (n < 32 && span_next(&all, &one, ','))
+		n++;
+	k = arena_get(c->a, sizeof(*k) * (size_t)n);
+	all = (struct span){ image, strlen(image) };
+	while (*count < n && span_next(&all, &one, ',')) {
+		int i = (*count)++;
+
+		k[i].image = span_is(one, "none") ? NULL : keep(c, one);
+		k[i].x = k[i].y = px(0);
+		if (place != NULL)
+			place_read(c, list_at(place, i), &k[i].x, &k[i].y);
+		size_read(c, sizes != NULL ? list_at(sizes, i) :
+		    span_of("auto"), &k[i]);
+		k[i].repeat = repeats != NULL ? repeat_read(list_at(repeats,
+		    i)) : W_repeat;
+		one = clips != NULL ? list_at(clips, i) : span_of("");
+		k[i].clip = span_is(one, "content-box") ? W_content_box :
+		    span_is(one, "padding-box") ? W_padding_box :
+		    W_border_box;
+	}
+	return pooled(c->pool, c->a, k, sizeof(*k) * (size_t)n, false);
+}
+
 /* Put the lists together, once the size of the letters is known. */
 static void
 backs(struct ctx *c)
 {
 	struct style *st = c->st;
-	struct span all, one;
-	struct back *k;
-	int n = 0;
 
-	st->back = NULL;
-	st->nback = 0;
-	if (st->bg_image == NULL)
-		return;
-	all = (struct span){ st->bg_image, strlen(st->bg_image) };
-	while (n < 32 && span_next(&all, &one, ','))
-		n++;
-	st->back = k = arena_get(c->a, sizeof(*k) * (size_t)n);
-	all = (struct span){ st->bg_image, strlen(st->bg_image) };
-	while (st->nback < n && span_next(&all, &one, ',')) {
-		int i = st->nback++;
-
-		k[i].image = span_is(one, "none") ? NULL : keep(c, one);
-		k[i].x = k[i].y = px(0);
-		if (st->bg_place != NULL)
-			place_read(c, list_at(st->bg_place, i), &k[i].x,
-			    &k[i].y);
-		size_read(c, st->bg_sizes != NULL ? list_at(st->bg_sizes, i) :
-		    span_of("auto"), &k[i]);
-		k[i].repeat = st->bg_repeats != NULL ? repeat_read(list_at(
-		    st->bg_repeats, i)) : W_repeat;
-	}
-	st->back = pooled(c->pool, c->a, k, sizeof(*k) * (size_t)n, false);
+	st->back = back_list(c, st->bg_image, st->bg_place, st->bg_sizes,
+	    st->bg_repeats, NULL, &st->nback);
+	st->mask = back_list(c, st->mask_image, st->mask_place,
+	    st->mask_sizes, st->mask_repeats, st->mask_clips, &st->nmask);
 }
 
 /* url(...) or some-gradient(...) */
@@ -1672,28 +1685,39 @@ is_image(struct span s)
 	    same_n(s.s + n - 9, 9, "-gradient")));
 }
 
+/* background and mask */
 static bool
 call_background(struct ctx *c, const struct prop *p, struct span v)
 {
-	struct buf image = { 0 }, place = { 0 }, size = { 0 }, repeat = { 0 };
+	struct buf image = { 0 }, place = { 0 }, size = { 0 }, repeat = { 0 },
+	    clip = { 0 };
 	struct span layer, one;
-	bool any = false;
+	bool any = false, mask = p->words == NULL && strstr(p->name, "mask") !=
+	    NULL;
+	const char *with = NULL;
 
-	(void)p;
-	c->st->bg = 0;
-	c->st->bg_image = c->st->bg_place = c->st->bg_sizes =
-	    c->st->bg_repeats = NULL;
+	if (mask)
+		c->st->mask_image = c->st->mask_place = c->st->mask_sizes =
+		    c->st->mask_repeats = c->st->mask_clips =
+		    c->st->mask_with = NULL;
+	else {
+		c->st->bg = 0;
+		c->st->bg_image = c->st->bg_place = c->st->bg_sizes =
+		    c->st->bg_repeats = NULL;
+	}
 	buf_add(&place, "", 0);
 	buf_add(&size, "", 0);
 	buf_add(&repeat, "", 0);
 	while (span_next(&v, &layer, ',')) {
-		bool sized = false, has = false, placed = false, told = false;
+		bool sized = false, has = false, placed = false, told = false,
+		    cut = false;
 
 		if (image.n > 0) {
 			buf_char(&image, ',');
 			buf_char(&place, ',');
 			buf_char(&size, ',');
 			buf_char(&repeat, ',');
+			buf_char(&clip, ',');
 		}
 		while (span_next(&layer, &one, ' ')) {
 			const char *slash;
@@ -1713,13 +1737,28 @@ call_background(struct ctx *c, const struct prop *p, struct span v)
 				told = true;
 				continue;
 			}
+			if (mask && word_find(one, "add subtract intersect "
+			    "exclude") >= 0) {
+				with = with != NULL ? with : keep(c, one);
+				continue;
+			}
+			if (mask && word_find(one, "alpha luminance "
+			    "match-source no-clip") >= 0)
+				continue;
+			if (mask && word_find(one, "padding-box content-box")
+			    >= 0) {
+				if (!cut)
+					buf_add(&clip, one.s, one.n);
+				cut = true;
+				continue;
+			}
 			if (span_is(one, "none") || span_is(one, "scroll") ||
 			    span_is(one, "fixed") || span_is(one, "local") ||
 			    span_is(one, "padding-box") || span_is(one,
 			    "border-box") || span_is(one, "content-box"))
 				continue;
-			if (color_read(one, COLOR_CURRENT, c->dark, &color,
-			    0)) {
+			if (!mask && color_read(one, COLOR_CURRENT, c->dark,
+			    &color, 0)) {
 				c->st->bg = color;
 				continue;
 			}
@@ -1748,8 +1787,17 @@ call_background(struct ctx *c, const struct prop *p, struct span v)
 			buf_str(&size, "auto");
 		if (!told)
 			buf_str(&repeat, "repeat");
+		if (!cut)
+			buf_str(&clip, "border-box");
 	}
-	if (any) {
+	if (any && mask) {
+		c->st->mask_image = text_in(c, image.p, image.n);
+		c->st->mask_place = text_in(c, place.p, place.n);
+		c->st->mask_sizes = text_in(c, size.p, size.n);
+		c->st->mask_repeats = text_in(c, repeat.p, repeat.n);
+		c->st->mask_clips = text_in(c, clip.p, clip.n);
+		c->st->mask_with = with;
+	} else if (any) {
 		c->st->bg_image = text_in(c, image.p, image.n);
 		c->st->bg_place = text_in(c, place.p, place.n);
 		c->st->bg_sizes = text_in(c, size.p, size.n);
@@ -1759,6 +1807,7 @@ call_background(struct ctx *c, const struct prop *p, struct span v)
 	buf_free(&place);
 	buf_free(&size);
 	buf_free(&repeat);
+	buf_free(&clip);
 	return true;
 }
 
@@ -2544,6 +2593,17 @@ static const struct prop props[] = {
 	TEXT("background-size", bg_sizes),
 	TEXT("background-repeat", bg_repeats),
 	PARTS("background", call_background, NULL),
+#define MASK(at) \
+	CALL(at "mask-image", mask_image, false, call_bg_image, NULL, false), \
+	TEXT(at "mask-position", mask_place), \
+	TEXT(at "mask-size", mask_sizes), \
+	TEXT(at "mask-repeat", mask_repeats), \
+	TEXT(at "mask-clip", mask_clips), \
+	TEXT(at "mask-composite", mask_with), \
+	PARTS(at "mask", call_background, NULL)
+	MASK(""),
+	MASK("-webkit-"),
+#undef MASK
 	CALL("box-shadow", shadow, false, call_shadow, NULL, false),
 	CALL("text-shadow", glow, true, call_shadow, NULL, false),
 	CALL("outline", outline_width, false, call_outline, NULL, false),
@@ -2605,6 +2665,18 @@ static const struct prop props[] = {
 	TEXT("counter-increment", count_add),
 	{ "fill", K_CALL, AT(svg_fill), true, NULL, call_svg, 0 },
 	{ "stroke", K_CALL, AT(svg_stroke), true, NULL, call_svg, 0 },
+#define MORE(name, i) \
+	{ name, K_CALL, AT(svg_more[i]), true, NULL, call_svg, 0 }
+	MORE("stroke-width", SVG_WIDTH),
+	MORE("fill-opacity", SVG_FILL_OPACITY),
+	MORE("stroke-opacity", SVG_STROKE_OPACITY),
+	MORE("fill-rule", SVG_FILL_RULE),
+	MORE("stroke-linecap", SVG_CAP),
+	MORE("stroke-linejoin", SVG_JOIN),
+	MORE("stroke-dasharray", SVG_DASH),
+	MORE("stroke-dashoffset", SVG_DASH_AT),
+	MORE("text-anchor", SVG_ANCHOR),
+#undef MORE
 	TEXT("grid-template-columns", grid_columns),
 	TEXT("grid-template-rows", grid_rows),
 	TEXT("grid-template-areas", grid_areas),
@@ -2780,6 +2852,14 @@ set_from(struct ctx *c, const struct prop *p, const struct style *from)
 			c->st->border_style[i] = from->border_style[i];
 			c->st->border_color[i] = from->border_color[i];
 		}
+	} else if (p->call == call_background && strstr(p->name, "mask") !=
+	    NULL) {
+		c->st->mask_image = from->mask_image;
+		c->st->mask_place = from->mask_place;
+		c->st->mask_sizes = from->mask_sizes;
+		c->st->mask_repeats = from->mask_repeats;
+		c->st->mask_clips = from->mask_clips;
+		c->st->mask_with = from->mask_with;
 	} else if (p->words == NULL && p->call != call_flex) {
 		c->st->bg = from->bg;
 		c->st->bg_image = from->bg_image;
@@ -3217,6 +3297,11 @@ old_ways(struct ctx *c, const struct node *n)
 	enum tag t = n->tag;
 	bool cell = t == TAG_td || t == TAG_th;
 
+	/* In a picture, things turn around its corner. */
+	if (n->space == SPACE_SVG && t != TAG_svg) {
+		c->st->origin_x = c->st->origin_y = px(0);
+		return;
+	}
 	if (n->nattrs == 0 && !cell && t != TAG_li)
 		return;
 	if (t == TAG_img || t == TAG_table || cell || t == TAG_video || t == TAG_iframe || t == TAG_hr || t == TAG_col ||
@@ -3560,6 +3645,12 @@ make(struct job *j, const struct node *n, const struct style *parent,
 		for (k = 0; k < nown; k++)
 			if (own[k].important)
 				apply(c, &own[k], early);
+		for (i = 0; i < nusual; i++)
+			for (k = 0; j->usual_found[i].pseudo == pseudo && k <
+			    j->usual_found[i].n; k++)
+				if (j->usual_found[i].decls[k].important)
+					apply(c, &j->usual_found[i].decls[k],
+					    early);
 		if (early && pseudo == 0 && n->tag == TAG_html) {
 			c->root_size = root_size = st->font_size;
 			last_around.dark = c->dark;
@@ -3999,6 +4090,14 @@ css_known(const char *name)
 	return css_property(copy) >= 0;
 }
 
+static const char *
+text_of(const struct prop *p, const struct style *st)
+{
+	return p->call == call_transform ? st->transform : p->kind == K_TEXT ||
+	    p->call == call_svg ?
+	    *(const char *const *)((const char *)st + p->at) : NULL;
+}
+
 bool
 css_value(const struct style *st, const char *name, float zoom,
     struct buf *b)
@@ -4094,6 +4193,34 @@ css_value(const struct style *st, const char *name, float zoom,
 		}
 		return true;
 	}
+	if (p->call == call_svg) {
+		const char *said = text_of(p, st);
+		uint32_t color;
+
+		if (said == NULL)
+			said = p->at == offsetof(struct style, svg_fill) ?
+			    "#000" : p->at == offsetof(struct style,
+			    svg_stroke) || strcmp(name, "stroke-dasharray") ==
+			    0 ? "none" : strcmp(name, "stroke-width") == 0 ?
+			    "1px" : strcmp(name, "stroke-dashoffset") == 0 ?
+			    "0px" : strcmp(name, "fill-rule") == 0 ?
+			    "nonzero" : strcmp(name, "stroke-linecap") == 0 ?
+			    "butt" : strcmp(name, "stroke-linejoin") == 0 ?
+			    "miter" : strcmp(name, "text-anchor") == 0 ?
+			    "start" : "1";
+		if (css_color_plain(span_of(said), &color))
+			color_say(b, st, color);
+		else if (same(said, "currentcolor"))
+			color_say(b, st, st->color);
+		else {
+			buf_str(b, said);
+			if ((strcmp(name, "stroke-width") == 0 || strcmp(name,
+			    "stroke-dashoffset") == 0) && is_digit(said[strlen(
+			    said) - 1]))
+				buf_str(b, "px");
+		}
+		return true;
+	}
 	if (p->call == call_font_size) {
 		number_say(b, st->font_size / zoom);
 		buf_str(b, "px");
@@ -4133,7 +4260,8 @@ css_value(const struct style *st, const char *name, float zoom,
 		    DECO_THROUGH ? "line-through" : st->deco & DECO_OVER ?
 		    "overline" : "none");
 	else if (p->call == call_bg_image)
-		buf_str(b, st->bg_image != NULL ? st->bg_image : "none");
+		buf_str(b, at != NULL && *(const char *const *)at != NULL ?
+		    *(const char *const *)at : "none");
 	else if (p->call == call_ratio) {
 		if (st->ratio > 0)
 			number_say(b, st->ratio);
@@ -4234,7 +4362,7 @@ css_moves(int i)
 {
 	const struct prop *p = &props[i];
 
-	return p->kind == K_LEN || p->kind == K_COLOR || p->kind == K_NUMBER ||
+	return p->call == call_svg || p->kind == K_LEN || p->kind == K_COLOR || p->kind == K_NUMBER ||
 	    p->kind == K_INT || p->call == call_font_size || p->call ==
 	    call_opacity || p->call == call_border_width || p->call ==
 	    call_line_height || p->call == call_z || p->call ==
@@ -4245,7 +4373,8 @@ css_moves(int i)
 	    p->at == offsetof(struct style, filter) || p->at == offsetof(struct
 	    style, clip_path) || p->at == offsetof(struct style, bg_place) ||
 	    p->at == offsetof(struct style, bg_sizes) || p->at == offsetof(
-	    struct style, grid_columns) || p->at == offsetof(struct style,
+	    struct style, mask_place) || p->at == offsetof(struct style,
+	    mask_sizes) || p->at == offsetof(struct style, grid_columns) || p->at == offsetof(struct style,
 	    grid_rows)));
 }
 
@@ -4254,6 +4383,8 @@ css_weight(int i)
 {
 	const struct prop *p = &props[i];
 
+	if (p->call == call_svg)
+		return 0;
 	if (p->handed_down && !(p->kind == K_COLOR && p->early) && p->at !=
 	    offsetof(struct style, visibility))
 		return 2;
@@ -4263,16 +4394,10 @@ css_weight(int i)
 	    (p->kind == K_TEXT && p->at != offsetof(struct style,
 	    grid_columns) && p->at != offsetof(struct style, grid_rows) &&
 	    p->at != offsetof(struct style, bg_place) && p->at != offsetof(
-	    struct style, bg_sizes)) || (p->at >= offsetof(struct style,
+	    struct style, bg_sizes) && p->at != offsetof(struct style,
+	    mask_place) && p->at != offsetof(struct style, mask_sizes)) || (p->at >= offsetof(struct style,
 	    radius) && p->at < offsetof(struct style, radius) + sizeof(((struct
 	    style *)0)->radius)) || p->handed_down ? 0 : 1;
-}
-
-static const char *
-text_of(const struct prop *p, const struct style *st)
-{
-	return p->call == call_transform ? st->transform : p->kind == K_TEXT ?
-	    *(const char *const *)((const char *)st + p->at) : NULL;
 }
 
 static uint32_t
@@ -4611,7 +4736,8 @@ mix(struct ctx *c, int i, const struct style *a, const struct style *b,
 	}
 	s = text_of(p, a);
 	u = text_of(p, b);
-	if ((p->kind != K_TEXT && p->call != call_transform) || (s == NULL &&
+	if ((p->kind != K_TEXT && p->call != call_transform && p->call !=
+	    call_svg) || (s == NULL &&
 	    u == NULL))
 		return false;
 	if (s == NULL)
@@ -4670,7 +4796,9 @@ css_mix(struct ctx *c, int i, const struct style *a, const struct style *b,
 		set_from(c, p, t < 0.5f ? a : b);
 	if (p->at == offsetof(struct style, bg_image) || p->at == offsetof(
 	    struct style, bg_place) || p->at == offsetof(struct style,
-	    bg_sizes))
+	    bg_sizes) || p->at == offsetof(struct style, mask_image) ||
+	    p->at == offsetof(struct style, mask_place) || p->at == offsetof(
+	    struct style, mask_sizes))
 		backs(c);
 }
 
@@ -4724,7 +4852,7 @@ css_settle(struct style *s)
 	if (s->turns)
 		s->move_x = s->move_y = px(0);
 	s->stacks = s->turns || s->transform != NULL || s->filter != NULL ||
-	    s->clip_path != NULL || s->opacity < 1 ||
+	    s->clip_path != NULL || s->mask_image != NULL || s->opacity < 1 ||
 	    names(s->isolation, "isolate") ||
 	    names(s->will_change, "transform opacity filter position top") ||
 	    names(s->contain, "strict content paint layout") ||

@@ -1,0 +1,14 @@
+<!doctype html><meta charset=utf-8><title>Pictures</title><!-- What scripts ask of an SVG picture, and what style sheets say in it: tests/svg.txt has what is right -->
+<style>.l{fill:none;stroke:var(--k);stroke-width:3}#g{--k:#0a7}.m{mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000,transparent);mask-composite:exclude}</style>
+<svg id=s width=200 height=100 viewBox="0 0 100 50"><g id=g transform="translate(10 5)"><path id=p class=l d="M0 0 L30 0 L30 40"/><circle id=c cx=50 cy=20 r=5 /></g><a id=a href="#x"><text id=t x=10 y=20>Hello</text></a></svg><div class=m id=d></div><pre id=out></pre><script>
+let n=0;const l=[],t=(k,f)=>{let v;try{v=JSON.stringify(f())}catch(e){v='throws '+e.name}l.push(++n+' '+k+': '+v)},r=b=>[b.x,b.y,b.width,b.height].map(v=>Math.round(v*100)/100),m=v=>[v.a,v.b,v.c,v.d,v.e,v.f];
+t('length',()=>p.getTotalLength());t('at',()=>[p.getPointAtLength(50).x,p.getPointAtLength(50).y]);
+t('box',()=>[r(p.getBBox()),r(g.getBBox())]);
+t('matrix',()=>{const b=s.getBoundingClientRect(),v=m(p.getScreenCTM());return [...v.slice(0,4),v[4]-b.left,v[5]-b.top]});
+t('ctm',()=>m(c.getCTM()));
+t('kinds',()=>[p instanceof SVGPathElement,p instanceof SVGGeometryElement,a instanceof SVGAElement,p instanceof SVGCircleElement]);
+t('lengths',()=>[c.r.baseVal.value,a.href.baseVal,g.transform.baseVal.numberOfItems]);
+t('names',()=>[String(p),document.getElementById('t').constructor.name]);
+t('point',()=>{const q=s.createSVGPoint(),b=s.getBoundingClientRect();q.x=b.left+20;q.y=b.top+10;const z=q.matrixTransform(s.getScreenCTM().inverse());return [z.x,z.y]});
+t('style',()=>[getComputedStyle(p).stroke,getComputedStyle(p).fill,getComputedStyle(p).strokeWidth,getComputedStyle(d).maskComposite.split(',')[0]]);
+document.getElementById('out').textContent=l.join('\n');</script>

@@ -1,7 +1,6 @@
 /* SPDX-License-Identifier: 0BSD */
 /* Fonts: the tables of OpenType that say how letters look, and WOFF and WOFF2,
- * which pack them. Letters made of cubic curves (CFF) aren't read, nor are the
- * hints for small sizes. */
+ * which pack them. Hints for small sizes aren't read. */
 #include "typeface.h"
 
 #include <math.h>
@@ -47,6 +46,7 @@ struct typeface {
 	size_t njoins, joins_room;
 	uint16_t *parts;
 	size_t nparts, parts_room;
+	struct cff *cff;		/* instead of what follows, or NULL */
 	struct glyph *glyph;
 	uint16_t *wide;
 	struct point *point;
@@ -736,12 +736,18 @@ read_tables(const struct tables *all)
 	f->glyph = xcalloc((size_t)f->count, sizeof(*f->glyph));
 	changed = false;
 	s = table(all, TAG('g', 'l', 'y', 'f'), &changed);
+	if (s.bad) {
+		s = table(all, TAG('C', 'F', 'F', ' '), NULL);
+		if (!s.bad)
+			f->cff = cff_read(s.p, (size_t)(s.end - s.p), f->count);
+		changed = false;
+	}
 	ok = map_find(f, table(all, TAG('c', 'm', 'a', 'p'), NULL)) &&
-	    (changed ? glyphs_unpack(f, s) : glyphs_read(f, all, wide)) &&
+	    (f->cff != NULL || (changed ? glyphs_unpack(f, s) : glyphs_read(f, all, wide))) &&
 	    f->up + f->down > 0 && f->up < 8 && f->down < 8 && f->down > -4;
 	if (ok)
 		joins_read(f, table(all, TAG('G', 'S', 'U', 'B'), NULL));
-	f->size = sizeof(*f) + f->joins_room * sizeof(*f->join) +
+	f->size = sizeof(*f) + cff_size(f->cff) + f->joins_room * sizeof(*f->join) +
 	    f->parts_room * sizeof(*f->parts) + (f->join_first != NULL ?
 	    (size_t)f->count * sizeof(*f->join_first) : 0) + f->map_n + (size_t)f->count * (sizeof(*f->wide) +
 	    sizeof(*f->glyph)) + f->points_room * sizeof(*f->point) +
@@ -872,6 +878,7 @@ typeface_read(const uint8_t *data, size_t n)
 		return read_woff(all);
 	case 0x00010000:
 	case TAG('t', 'r', 'u', 'e'):
+	case TAG('O', 'T', 'T', 'O'):
 		break;
 	default:
 		return NULL;
@@ -895,6 +902,7 @@ typeface_free(struct typeface *f)
 {
 	if (f == NULL)
 		return;
+	cff_free(f->cff);
 	free(f->glyph);
 	free(f->wide);
 	free(f->point);
@@ -1042,6 +1050,10 @@ outline(const struct typeface *f, int glyph, const float *m, struct shape *s,
 
 	if (glyph < 0 || glyph >= f->count || deep > DEEP_MOST || --*left < 0)
 		return;
+	if (f->cff != NULL) {
+		cff_shape(f->cff, glyph, m, s);
+		return;
+	}
 	g = &f->glyph[glyph];
 	if (g->made) {
 		for (i = 0; i < g->n; i++) {

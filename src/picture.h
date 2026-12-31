@@ -40,6 +40,9 @@ struct picture *webp_read(const uint8_t *data, size_t n);
  * that a <use> in it names, or NULL. */
 struct picture *svg_read(const char *data, size_t n, const char *extra,
     const char *other);
+/* Where the shapes in it are: x, y, w and h, how long their lines are together,
+ * and the place that's so far along them. False if there are none */
+bool svg_measure(const char *data, size_t n, float at, float out[7]);
 void svg_draw(struct svg *s, uint32_t *px, int w, int h, uint32_t color);
 void svg_free(struct svg *s);
 

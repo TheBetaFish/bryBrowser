@@ -280,6 +280,13 @@ size_class(uint8_t v)
 	    v < 240 ? 5 : v < 255 ? 6 : 7;
 }
 
+static int
+context(uint8_t mode, uint8_t p1, uint8_t p2)
+{
+	return mode == 0 ? p1 & 63 : mode == 1 ? p1 >> 2 : mode == 2 ?
+	    like_text(p1, p2) : size_class(p1) << 3 | size_class(p2);
+}
+
 enum { LETTERS, ORDERS, FAR };	/* literals, insert and copy, distances */
 
 struct kind {
@@ -344,6 +351,8 @@ struct work {
 	size_t ago[4];			/* the last distances */
 	int at;
 	bool holes;			/* a word wasn't known */
+	size_t hole;			/* where the last of them ends */
+	bool plain;			/* it ends with small letters */
 	struct kind k[3];
 	uint8_t modes[256], letters[256 * 64], far[256 * 4];
 };
@@ -358,67 +367,197 @@ static const struct word {
 	uint8_t n;
 	const char *text;
 } words[] = {
+	{4, 3, 4, "left"},
+	{4, 4, 4, "back"},
+	{4, 8, 4, "only"},
+	{4, 12, 4, "just"},
+	{4, 31, 4, "long"},
 	{4, 44, 4, "mark"},
 	{4, 53, 4, "case"},
 	{4, 85, 4, "plus"},
+	{4, 135, 4, "info"},
+	{4, 138, 4, "less"},
 	{4, 139, 4, "half"},
+	{4, 140, 4, "some"},
+	{4, 149, 4, "four"},
+	{4, 151, 4, "face"},
 	{4, 161, 4, "room"},
+	{4, 184, 4, "fall"},
+	{4, 187, 4, ".com"},
+	{4, 233, 4, "road"},
+	{4, 245, 4, "type"},
+	{4, 272, 4, "walk"},
+	{4, 281, 4, "tool"},
+	{4, 282, 4, "font"},
+	{4, 318, 4, "edge"},
 	{4, 329, 4, "zero"},
+	{4, 339, 4, "bold"},
 	{4, 346, 4, "init"},
+	{4, 354, 4, "knew"},
+	{4, 358, 4, "JSON"},
+	{4, 415, 4, "RSS\042"},
+	{4, 449, 4, "flat"},
+	{4, 451, 4, " && "},
+	{4, 478, 4, "&#82"},
+	{4, 481, 4, "000;"},
 	{4, 492, 4, "null"},
+	{4, 558, 4, "fail"},
+	{4, 573, 4, "<tr>"},
+	{4, 660, 4, "rent"},
 	{4, 678, 4, "999;"},
+	{4, 755, 4, "twin"},
+	{4, 767, 4, "salt"},
 	{4, 768, 4, "\015\012\011\011"},
 	{4, 794, 4, "2014"},
+	{4, 800, 4, "2020"},
+	{4, 801, 4, "2021"},
+	{4, 811, 4, "2031"},
 	{4, 819, 4, "2012"},
+	{4, 820, 4, "2011"},
 	{4, 822, 4, "2009"},
 	{4, 826, 4, "2005"},
+	{4, 830, 4, "2001"},
+	{4, 836, 4, "1995"},
+	{4, 844, 4, "1987"},
+	{4, 845, 4, "1986"},
+	{4, 856, 4, "1975"},
+	{4, 860, 4, "1971"},
+	{4, 862, 4, "1969"},
+	{4, 865, 4, "1966"},
+	{4, 867, 4, "1964"},
+	{4, 877, 4, "1954"},
+	{4, 1150, 5, "icon "},
+	{4, 1164, 5, "some "},
+	{4, 1723, 5, "000) "},
+	{4, 4378, 5, "Font "},
 	{4, 6188, 5, " mark"},
+	{4, 6425, 5, " tool"},
+	{4, 7030, 5, " 9999"},
+	{4, 9230, 4, "Free"},
+	{4, 9246, 4, "Word"},
+	{4, 9317, 4, "Uses"},
+	{4, 9551, 4, "Harm"},
 	{4, 9626, 4, "Loss"},
+	{4, 9950, 4, "I++)"},
+	{4, 10145, 4, "Mayo"},
+	{4, 15374, 6, " Free "},
+	{4, 15642, 6, " Font "},
+	{4, 20312, 5, "1975\042"},
 	{4, 20629, 5, "four."},
 	{4, 20809, 5, "zero."},
 	{4, 21310, 5, "2001."},
 	{4, 21311, 5, "2000."},
+	{4, 21312, 5, "1999."},
 	{4, 23296, 5, "\015\012\011\011\012"},
+	{4, 32812, 5, ".mark"},
 	{4, 32821, 5, ".case"},
 	{4, 32867, 5, ".logo"},
+	{4, 45058, 4, "LIFE"},
 	{4, 45068, 4, "JUST"},
+	{4, 45073, 4, "YEAR"},
 	{4, 45093, 4, "FULL"},
+	{4, 45102, 4, "UPON"},
+	{4, 45103, 4, "HIGH"},
+	{4, 45161, 4, "FOOD"},
 	{4, 45179, 4, "FEED"},
+	{4, 45186, 4, "DIED"},
+	{4, 45196, 4, "SOME"},
 	{4, 45217, 4, "ROOM"},
+	{4, 45257, 4, "ROLE"},
+	{4, 45291, 4, "FEEL"},
+	{4, 45304, 4, "MUST"},
 	{4, 45383, 4, "NONE"},
+	{4, 45393, 4, "CAME"},
 	{4, 45400, 4, "FILL"},
 	{4, 45408, 4, "ROLL"},
+	{4, 45422, 4, "COLD"},
+	{4, 45458, 4, "SPOT"},
 	{4, 45466, 4, "LOSS"},
+	{4, 45588, 4, "BEAR"},
+	{4, 45616, 4, "POLL"},
 	{4, 45619, 4, "GENE"},
 	{4, 45682, 4, "PARA"},
+	{4, 45775, 4, "DESK"},
+	{4, 45784, 4, "70PX"},
+	{4, 45945, 4, "ESTE"},
+	{4, 45967, 4, "DEBE"},
+	{4, 52777, 5, "T16::"},
+	{4, 78287, 5, "400,,"},
 	{4, 78664, 5, "1991,"},
+	{5, 12, 5, "music"},
+	{5, 20, 5, "house"},
 	{5, 46, 5, "space"},
 	{5, 75, 5, "below"},
+	{5, 92, 5, "range"},
 	{5, 135, 5, "three"},
+	{5, 168, 5, "north"},
+	{5, 273, 5, "quote"},
 	{5, 291, 5, "equal"},
 	{5, 298, 5, "eight"},
+	{5, 299, 5, "shift"},
 	{5, 358, 5, "seven"},
+	{5, 9543, 5, "Solid"},
 	{5, 12292, 4, "medi"},
 	{5, 12334, 4, "spac"},
+	{5, 12338, 4, "bloc"},
 	{5, 12369, 4, "pres"},
 	{5, 12423, 4, "thre"},
+	{5, 12519, 4, "migh"},
 	{5, 12549, 4, "fina"},
+	{5, 12626, 4, "//--"},
+	{5, 12747, 4, "spea"},
+	{5, 12762, 4, "...<"},
 	{5, 12828, 4, "ital"},
 	{5, 12876, 4, "beac"},
+	{5, 12880, 4, "--><"},
+	{5, 13017, 4, "MTop"},
+	{5, 13290, 4, "aque"},
 	{5, 32934, 6, ".super"},
+	{5, 45940, 5, "TRATA"},
 	{6, 13, 6, "medium"},
 	{6, 107, 6, "period"},
+	{6, 108, 6, "strong"},
+	{6, 215, 6, "single"},
 	{6, 237, 6, "divide"},
+	{6, 366, 6, "female"},
 	{6, 484, 6, "dollar"},
+	{6, 498, 6, "filled"},
+	{6, 31284, 8, " Brands "},
 	{6, 55550, 4, "pref"},
+	{6, 55970, 4, "\345\270\202\345"},
+	{6, 56000, 4, "\347\211\210\346"},
+	{6, 56082, 4, "\344\273\273\344"},
 	{6, 56907, 4, "\344\274\274\344"},
+	{6, 57150, 4, "\320\236\320\236"},
 	{6, 162220, 7, "Google."},
+	{7, 2, 7, "default"},
+	{7, 41, 7, "version"},
+	{7, 55, 7, "control"},
 	{7, 70, 7, "numbers"},
+	{7, 407, 7, "windows"},
 	{7, 443, 7, "greater"},
+	{7, 705, 7, "diamond"},
 	{7, 976, 7, "percent"},
 	{7, 1096, 7, "logical"},
+	{7, 2187, 8, "Version "},
+	{7, 12329, 8, " version"},
+	{7, 18599, 7, "Regular"},
+	{7, 25130, 6, "circle"},
 	{7, 41563, 8, "entered."},
+	{7, 47379, 4, "affa"},
+	{7, 47637, 4, "100,"},
+	{7, 47676, 4, "howe"},
+	{7, 47821, 4, "Prod"},
+	{7, 48069, 4, "set "},
+	{7, 48115, 4, "Betw"},
 	{7, 48599, 4, "ethi"},
+	{7, 48880, 4, "sole"},
+	{7, 55359, 5, "summa"},
+	{7, 56883, 5, "he we"},
+	{7, 61607, 8, " Regular"},
+	{7, 104489, 8, "version:"},
+	{7, 157835, 9, ".Version "},
+	{8, 30, 8, "question"},
 	{8, 167, 8, "currency"},
 	{8, 1003, 8, "\001\000\001\000\001\000\001\000"},
 	{8, 1004, 8, "\002\000\002\000\002\000\002\000"},
@@ -430,13 +569,16 @@ static const struct word {
 	{8, 1011, 8, "\027\026\025\024\023\022\021\020"},
 	{8, 1013, 8, "\037\036\035\034\033\032\031\030"},
 	{8, 1014, 8, "\377\377\377\377\000\000\000\000"},
+	{8, 1015, 8, "\000\000\000\000\377\377\377\377"},
 	{8, 1016, 8, "\001\000\000\000\002\000\000\000"},
 	{8, 1017, 8, "\002\000\000\000\001\000\000\000"},
 	{8, 1018, 8, "\001\000\000\000\003\000\000\000"},
 	{8, 1019, 8, "\377\377\000\001\000\000\000\001"},
 	{8, 1020, 8, "\000\000\377\377\000\001\000\000"},
+	{8, 1021, 8, "\000\010\000\010\000\010\000\010"},
 	{8, 1022, 8, "\000\000\000\001\000\002\000\003"},
 	{8, 1023, 8, "\000\004\000\005\000\006\000\007"},
+	{8, 2026, 9, "\000\000\000\000\000\000\000\000 "},
 	{8, 2036, 9, "\030\031\032\033\034\035\036\037 "},
 	{8, 7157, 9, "\040\037\036\035\034\033\032\031\030"},
 	{8, 12474, 7, "multipl"},
@@ -445,36 +587,59 @@ static const struct word {
 	{8, 13297, 7, "\017\016\015\014\013\012\011"},
 	{8, 13298, 7, "\020\021\022\023\024\025\026"},
 	{8, 13299, 7, "\027\026\025\024\023\022\021"},
+	{8, 13301, 7, "\037\036\035\034\033\032\031"},
 	{8, 13308, 7, "\000\000\377\377\000\001\000"},
 	{8, 13310, 7, "\000\000\000\001\000\002\000"},
 	{8, 13311, 7, "\000\004\000\005\000\006\000"},
 	{8, 23537, 9, "\017\016\015\014\013\012\011\010\012"},
 	{8, 23904, 5, "numer"},
+	{8, 24045, 5, "widge"},
 	{8, 24164, 5, "comma"},
 	{8, 24559, 5, "\007\006\005\004\003"},
 	{8, 24560, 5, "\010\011\012\013\014"},
 	{8, 24561, 5, "\017\016\015\014\013"},
 	{8, 24563, 5, "\027\026\025\024\023"},
 	{8, 24565, 5, "\037\036\035\034\033"},
+	{8, 24566, 5, "\377\377\377\377\000"},
 	{8, 24572, 5, "\000\000\377\377\000"},
+	{8, 27835, 6, "bullet"},
+	{8, 28655, 6, "\007\006\005\004\003\002"},
 	{8, 28657, 6, "\017\016\015\014\013\012"},
 	{8, 28659, 6, "\027\026\025\024\023\022"},
 	{8, 28661, 6, "\037\036\035\034\033\032"},
 	{8, 28663, 6, "\000\000\000\000\377\377"},
 	{8, 28671, 6, "\000\004\000\005\000\006"},
+	{8, 43068, 4, "beha"},
+	{8, 43332, 4, "/></"},
 	{8, 43351, 4, "stro"},
 	{8, 43372, 4, "flex"},
 	{8, 43410, 4, "illi"},
 	{8, 43503, 4, "thai"},
+	{8, 43622, 4, " num"},
+	{8, 43759, 4, "clie"},
 	{8, 44015, 4, "\007\006\005\004"},
 	{8, 44017, 4, "\017\016\015\014"},
 	{8, 44019, 4, "\027\026\025\024"},
+	{8, 44020, 4, "\030\031\032\033"},
 	{8, 44021, 4, "\037\036\035\034"},
 	{8, 78831, 9, "\007\006\005\004\003\002\001\000\054"},
 	{9, 24066, 6, "sectio"},
+	{9, 43426, 5, "franc"},
+	{9, 64764, 4, "frag"},
 	{10, 17, 10, "horizontal"},
 	{10, 57440, 4, "ling"},
+	{10, 57565, 4, "effi"},
+	{10, 57604, 4, "aggr"},
+	{10, 58371, 11, "Copyright ("},
+	{10, 68611, 12, ".Copyright ("},
 	{11, 49466, 4, "frac"},
+	{11, 49647, 4, "ideo"},
+	{11, 57621, 5, " and "},
+	{12, 43390, 8, "https://"},
+	{12, 49349, 5, "delib"},
+	{12, 60901, 4, "insu"},
+	{13, 3175, 14, " most popular "},
+	{13, 15629, 14, " Compatibility"},
 	{13, 21662, 9, "denominat"},
 	{13, 24586, 6, "circum"},
 	{13, 30629, 5, "resis"},
@@ -482,6 +647,7 @@ static const struct word {
 	{13, 32811, 4, "oppo"},
 	{13, 32816, 4, "comb"},
 	{13, 32825, 4, "subs"},
+	{13, 32957, 4, "and "},
 	{13, 33192, 4, "grav"},
 };
 
@@ -496,29 +662,77 @@ word_get(size_t len, size_t id, size_t *n)
 	return NULL;
 }
 
-/* How long a word of that list is that isn't here, or 0. The upper part of its
- * number says how it's changed; these ways turn up in fonts, too. */
+/* How many bits say which word of a length it is */
+static const uint8_t bits_of[25] = { 0, 0, 0, 0, 10, 10, 11, 11, 10, 10, 10, 10,
+    10, 9, 9, 8, 7, 7, 8, 7, 7, 6, 6, 5, 5 };
+
+/* How long a word of that list is that isn't here. The upper part of its number
+ * says how it's changed. */
 static size_t
 word_long(size_t len, size_t id)
 {
-	static const uint8_t bits_of[25] = { 0, 0, 0, 0, 10, 10, 11, 11, 10, 10,
-	    10, 10, 10, 9, 9, 8, 7, 7, 8, 7, 7, 6, 6, 5, 5 };
-	static const struct {
-		uint8_t way;
-		int8_t more;
-	} ways[] = { { 0, 0 }, { 1, 1 }, { 6, 1 }, { 9, 0 }, { 12, -1 },
-	    { 20, 1 }, { 22, 1 }, { 23, -3 }, { 27, -2 }, { 32, 1 }, { 42, -4 },
-	    { 44, 0 }, { 48, -7 }, { 56, -6 }, { 59, -8 },
-	    { 64, -9 }, { 76, 1 }, { 79, 1 } };
-	size_t i;
+	/* What is put before and after a word, less what's left out of it, for
+	 * each of the 121 ways to change one */
+	static const int8_t more[121] = {
+		0, 1, 2, -1, 1, 5, 1, 3, 4, 0, 5, -2, -1, 3, 2, 2, 4, 4, 3, 1,
+		1, 2, 1, -3, 1, 5, -3, -2, 3, 6, 1, 2, 1, 3, -4, 6, 1, 6, 4,
+		-5, -6, 5, -4, 6, 0, 4, 4, 4, -7, 3, 2, 1, 3, 3, -9, -7, -6,
+		1, 2, -8, 4, 3, 9, -5, -9, 3, 1, 2, 1, 2, 2, 2, 5, 13, 1, 7,
+		1, 2, 1, 1, 5, 3, 3, 2, 3, 1, 2, 1, 2, 2, 4, 3, 4, 5, 1, 4, 2,
+		2, 3, 1, 4, 1, 2, 2, 2, 2, 4, 2, 2, 2, 3, 3, 1, 1, 2, 2, 2, 3,
+		3, 3, 3
+	};
+	uint32_t way;
+	int n;
 
 	if (len < 4 || len > 24)
-		return 0;
-	for (i = 0; i < sizeof ways / sizeof *ways; i++)
-		if (ways[i].way == id >> bits_of[len] && (int)len +
-		    ways[i].more > 0)
-			return (size_t)((int)len + ways[i].more);
-	return 0;
+		return SIZE_MAX;
+	way = id >> bits_of[len];
+	if (way >= sizeof(more))
+		return SIZE_MAX;
+	n = (int)len + more[way];
+	return n > 0 ? (size_t)n : 0;
+}
+
+/* With these ways nothing is put after a word. */
+static bool
+ends_plain(size_t len, size_t id)
+{
+	switch (id >> bits_of[len]) {
+	case 0: case 3: case 6: case 9: case 11: case 12: case 23: case 26:
+	case 27: case 30: case 32: case 34: case 39: case 40: case 41: case 42:
+	case 48: case 56: case 63:
+		return true;
+	default:
+		return false;
+	}
+}
+
+/* Which code comes next depends on the last two letters. True if it's the same
+ * one whatever they were: it's not known after a hole. */
+static bool
+no_matter(const struct work *w, const struct kind *k, int from)
+{
+	const uint8_t *map = w->letters + k->now * 64;
+	int a, b, to = from, had = -1;
+
+	if (!w->plain) {
+		for (a = 1; a < 64; a++)
+			if (map[a] != map[0])
+				return false;
+		return true;
+	}
+	for (a = 'a'; a <= 'z'; a++)
+		for (b = 'a'; b <= (from < 0 ? 'z' : 'a'); b++) {
+			uint8_t p1 = (uint8_t)(from < 0 ? a : from), p2 =
+			    (uint8_t)(from < 0 ? b : a);
+
+			to = map[context(w->modes[k->now], p1, p2)];
+			if (had >= 0 && had != to)
+				return false;
+			had = to;
+		}
+	return true;
 }
 
 /* False: it's broken, or there's a word of that list. */
@@ -595,10 +809,10 @@ block_read(struct work *w, size_t len)
 			int near;
 
 			block_next(b, k);
-			near = w->modes[k->now] == 0 ? p1 & 63 :
-			    w->modes[k->now] == 1 ? p1 >> 2 : w->modes[k->now]
-			    == 2 ? like_text(p1, p2) : size_class(p1) << 3 |
-			    size_class(p2);
+			near = context(w->modes[k->now], p1, p2);
+			if (w->holes && out->n - w->hole < 2 && !no_matter(w,
+			    k, out->n == w->hole ? -1 : p1))
+				return false;	/* what follows is lost */
 			buf_char(out, (char)symbol(b, &k->code[w->letters[
 			    k->now * 64 + near]]));
 			if (b->over)
@@ -633,10 +847,11 @@ block_read(struct work *w, size_t len)
 			    << post) - 1)) + (size_t)direct + 1;
 		}
 		most = out->n < w->window ? out->n : w->window;
-		if (b->over || copy > end - out->n)
+		if (b->over)
 			return false;
 		if (far > most) {	/* farther back is that list */
-			static const char none[40];
+			static const char none[48];
+			bool hole = false;
 			size_t n;
 			const char *word = word_get(copy, far - most - 1, &n);
 
@@ -645,12 +860,19 @@ block_read(struct work *w, size_t len)
 				word = none;
 				n = word_long(copy, far - most - 1);
 				w->holes = true;
+				hole = true;
 			}
-			if (n == 0 || n > end - out->n)
+			if (n > end - out->n)
 				return false;
 			buf_add(out, word, n);
+			if (hole) {
+				w->hole = out->n;
+				w->plain = ends_plain(copy, far - most - 1);
+			}
 			continue;
 		}
+		if (copy > end - out->n)
+			return false;
 		if (code != 0)
 			w->ago[w->at++ & 3] = far;
 		while (copy-- > 0)

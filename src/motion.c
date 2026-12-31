@@ -852,6 +852,17 @@ motions_tick(struct motions *all, int64_t now, const struct surround *around,
 		    seen))
 			color_down(m->node, color, st->color, st->visibility !=
 			    seen, seen, st->visibility, colored, p);
+		if (m->pseudo == 0 && m->node->space == SPACE_SVG && colored !=
+		    NULL) {
+			struct node *n = m->node;
+
+			while (n->parent != NULL && n->parent->space ==
+			    SPACE_SVG)
+				n = n->parent;
+			if (n->tag == TAG_svg && n->pic_own && n->style !=
+			    NULL)
+				colored(p, n);
+		}
 	}
 	for (m = all->first; m != NULL; m = next) {
 		next = m->next;

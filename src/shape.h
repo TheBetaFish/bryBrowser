@@ -50,6 +50,10 @@ void shape_free(struct shape *s);
 void shape_turn(struct shape *s, const float *m);
 void shape_stroke(const struct shape *s, struct shape *out, float width,
     bool round_caps, bool square_caps, bool round_joins);
+/* Only parts of the lines: so long, a gap so long, and so on, from "at" on */
+void shape_dash(const struct shape *s, const float *dash, int n, float at,
+    struct shape *out);
+float shape_length(const struct shape *s);
 void shape_fill(struct image *im, const struct shape *s, bool evenodd,
     const struct fill *f, float opacity);
 

@@ -27,6 +27,8 @@ struct look {
 	float width, font_size;
 	bool evenodd, round_cap, square_cap, round_join, bold, mono, hidden;
 	char anchor;		/* s, m or e */
+	float dash[8], dash_at;
+	int ndash;
 	float m[6];
 };
 
@@ -40,6 +42,7 @@ struct op {
 	struct look look;
 	char *text;		/* instead of a shape */
 	float x, y, length;
+	float path_length;	/* what dashes are measured with */
 };
 
 struct stop {
@@ -397,6 +400,16 @@ say(struct look *l, struct span name, struct span v)
 		l->hidden = same_n(v.s, v.n, "hidden");
 	else if (IS("text-anchor"))
 		l->anchor = v.s[0];
+	else if (IS("stroke-dasharray")) {
+		l->ndash = v.n > 0 && *v.s != 'n' ? numbers(v, l->dash,
+		    COUNT(l->dash)) : 0;
+		n = 0;
+		for (int i = 0; i < l->ndash; i++)
+			n = l->dash[i] < 0 ? -1e9f : n + l->dash[i];
+		if (!(n > 0))
+			l->ndash = 0;
+	} else if (IS("stroke-dashoffset"))
+		l->dash_at = n;
 	else if (IS("font-weight"))
 		l->bold = same_n(v.s, v.n, "bold") || n >= 600;
 	else if (IS("font-family"))
@@ -482,7 +495,8 @@ say_rules(const struct reader *r, struct look *l, struct span want, char mark)
 static void
 look_read(const struct reader *r, const struct mark *t, struct look *l)
 {
-	struct span all, one;
+	struct span all, one, more = get(t, "-look");
+	float before = l->opacity;
 	int i;
 
 	for (i = 0; i < t->n; i++)
@@ -498,7 +512,20 @@ look_read(const struct reader *r, const struct mark *t, struct look *l)
 			say_rules(r, l, one, '#');
 	}
 	say_all(l, get(t, "style"));
-	turn(get(t, "transform"), l->m);
+	/* What the page says of it goes before all that. */
+	if (more.n > 9 && starts(more.s, "-opacity:")) {
+		l->opacity = before * strtof(more.s + 9, NULL);
+		one.s = memchr(more.s, ';', more.n);
+		more.n -= (size_t)(one.s + 1 - more.s);
+		more.s = one.s + 1;
+	}
+	if (more.n > 6 && starts(more.s, "-turn:")) {
+		one.s = memchr(more.s, ';', more.n);
+		turn((struct span){ more.s + 6, (size_t)(one.s - more.s) - 6 },
+		    l->m);
+	} else
+		turn(get(t, "transform"), l->m);
+	say_all(l, more);
 }
 
 static struct op *
@@ -992,9 +1019,13 @@ read_some(struct reader *r, const char *p, const char *end,
 				} else
 					buf_free(&b);
 			} else if (shape_read(s, t, &shape)) {
-				if (shape.n > 0)
-					op_add(s, l)->shape = shape;
-				else
+				if (shape.n > 0) {
+					struct op *o = op_add(s, l);
+
+					o->shape = shape;
+					o->path_length = size(t, "pathLength",
+					    0, 0);
+				} else
 					shape_free(&shape);
 			}
 		}
@@ -1042,6 +1073,75 @@ svg_read(const char *data, size_t n, const char *extra, const char *other)
 		return NULL;
 	}
 	return p;
+}
+
+bool
+svg_measure(const char *data, size_t n, float at, float out[7])
+{
+	struct picture *p = svg_read(data, n, NULL, NULL);
+	float r[4] = { 1e9f, 1e9f, -1e9f, -1e9f }, all = 0;
+	int i, k;
+
+	memset(out, 0, sizeof(*out) * 7);
+	for (i = 0; p != NULL && i < p->svg->nops; i++) {
+		const struct op *o = &p->svg->op[i];
+		const struct look *l = &o->look;
+
+		if (o->kind != OP_DRAW)
+			continue;
+		if (o->text != NULL) {
+			struct style st = { .font_size = l->font_size,
+			    .bold = l->bold, .mono = l->mono };
+			float w = font_width(o->text, (int)strlen(o->text),
+			    &st), x = o->x - (l->anchor == 'm' ? w / 2 :
+			    l->anchor == 'e' ? w : 0), y = o->y - l->font_size *
+			    0.9f;
+
+			for (k = 0; k < 4; k++) {
+				float a = x + (k & 1 ? w : 0), b = y + (k & 2 ?
+				    l->font_size * 1.2f : 0), c = l->m[0] * a +
+				    l->m[2] * b + l->m[4], d = l->m[1] * a +
+				    l->m[3] * b + l->m[5];
+
+				r[0] = fminf(r[0], c);
+				r[1] = fminf(r[1], d);
+				r[2] = fmaxf(r[2], c);
+				r[3] = fmaxf(r[3], d);
+			}
+			all += w;
+			continue;
+		}
+		shape_turn(&p->svg->op[i].shape, l->m);
+		for (k = 0; k < o->shape.n; k++) {
+			const struct corner *c = &o->shape.p[k];
+			float len = k == 0 || c->up ? 0 : hypotf(c->x - c[-1].x,
+			    c->y - c[-1].y);
+
+			r[0] = fminf(r[0], c->x);
+			r[1] = fminf(r[1], c->y);
+			r[2] = fmaxf(r[2], c->x);
+			r[3] = fmaxf(r[3], c->y);
+			if (all <= at) {
+				float t = len > 0 ? fminf(fmaxf((at - all) /
+				    len, 0), 1) : 1;
+
+				out[5] = c->x - (len > 0 ? (c->x - c[-1].x) *
+				    (1 - t) : 0);
+				out[6] = c->y - (len > 0 ? (c->y - c[-1].y) *
+				    (1 - t) : 0);
+			}
+			all += len;
+		}
+	}
+	picture_free(p);
+	if (r[2] < r[0])
+		return false;
+	out[0] = r[0];
+	out[1] = r[1];
+	out[2] = r[2] - r[0];
+	out[3] = r[3] - r[1];
+	out[4] = all;
+	return true;
 }
 
 void
@@ -1254,6 +1354,19 @@ mask_step(const struct op *o, struct image *im, struct layer *lay, int *nlays,
 	}
 }
 
+static void
+dash(const struct op *o, struct shape *out)
+{
+	float by = o->path_length > 0 ? shape_length(&o->shape) /
+	    o->path_length : 1, v[COUNT(o->look.dash)];
+	int i;
+
+	for (i = 0; i < o->look.ndash; i++)
+		v[i] = o->look.dash[i] * by;
+	if (by > 0)
+		shape_dash(&o->shape, v, i, o->look.dash_at * by, out);
+}
+
 void
 svg_draw(struct svg *s, uint32_t *px, int w, int h, uint32_t color)
 {
@@ -1310,8 +1423,14 @@ svg_draw(struct svg *s, uint32_t *px, int w, int h, uint32_t color)
 		op_fill(s, o, &im, &t, m, false, color);
 		shape_free(&t);
 		if (l->stroke.kind != PAINT_NONE && l->width > 0) {
-			shape_stroke(&o->shape, &t, l->width, l->round_cap,
-			    l->square_cap, l->round_join);
+			struct shape cut = { 0 };
+
+			if (l->ndash > 0)
+				dash(o, &cut);
+			shape_stroke(l->ndash > 0 ? &cut : &o->shape, &t,
+			    l->width, l->round_cap, l->square_cap,
+			    l->round_join);
+			shape_free(&cut);
 			/* A mirror turns all parts around alike. */
 			shape_turn(&t, m);
 			op_fill(s, o, &im, &t, m, true, color);

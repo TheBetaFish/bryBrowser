@@ -2027,6 +2027,62 @@ clip(struct sheet_of_paper *p, const struct bundle *g, const struct style *st)
 		}
 }
 
+/* mask: it can be seen where some pictures have something. */
+static void
+mask(struct sheet_of_paper *p, struct sight *s, const struct bundle *g,
+    const struct style *st)
+{
+	size_t size = (size_t)p->w * (size_t)p->h, k;
+	uint32_t *all = xcalloc(size, 4), *one = NULL;
+	const struct box *b = g->box;
+	float x = g->x - p->x, y = g->y - p->y, w = g->w, h = g->h;
+	bool out = st->mask_with != NULL && (starts(st->mask_with, "exclude") ||
+	    starts(st->mask_with, "xor")), both = st->mask_with != NULL &&
+	    (starts(st->mask_with, "intersect") || starts(st->mask_with,
+	    "source-in"));
+	int i, c;
+
+	for (i = st->nmask - 1; i >= 0; i--) {
+		const struct back *m = &st->mask[i];
+		struct image im = { all, p->w, p->h, p->w };
+		float in[4] = { 0 };
+		struct round r;
+
+		if (i < st->nmask - 1 && (out || both)) {
+			one = xcalloc(size, 4);
+			im.px = one;
+		}
+		for (c = 0; c < 4 && m->clip != W_border_box; c++)
+			in[c] = b->border[c] + (m->clip == W_content_box ?
+			    b->padding[c] : 0);
+		r = round_new(x + in[LEFT], y + in[TOP], w - in[LEFT] -
+		    in[RIGHT], h - in[TOP] - in[BOTTOM]);
+		for (c = 0; c < 4; c++)
+			r.r[c] = fmaxf(len_px(st->radius[c], fminf(w, h)) -
+			    fmaxf(in[c], in[(c + 3) % 4]), 0);
+		round_fit(&r);
+		back_draw(&im, s, st, m, &r, x, y, w, h, 1);
+		for (k = 0; one != NULL && k < size; k++) {
+			uint32_t u = all[k] >> 24, v = one[k] >> 24;
+
+			all[k] = (out ? (u * (255 - v) + v * (255 - u)) / 255 :
+			    u * v / 255) << 24;
+		}
+		free(one);
+		one = NULL;
+	}
+	for (k = 0; k < size; k++) {
+		uint32_t v = all[k] >> 24, o = 0;
+
+		if (p->px[k] == 0 || v == 255)
+			continue;
+		for (c = 0; v > 0 && c < 32; c += 8)
+			o |= ((p->px[k] >> c & 255) * v + 127) / 255 << c;
+		p->px[k] = o;
+	}
+	free(all);
+}
+
 /* Draw a group for itself. The part of the page that matters is given. */
 static struct sheet_of_paper *
 paper(struct sight *s, int item, const float *want)
@@ -2082,6 +2138,8 @@ paper(struct sight *s, int item, const float *want)
 		filter(p, st);
 	if (st->clip_path != NULL)
 		clip(p, g, st);
+	if (st->nmask > 0)
+		mask(p, s, g, st);
 	if (s->seen != NULL && p->holes.n == 0)
 		p->kept = seen_keep(s->seen, l->items[item].group, p->px, p->x,
 		    p->y, p->w, p->h);
@@ -2196,7 +2254,8 @@ group_draw(struct image *im, struct sight *s, int item)
 	if (paint_moved(g, ox, oy, &x, &y)) {
 		/* It's only somewhere else, by whole pixels. */
 		if (g->opacity > 0.998f && g->box->style->filter == NULL &&
-		    g->box->style->clip_path == NULL) {
+		    g->box->style->clip_path == NULL && g->box->style->nmask ==
+		    0) {
 			struct image part = { im->px + (size_t)lim.y0 *
 			    (size_t)im->stride + lim.x0, lim.x1 - lim.x0,
 			    lim.y1 - lim.y0, im->stride };

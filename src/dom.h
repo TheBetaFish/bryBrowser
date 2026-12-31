@@ -119,6 +119,9 @@ struct node *html_part(struct doc *d, const struct node *in, const char *text,
 struct node *html_other(struct doc *d, const char *text, size_t n);
 /* Back to text */
 void html_write(const struct node *n, struct buf *out, bool only_inside);
+/* With one more attribute, "-look", where "more" has something to say */
+void html_write_more(const struct node *n, struct buf *out, void (*more)(
+    const struct node *, struct buf *));
 void doc_free(struct doc *d);
 /* What it's written in, going by the header, a mark or a <meta>, as UTF-8 */
 char *html_utf8(const char *data, size_t n, const char *charset, size_t *len);

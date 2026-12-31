@@ -16,7 +16,7 @@ JS	= src/jsheap.o src/jsparse.o src/jscode.o src/jsrun.o src/jslib.o \
 OBJS	= src/base.o src/url.o src/inflate.o src/net.o src/shelf.o src/h2.o src/sock.o \
 	  src/tls.o src/cert.o \
 	  src/hash.o src/cipher.o src/public.o src/picture.o src/jpeg.o \
-	  src/webp.o src/shape.o src/svg.o src/brotli.o src/typeface.o src/letters.o src/html.o src/css.o src/style.o src/boxes.o \
+	  src/webp.o src/shape.o src/svg.o src/brotli.o src/typeface.o src/cff.o src/letters.o src/html.o src/css.o src/style.o src/boxes.o \
 	  src/layout.o src/lines.o src/flex.o src/grid.o src/table.o src/font.o \
 	  src/edit.o src/paint.o src/seen.o src/page.o src/choose.o src/jsdom.o src/world.o src/motion.o src/canvas.o \
 	  src/keeper.o src/wire.o src/cell.o src/cookies.o src/fetch.o \

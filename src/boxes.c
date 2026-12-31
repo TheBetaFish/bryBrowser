@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: 0BSD */
 /* From elements to boxes, from the CSS 2 specification and what came after it. */
 #include "layoutint.h"
+#include "cssint.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -396,7 +397,12 @@ generated(struct maker *m, struct node *n, const struct style *st,
 	counters(m, st, m->ncounts);
 	while (span_next(&all, &one, ' ')) {
 		if (*one.s == '"' || *one.s == '\'') {
-			char *s = css_string(one);
+			char *s;
+
+			/* After a slash is how to say it aloud. */
+			one.n = (size_t)(css_scan(one.s, one.s + one.n, "/") -
+			    one.s);
+			s = css_string(one);
 
 			buf_str(&b, s);
 			free(s);

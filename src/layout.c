@@ -702,6 +702,29 @@ box_layout(struct place *p, struct box *b, float space_w, float space_h,
 	button_center(b);
 }
 
+/* Now it's known what 100% is, for what's in it. */
+static void
+block_stretch(struct place *p, struct box *b)
+{
+	float h = b->h - box_extra_h(b), w = b->w - box_extra_w(b), more = 0;
+	struct box *k;
+
+	for (k = b->first; k != NULL; k = k->next) {
+		float x = k->x, y = k->y + more, was = k->h;
+
+		if (k->kind != BOX_THING && k->kind != BOX_INLINE && k->kind !=
+		    BOX_TEXT && !k->out && !k->in_line && !nobody(k) &&
+		    len_has_pct(k->style->height)) {
+			box_layout(p, k, w, h, k->w, box_limit_h(k, box_size_h(
+			    k, k->style->height, h), h), NULL, 0, 0);
+			more += k->h - was;
+			k->x = x;
+		}
+		if (!k->out)
+			k->y = y;
+	}
+}
+
 void
 box_stretch(struct place *p, struct box *b, float h)
 {
@@ -711,6 +734,8 @@ box_stretch(struct place *p, struct box *b, float h)
 	button_center(b);
 	if (b->kind == BOX_FLEX)
 		flex_stretch(p, b);
+	else if (b->kind == BOX_BLOCK && b->style->height.word != W_length)
+		block_stretch(p, b);
 }
 
 /* ---- What's placed by itself ---- */
@@ -1170,7 +1195,7 @@ makes_group(const struct box *b)
 
 	return !nobody(b) && b->kind != BOX_INLINE && b->kind != BOX_ROW &&
 	    b->kind != BOX_GROUP && (st->turns || st->filter != NULL ||
-	    st->clip_path != NULL || (st->opacity < 1 && has_look(st) &&
+	    st->clip_path != NULL || st->nmask > 0 || (st->opacity < 1 && has_look(st) &&
 	    b->first != NULL));
 }
 

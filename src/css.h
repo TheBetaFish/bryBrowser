@@ -87,7 +87,12 @@ struct back {			/* a picture in the background */
 	const char *image;	/* url(...) or some gradient */
 	struct len x, y, w, h;
 	uint8_t size, repeat;	/* W_cover and so on */
+	uint8_t clip;		/* of a mask: W_content_box and so on */
 };
+
+/* What there is for pictures inside, besides fill and stroke */
+enum { SVG_WIDTH, SVG_FILL_OPACITY, SVG_STROKE_OPACITY, SVG_FILL_RULE, SVG_CAP,
+    SVG_JOIN, SVG_DASH, SVG_DASH_AT, SVG_ANCHOR, SVG_MORE };
 
 struct shadows {		/* the first one is on top */
 	int n;
@@ -140,12 +145,18 @@ struct style {
 	const char *bg_image, *bg_place, *bg_sizes, *bg_repeats;	/* lists */
 	const struct back *back;	/* the same, ready to use; top first */
 	int nback;
+	/* mask: what of it can be seen */
+	const char *mask_image, *mask_place, *mask_sizes, *mask_repeats;
+	const char *mask_clips, *mask_with;
+	const struct back *mask;
+	int nmask;
 	const struct shadows *shadow, *glow;	/* the box's, the letters' */
 	const char *family;		/* or NULL */
 	const struct faces *faces;	/* from letters.h, or NULL */
 	const char *content;
 	const char *count_reset, *count_set, *count_add;
 	const char *svg_fill, *svg_stroke;	/* for pictures inside */
+	const char *svg_more[SVG_MORE];
 	const char *grid_columns, *grid_rows, *grid_areas;
 	const char *column_start, *column_end, *row_start, *row_end, *area;
 	const char *isolation, *will_change, *contain, *mixed, *cut;

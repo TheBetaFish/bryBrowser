@@ -400,6 +400,95 @@ node_called(struct doc *d, const char *id)
 	return NULL;
 }
 
+/* What the page's style sheets say of something in a picture, where it isn't
+ * the same as for what it's in */
+static float svg_zoom, svg_wide, svg_high;	/* the viewBox */
+
+static void
+svg_look(const struct node *n, struct buf *b)
+{
+	static const char *const names[] = { [SVG_WIDTH] = "stroke-width",
+	    [SVG_FILL_OPACITY] = "fill-opacity", [SVG_STROKE_OPACITY] =
+	    "stroke-opacity", [SVG_FILL_RULE] = "fill-rule", [SVG_CAP] =
+	    "stroke-linecap", [SVG_JOIN] = "stroke-linejoin", [SVG_DASH] =
+	    "stroke-dasharray", [SVG_DASH_AT] = "stroke-dashoffset",
+	    [SVG_ANCHOR] = "text-anchor" };
+	static const struct style none = { .opacity = 1 };
+	const struct style *st = n->style, *up;
+	bool top = n->tag == TAG_svg && (n->parent == NULL || n->parent->space
+	    != SPACE_SVG);
+	int i;
+
+	if (st == NULL || n->space != SPACE_SVG)
+		return;
+	up = top || n->parent == NULL || n->parent->style == NULL ? &none :
+	    n->parent->style;
+	/* These two have to come first. */
+	if (!top && st->opacity < 1)
+		buf_printf(b, "-opacity:%g;", (double)st->opacity);
+	if (!top && (st->turns || st->transform != NULL)) {
+		float m[6];
+
+		css_matrix(st, svg_wide * svg_zoom, svg_high * svg_zoom, m,
+		    NULL);
+		buf_printf(b, "-turn:matrix(%g %g %g %g %g %g);", (double)m[0],
+		    (double)m[1], (double)m[2], (double)m[3], (double)(m[4] /
+		    svg_zoom), (double)(m[5] / svg_zoom));
+	}
+	if (!top && st->display == W_none)
+		buf_str(b, "display:none;");
+	if (st->svg_fill != up->svg_fill && st->svg_fill != NULL)
+		buf_printf(b, "fill:%s;", st->svg_fill);
+	if (st->svg_stroke != up->svg_stroke && st->svg_stroke != NULL)
+		buf_printf(b, "stroke:%s;", st->svg_stroke);
+	for (i = 0; i < SVG_MORE; i++)
+		if (st->svg_more[i] != up->svg_more[i] && st->svg_more[i] !=
+		    NULL)
+			buf_printf(b, "%s:%s;", names[i], st->svg_more[i]);
+	if (top)
+		return;
+	if (st->color != up->color) {
+		buf_str(b, "color:");
+		color_say(b, st, st->color);
+		buf_char(b, ';');
+	}
+	if (st->font_size != up->font_size)
+		buf_printf(b, "font-size:%g;", (double)(st->font_size /
+		    svg_zoom));
+	if (st->weight != up->weight)
+		buf_printf(b, "font-weight:%d;", st->weight);
+	if (st->visibility != up->visibility)
+		buf_printf(b, "visibility:%s;", st->visibility == W_visible ?
+		    "visible" : "hidden");
+}
+
+/* The same for all that's in it, as a number. 0 if there's nothing to say */
+static uint32_t
+svg_looks(const struct node *n)
+{
+	const struct node *k;
+	struct buf b = { 0 };
+	uint32_t mix = 2166136261u, i = 0;
+	bool any = false;
+	size_t at;
+
+	for (k = n->first; k != NULL; k = node_next(k, n), i++) {
+		if (k->type != NODE_ELEMENT || k->style == NULL ||
+		    k->style == n->style)
+			continue;
+		b.n = 0;
+		svg_look(k, &b);
+		if (b.n == 0)
+			continue;
+		any = true;
+		mix = (mix ^ i) * 16777619u;
+		for (at = 0; at < b.n; at++)
+			mix = (mix ^ (uint8_t)b.p[at]) * 16777619u;
+	}
+	buf_free(&b);
+	return any ? mix | 1 : 0;
+}
+
 /* <use href="#plus"> and fill="url(#sky)" can mean something from another <svg>
  * of the page: what they need of it, one after the other */
 static void
@@ -443,7 +532,7 @@ svg_near(struct page *p, const struct node *n, struct buf *near)
 			continue;
 		had[nhad++] = it;
 		k = text == near->p;
-		html_write(it, near, false);
+		html_write_more(it, near, svg_look);
 		if (k) {
 			text = near->p;
 			len = near->n;
@@ -456,18 +545,30 @@ svg_near(struct page *p, const struct node *n, struct buf *near)
 static void
 svg_colors(struct page *p, struct node *n)
 {
-	const struct style *st = n->style;
+	const char *view = node_attr(n, "viewbox") != NULL ? node_attr(n,
+	    "viewbox") : node_attr(n, "viewBox");
 	const char *said = NULL;
 	struct picture *pic;
 	struct entry *e = n->pic_other != NULL ? entry_get(n->pic_other, WHAT_CSS) :
 	    NULL;
-	struct buf b = { 0 }, near = { 0 };
+	struct buf b = { 0 }, near = { 0 }, own = { 0 };
+	const char *text = n->text;
 	size_t end = n->text_len;
+	uint32_t looks;
 
-	if (st->svg_fill != NULL)
-		buf_printf(&b, "fill:%s;", st->svg_fill);
-	if (st->svg_stroke != NULL)
-		buf_printf(&b, "stroke:%s;", st->svg_stroke);
+	svg_zoom = p->zoom > 0 ? p->zoom : 1;
+	svg_wide = svg_high = 0;
+	if (view == NULL || sscanf(view, "%*f%*[ ,]%*f%*[ ,]%f%*[ ,]%f",
+	    &svg_wide, &svg_high) != 2) {
+		view = node_attr(n, "width");
+		svg_wide = view != NULL ? (float)atof(view) : 0;
+		view = node_attr(n, "height");
+		svg_high = view != NULL ? (float)atof(view) : 0;
+	}
+	svg_look(n, &b);
+	looks = svg_looks(n);
+	if (looks != 0)
+		buf_printf(&b, "-looks:%x;", (unsigned)looks);
 	/* Only so that it's made anew */
 	if (e != NULL && e->text != NULL && *e->text != '\0')
 		buf_str(&b, "-other:1;");
@@ -489,19 +590,31 @@ svg_colors(struct page *p, struct node *n)
 		buf_free(&near);
 		return;
 	}
+	if (looks != 0) {
+		html_write_more(n, &own, svg_look);
+		text = own.p;
+		end = own.n;
+	}
 	/* It's read as if it had been in there. */
-	while (near.n > 0 && end > 0 && !(n->text[--end] == '<' && starts(
-	    n->text + end, "</svg")))
-		;
-	if (near.n > 0 && end > 0) {
-		buf_add(&b, n->text, end);
-		buf_str(&b, "<defs>");
-		buf_add(&b, near.p, near.n);
-		buf_str(&b, "</defs></svg>");
+	if (near.n > 0) {
+		size_t all = end;
+
+		while (end > 0 && !(text[--end] == '<' && starts(text + end,
+		    "</svg")))
+			;
+		if (end > 0) {
+			buf_add(&b, text, end);
+			buf_str(&b, "<defs>");
+			buf_add(&b, near.p, near.n);
+			buf_str(&b, "</defs></svg>");
+			text = b.p;
+			all = b.n;
+		}
+		end = all;
 	}
 	buf_free(&near);
-	pic = svg_read(b.n > 0 ? b.p : n->text, b.n > 0 ? b.n : n->text_len,
-	    said, e != NULL ? e->text : NULL);
+	pic = svg_read(text, end, said, e != NULL ? e->text : NULL);
+	buf_free(&own);
 	buf_free(&b);
 	if (pic != NULL) {
 		picture_free(n->pic);
@@ -1154,8 +1267,9 @@ background_want(struct page *p, const struct style *st)
 {
 	int i;
 
-	for (i = 0; st != NULL && i < st->nback; i++) {
-		const char *image = st->back[i].image;
+	for (i = 0; st != NULL && i < st->nback + st->nmask; i++) {
+		const char *image = i < st->nback ? st->back[i].image :
+		    st->mask[i - st->nback].image;
 		char *url = image != NULL ? css_url((struct span){ image,
 		    strlen(image) }) : NULL;
 

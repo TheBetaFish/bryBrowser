@@ -105,6 +105,7 @@ some_node(struct page *p)
 static const char *const looks[] = {
 	"background: #cfe", "color: red", "background: linear-gradient(red, "
 	"blue)", "border-radius: 20px; background: gold", "opacity: 0.5",
+	"mask: linear-gradient(90deg, #000, transparent)",
 	"transform: translate(7.4px, 3px)", "transform: rotate(4deg)",
 	"box-shadow: 4px 6px 12px #0008", "filter: blur(2px)", "overflow: auto;"
 	"height: 90px; background: #eef", "outline: 3px solid green",

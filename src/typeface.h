@@ -30,6 +30,13 @@ void typeface_high(const struct typeface *f, float *up, float *down,
 void typeface_shape(const struct typeface *f, int glyph, float size, float x,
     float y, struct shape *s);
 
+/* From cff.c: letters of cubic curves. m is like that of shape_turn. */
+struct cff *cff_read(const uint8_t *data, size_t n, int count);
+void cff_free(struct cff *c);
+size_t cff_size(const struct cff *c);
+void cff_shape(const struct cff *c, int glyph, const float *m,
+    struct shape *s);
+
 /* From brotli.c: what could be read is in out, even if it returns false. */
 bool brotli(const uint8_t *in, size_t n, struct buf *out, size_t most);
 

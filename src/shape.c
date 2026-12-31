@@ -308,6 +308,67 @@ dot(struct shape *out, float x, float y, float r)
 	part(out, c, 24);
 }
 
+float
+shape_length(const struct shape *s)
+{
+	float all = 0;
+	int i;
+
+	for (i = 1; i < s->n; i++)
+		if (!s->p[i].up)
+			all += hypotf(s->p[i].x - s->p[i - 1].x, s->p[i].y -
+			    s->p[i - 1].y);
+	return all;
+}
+
+void
+shape_dash(const struct shape *s, const float *dash, int n, float at,
+    struct shape *out)
+{
+	float all = 0, left;
+	int i, k, first;
+	bool on;
+
+	for (i = 0; i < n; i++)
+		all += dash[i];
+	/* With an odd number of them, gaps and lines change places. */
+	at = fmodf(at, all * (float)(1 + n % 2));
+	at += at < 0 ? all * (float)(1 + n % 2) : 0;
+	for (first = 0; at >= dash[first % n] && at > 0; first++)
+		at -= dash[first % n];
+	k = first;
+	left = dash[k % n] - at;
+	on = k % 2 == 0;
+	for (i = 0; i < s->n; i++) {
+		const struct corner *b = &s->p[i], *a = b - 1;
+		float len, done = 0;
+
+		if (b->up) {
+			k = first;
+			left = dash[k % n] - at;
+			on = k % 2 == 0;
+			if (on)
+				shape_move(out, b->x, b->y);
+			continue;
+		}
+		len = hypotf(b->x - a->x, b->y - a->y);
+		while (len - done > left && out->n < 200000) {
+			float t = (done += left) / len, x = a->x + (b->x - a->x)
+			    * t, y = a->y + (b->y - a->y) * t;
+
+			if (on)
+				shape_line(out, x, y);
+			else
+				shape_move(out, x, y);
+			on = !on;
+			left = dash[++k % n];
+		}
+		left -= len - done;
+		if (on)
+			shape_line(out, b->x, b->y);
+	}
+}
+
 void
 shape_stroke(const struct shape *s, struct shape *out, float width,
     bool round_caps, bool square_caps, bool round_joins)

@@ -152,8 +152,9 @@ style_key(struct seen *s, const struct sight *q, const struct style *st)
 	if (s->style[at].st == st)
 		return s->style[at].key;
 	h = stir_bytes(h, st, offsetof(struct style, transform));
-	for (i = 0; i < st->nback; i++) {
-		const struct back *k = &st->back[i];
+	for (i = 0; i < st->nback + st->nmask; i++) {
+		const struct back *k = i < st->nback ? &st->back[i] :
+		    &st->mask[i - st->nback];
 		struct span v;
 		char *url;
 
@@ -161,7 +162,8 @@ style_key(struct seen *s, const struct sight *q, const struct style *st)
 			continue;
 		h = stir_text(h, k->image);
 		h = stir_bytes(h, &k->x, sizeof(k->x) * 4);
-		h = stir(h, (uint64_t)k->size << 8 | k->repeat);
+		h = stir(h, (uint64_t)k->clip << 16 | (uint64_t)k->size << 8 |
+		    k->repeat);
 		v = (struct span){ k->image, strlen(k->image) };
 		url = css_url(v);
 		if (url != NULL)
@@ -338,6 +340,9 @@ group_key(struct seen *s, const struct sight *q, int item)
 	h = stir_text(stir_text(h, g->box->style->filter),
 	    g->box->style->clip_path);
 	h = stir(h, g->box->style->color);
+	if (g->box->style->nmask > 0)
+		h = stir_text(stir(h, style_key(s, q, g->box->style)),
+		    g->box->style->mask_with);
 	h = stir_far(stir_far(h, g->w), g->h);
 	s->group[id].key = was == odd ? h : 0;
 	s->group[id].x = g->x;
@@ -392,7 +397,7 @@ marks_make(struct seen *s, const struct sight *q, int from, int to, float x,
 				continue;
 			}
 			if (st->filter == NULL && st->clip_path == NULL &&
-			    paint_moved(g, ox, oy, &mx, &my)) {
+			    st->nmask == 0 && paint_moved(g, ox, oy, &mx, &my)) {
 				/* What's in it is where it seems to be. */
 				marks_make(s, q, i + 1, end, mx, my, c, stir(
 				    stir_real(with + 1, g->opacity), 9));

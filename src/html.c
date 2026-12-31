@@ -1729,9 +1729,13 @@ is_raw(const struct node *n)
 	    TAG_noscript || n->tag == TAG_plaintext);
 }
 
+/* Has something to say in one more attribute, or NULL */
+static void (*write_more)(const struct node *, struct buf *);
+
 static void
 write_begin(const struct node *n, struct buf *b)
 {
+	struct buf more = { 0 };
 	int i;
 
 	switch (n->type) {
@@ -1757,6 +1761,14 @@ write_begin(const struct node *n, struct buf *b)
 			    n->attrs[i].value), true);
 			buf_char(b, '"');
 		}
+		if (write_more != NULL)
+			write_more(n, &more);
+		if (more.n > 0) {
+			buf_str(b, " -look=\"");
+			write_text(b, more.p, more.n, true);
+			buf_char(b, '"');
+		}
+		buf_free(&more);
 		buf_char(b, '>');
 		if (n->inside != NULL)
 			html_write(n->inside, b, true);
@@ -1808,6 +1820,15 @@ html_write(const struct node *n, struct buf *b, bool only_inside)
 	}
 	if (!only_inside)
 		write_end(n, b);
+}
+
+void
+html_write_more(const struct node *n, struct buf *b, void (*more)(
+    const struct node *, struct buf *))
+{
+	write_more = more;
+	html_write(n, b, false);
+	write_more = NULL;
 }
 
 void
