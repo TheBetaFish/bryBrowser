@@ -44,14 +44,23 @@ all: bryBrowser
 # The window
 UI	= src/main.o src/strip.o src/offer.o src/panel.o
 
-bryBrowser: $(OBJS) $(UI) $(BDELIB)
+bryBrowser: src/bde.ok $(OBJS) $(UI) $(BDELIB)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $(UI) $(OBJS) $(LIBS)
 
 .SUFFIXES: .c .o
 .c.o:
 	$(CC) $(FLAGS) -c -o $@ $<
 
-$(OBJS) $(UI): $(HDRS) src/ui.h
+# All of it's built anew when there's another BDE.
+$(OBJS) $(UI): $(HDRS) src/ui.h $(BDEINC)/bde.h
+
+# An old BDE would only give errors that nobody understands.
+src/bde.ok: $(BDEINC)/bde.h
+	@grep -q 'round;' $(BDEINC)/bde.h || { echo; echo "The BDE in" \
+	    "$(BDEINC) is too old for bryBrowser. Update BDE there first:"; \
+	    echo "    make install PREFIX=$(PREFIX)"; echo "in its folder."; \
+	    echo; exit 1; } >&2
+	@touch $@
 
 # A script as a piece of text in C, without the space in front of its lines
 src/web.h: src/web.js
@@ -172,6 +181,6 @@ install: bryBrowser
 	    $(DESTDIR)$(PREFIX)/share/bde/apps/
 
 clean:
-	rm -f bryBrowser $(OBJS) $(UI) src/web.h
+	rm -f bryBrowser $(OBJS) $(UI) src/web.h src/bde.ok
 
 .PHONY: all check install clean
