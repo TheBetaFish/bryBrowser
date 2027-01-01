@@ -229,7 +229,7 @@ static void
 down_open(const struct down *d)
 {
 	static const char *const ours[] = { ".html", ".htm", ".txt", ".png",
-	    ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".bmp", ".ico", ".webm",
+	    ".jpg", ".jpeg", ".gif", ".webp", ".avif", ".svg", ".bmp", ".ico", ".webm",
 	    ".mp3", ".m4a", ".ogg", ".opus", ".flac", ".wav", ".mp4", ".xml",
 	    ".json", ".css", ".js" };
 	const char *end = strrchr(d->name, '.'), *home = getenv("HOME");

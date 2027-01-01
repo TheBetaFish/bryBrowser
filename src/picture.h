@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: 0BSD */
-/* Pictures: PNG, JPEG, GIF, WebP, BMP, ICO and SVG. */
+/* Pictures: PNG, JPEG, GIF, WebP, AVIF, BMP, ICO and SVG. */
 #ifndef PICTURE_H
 #define PICTURE_H
 
@@ -41,6 +41,8 @@ struct picture *png_read(const uint8_t *data, size_t n);
 struct picture *jpeg_read(const uint8_t *data, size_t n);
 struct picture *gif_read(const uint8_t *data, size_t n);
 struct picture *webp_read(const uint8_t *data, size_t n);
+bool avif_is(const uint8_t *data, size_t n);
+struct picture *avif_read(const uint8_t *data, size_t n);
 struct picture *bmp_read(const uint8_t *data, size_t n);
 struct picture *ico_read(const uint8_t *data, size_t n);
 /* extra: more for the style of its root, or NULL. other: the text of a file

@@ -272,6 +272,7 @@ void page_scroll_in(struct page *p, struct node *n, float x, float y);
 void page_details(struct page *p, struct node *n, bool open);
 void page_attr(struct page *p, struct node *n, const char *name,
     const char *was);			/* an attribute is different */
+void page_source(struct page *p, struct node *n);
 void page_nodes(struct page *p, struct node *in);	/* new from HTML */
 void page_sheet(struct page *p, struct node *n);	/* <style>, <link> */
 void page_sheet_text(struct page *p, struct node *n, const char *text);

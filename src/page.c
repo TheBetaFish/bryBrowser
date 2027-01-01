@@ -668,6 +668,41 @@ svg_colors(struct page *p, struct node *n)
 	n->pic_said = said;
 }
 
+/* In a <picture>, the first of its sources that fits comes before the image
+ * itself: it can be of a newer kind, or meant for small windows. */
+static const char *
+source_for(struct page *p, const struct node *img)
+{
+	static const char *const known[] = { "image/png", "image/jpeg",
+	    "image/gif", "image/webp", "image/avif", "image/svg+xml",
+	    "image/bmp", "image/x-icon" };
+	struct surround around = { p->wide, p->h, p->zoom, about.dark,
+	    about.print };
+	const struct node *n = img->parent;
+	const char *type, *media, *v;
+	int i;
+
+	/* What was just read from HTML isn't where it belongs yet. */
+	if (n == NULL || (n->tag != TAG_picture && n->type != NODE_FRAGMENT))
+		return NULL;
+	for (n = n->first; n != NULL && n != img; n = n->next) {
+		if (n->type != NODE_ELEMENT || n->tag != TAG_source ||
+		    (v = node_attr(n, "srcset")) == NULL || *v == '\0')
+			continue;
+		if ((type = node_attr(n, "type")) != NULL && *type != '\0') {
+			for (i = 0; i < COUNT(known) && !starts(type,
+			    known[i]); i++)
+				;
+			if (i == COUNT(known))
+				continue;
+		}
+		media = node_attr(n, "media");
+		if (media == NULL || css_media(media, &around))
+			return v;
+	}
+	return NULL;
+}
+
 static void
 picture_want(struct page *p, struct node *n)
 {
@@ -676,8 +711,10 @@ picture_want(struct page *p, struct node *n)
 	char *url = NULL, *link = NULL;
 	struct entry *e;
 
+	if (n->tag == TAG_img && (v = source_for(p, n)) != NULL)
+		src = link = srcset(v);
 	/* Many pages leave the real address for a script to put in. */
-	if (!film && (src == NULL || *src == '\0' || starts(src,
+	else if (!film && (src == NULL || *src == '\0' || starts(src,
 	    "data:image/gif") || starts(src, "data:image/svg"))) {
 		static const char *const later[] = { "data-src",
 		    "data-lazy-src", "data-original", "data-srcset" };
@@ -2435,6 +2472,34 @@ page_details(struct page *p, struct node *n, bool open)
 		}
 }
 
+/* Something in a <picture> is new: another source can be the one that fits. */
+void
+page_source(struct page *p, struct node *n)
+{
+	struct node *k = n->parent;
+	const char *v;
+	char *link, *url;
+
+	if (k == NULL || k->tag != TAG_picture)
+		return;
+	for (k = k->first; k != NULL; k = k->next) {
+		if (k->type != NODE_ELEMENT || k->tag != TAG_img || (v =
+		    source_for(p, k)) == NULL || (link = srcset(v)) == NULL)
+			continue;
+		url = url_join(p->doc->base, link);
+		free(link);
+		if (url != NULL && (k->pic_url == NULL || strcmp(url,
+		    k->pic_url) != 0)) {
+			k->pic = NULL;
+			k->pic_url = NULL;
+			k->pic_failed = false;
+			picture_want(p, k);
+			p->need_layout = true;
+		}
+		free(url);
+	}
+}
+
 void
 page_attr(struct page *p, struct node *n, const char *name, const char *was)
 {
@@ -2453,6 +2518,9 @@ page_attr(struct page *p, struct node *n, const char *name, const char *was)
 			if (v != NULL)
 				picture_want(p, n);
 		}
+		break;
+	case TAG_source:
+		page_source(p, n);
 		break;
 	case TAG_video:
 		/* Until there's a picture of the film itself */

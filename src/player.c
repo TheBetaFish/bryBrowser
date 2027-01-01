@@ -324,6 +324,7 @@ source_pick(struct player *p, struct source *s)
 			continue;
 		for (i = 0; i < s->box->ntracks; i++)
 			if (s->box->tracks[i].kind != 0 &&
+			    !s->box->tracks[i].aside &&
 			    s->box->tracks[i].film == (which == FILM))
 				break;
 		if (i == s->box->ntracks)
@@ -714,7 +715,8 @@ film_step(struct player *p)
 
 	if (set) {
 		film_free(p->film);
-		p->film = film_new(v.set->kind);
+		p->film = film_new(v.set->kind, v.set->head,
+		    v.set->n);
 	}
 	good = p->film != NULL && film_read(p->film, v.p->data, v.p->n, &f);
 	if (good && paint) {

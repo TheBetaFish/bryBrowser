@@ -55,6 +55,8 @@ picture_decode(const uint8_t *data, size_t n)
 	if (n > 20 && memcmp(data, "RIFF", 4) == 0 && memcmp(data + 8, "WEBP",
 	    4) == 0)
 		return webp_read(data, n);
+	if (avif_is(data, n))
+		return avif_read(data, n);
 	if (n > 26 && memcmp(data, "BM", 2) == 0)
 		return bmp_read(data, n);
 	if (n > 22 && memcmp(data, "\0\0\1\0", 4) == 0)

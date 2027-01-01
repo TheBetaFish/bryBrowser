@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: 0BSD */
 #include "cell.h"
+#include "crew.h"
 #include "fence.h"
 #include "keeper.h"
 
@@ -212,6 +213,7 @@ cell_lock(int wire)
 	struct rlimit none = { 0, 0 };
 	cap_rights_t r;
 
+	crew_look();
 	cap_rights_init(&r, CAP_READ, CAP_WRITE, CAP_EVENT);
 	if (cap_rights_limit(wire, &r) != 0 && errno != ENOSYS)
 		return false;
@@ -274,6 +276,7 @@ cell_lock(int wire)
 	int n = 0, i;
 
 	(void)wire;
+	crew_look();
 #define DO(code, k) f[n++] = (struct sock_filter)BPF_STMT(code, k)
 #define IF(k, yes, no) f[n++] = (struct sock_filter)BPF_JUMP(BPF_JMP | \
     BPF_JEQ | BPF_K, k, yes, no)

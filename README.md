@@ -29,9 +29,9 @@ It isn't built on WebKit, Chromium or Firefox. All of this is its own code:
   for other parts of pages
 - layout: blocks, lines, floats, tables, flexbox, grid, things placed freely, and
   things that stick
-- pictures: PNG, JPEG, GIF, WebP, BMP, ICO and SVG, moving ones too
-- films and sound: WebM, MP4, Ogg, MP3, AAC, FLAC and WAV files with VP8, VP9,
-  Opus, Vorbis, MP3, AAC, FLAC or plain sound in them, on pages, from scripts that load
+- pictures: PNG, JPEG, GIF, WebP, AVIF, BMP, ICO and SVG, moving ones too
+- films and sound: WebM, MP4, Ogg, MP3, AAC, FLAC and WAV files with AV1, VP8,
+  VP9, Opus, Vorbis, MP3, AAC, FLAC or plain sound in them, on pages, from scripts that load
   them in parts, and opened directly
 - Web Audio, for games and instruments: all of its nodes, its timelines, worklets,
   and sound made without playing it
@@ -198,7 +198,8 @@ gone when you close it. The sites and your network still see that you were there
   weight. Text in those, and where pages ask for a font of the computer, is in
   BDE's typeface.
 - H.264, which most MP4 files have: of those only the sound is played. Of the AAC
-  for low bitrates (HE-AAC), the highest notes are missing. AV1 and AVIF.
+  for low bitrates (HE-AAC), the highest notes are missing. Films and
+  AVIF pictures with more colors or brightness than usual (HDR) look a bit pale.
 - Frames can talk to each other, but not reach into each other, even if they're
   from the same site. *Back* doesn't go back in a frame, only in the whole page.
 - For scripts: WebGL, copy-protected films, microphones and cameras, and service

@@ -16,12 +16,13 @@ JS	= src/jsheap.o src/jsparse.o src/jscode.o src/jsrun.o src/jslib.o \
 # Films and sound
 MEDIA	= src/box.o src/webm.o src/mp4.o src/sound.o src/wave.o src/flac.o \
 	  src/mp3.o src/vorbis.o src/opus.o src/silk.o src/celt.o src/aac.o \
-	  src/film.o src/vp8.o src/vp9.o src/vp9pix.o src/player.o src/tone.o \
+	  src/film.o src/av1.o src/av1read.o src/av1move.o \
+	  src/av1make.o src/av1tx.o src/av1after.o src/av1grain.o src/crew.o src/vp8.o src/vp9.o src/vp9pix.o src/player.o src/tone.o \
 	  src/spectrum.o src/graph.o src/sounds.o src/soundfile.o src/speaker.o
 OBJS	= src/base.o src/url.o src/inflate.o src/net.o src/shelf.o src/h2.o src/h3.o src/quic.o src/qpack.o src/lane.o src/sock.o \
 	  src/tls.o src/cert.o \
 	  src/hash.o src/cipher.o src/public.o src/picture.o src/jpeg.o \
-	  src/webp.o src/bmp.o src/shape.o src/blend.o src/svg.o src/effect.o src/brotli.o src/typeface.o src/cff.o src/letters.o src/html.o src/css.o src/style.o src/boxes.o \
+	  src/webp.o src/avif.o src/bmp.o src/shape.o src/blend.o src/svg.o src/effect.o src/brotli.o src/typeface.o src/cff.o src/letters.o src/html.o src/css.o src/style.o src/boxes.o \
 	  src/layout.o src/lines.o src/flex.o src/columns.o src/grid.o src/table.o src/font.o \
 	  src/edit.o src/paint.o src/seen.o src/page.o src/scroll.o src/choose.o src/jsdom.o src/world.o src/motion.o src/canvas.o src/jsmedia.o src/jsaudio.o \
 	  src/keeper.o src/hands.o src/fence.o src/wire.o src/cell.o src/cookies.o src/fetch.o \
@@ -33,7 +34,7 @@ HDRS	= src/base.h src/blend.h src/cert.h src/colors.h src/crypto.h src/css.h src
 	  src/canvas.h src/choose.h src/jsdom.h src/motion.h src/web.h src/world.h src/wire.h src/cell.h src/zone.h \
 	  src/cookies.h src/fetch.h src/recall.h src/ads.h src/logins.h src/pack.h src/pdf.h src/print.h src/own.h src/tab.h src/downs.h src/view.h \
 	  src/kin.h src/vault.h src/inner.h src/netint.h src/sock.h \
-	  src/bools.h src/box.h src/film.h src/filmint.h src/mp3tab.h src/aactab.h \
+	  src/bools.h src/box.h src/film.h src/filmint.h src/crew.h src/av1int.h src/av1pix.h src/av1tab.h src/av1maketab.h src/av1turn.h src/mp3tab.h src/aactab.h \
 	  src/opus.h src/opustab.h src/sound.h src/vp9tab.h src/player.h src/tone.h \
 	  src/speaker.h src/jsmedia.h src/jsaudio.h src/graph.h src/graphint.h \
 	  src/spectrum.h src/soundfile.h
@@ -91,8 +92,8 @@ tests/try: tests/crypto.c src/hash.o src/cipher.o src/public.o
 tests/js: tests/js.c $(JS) src/base.o
 	$(CC) $(FLAGS) -Isrc -o $@ tests/js.c $(JS) src/base.o -lm
 
-tests/lock: tests/lock.c src/cell.o src/wire.o src/keeper.o src/hands.o src/fence.o src/base.o src/url.o
-	$(CC) $(FLAGS) -o $@ tests/lock.c src/cell.o src/wire.o src/keeper.o src/hands.o src/fence.o \
+tests/lock: tests/lock.c src/crew.o src/cell.o src/wire.o src/keeper.o src/hands.o src/fence.o src/base.o src/url.o
+	$(CC) $(FLAGS) -o $@ tests/lock.c src/crew.o src/cell.o src/wire.o src/keeper.o src/hands.o src/fence.o \
 	    src/base.o src/url.o -lpthread
 
 tests/fence/try: tests/fence.c $(OBJS)
@@ -133,7 +134,7 @@ fuzztab: tests/fuzztab.c $(HDRS)
 # And films and sound: ./fuzzfilm 1 1000 FILE...
 fuzzfilm: tests/fuzzfilm.c $(HDRS)
 	$(CC) $(FLAGS) -fsanitize=address,undefined -o $@ tests/fuzzfilm.c \
-	    $(MEDIA:.o=.c) src/base.c -lm
+	    $(MEDIA:.o=.c) src/base.c -lm -lpthread
 
 # make fuzzplay && ./fuzzplay 1 60 FILE...
 SAN	= address,undefined

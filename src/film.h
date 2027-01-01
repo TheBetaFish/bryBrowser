@@ -5,7 +5,7 @@
 
 #include "base.h"
 
-enum { FILM_NONE, FILM_VP8, FILM_VP9 };
+enum { FILM_NONE, FILM_VP8, FILM_VP9, FILM_AV1 };
 #define FILM_SIDE 8192
 
 /* A picture as films have it: how bright, and two for the color, which are
@@ -13,16 +13,20 @@ enum { FILM_NONE, FILM_VP8, FILM_VP9 };
 struct frame {
 	int w, h;
 	int sx, sy;		/* 1: color is only there for each second one */
-	int bits;		/* 8; with more, each sample has two bytes */
+	int bits;		/* of each sample */
 	int space;		/* 1: as for HD (BT.709), 2: BT.2020, 3: it's
 				 * RGB, else BT.601 */
 	bool full;		/* 0 to 255, not 16 to 235 */
-	uint8_t *y, *u, *v;
-	int ys, uvs;		/* bytes from one line to the next */
+	bool middle;		/* the color is from between its pixels, not
+				 * from where the left ones are */
+	uint8_t *y, *u, *v;	/* or deep, if it has two bytes for each */
+	const uint16_t *deep[3];	/* the last two are NULL: it's gray */
+	int ys, uvs;		/* samples from one line to the next */
 };
 
 struct film;
-struct film *film_new(int kind);
+/* head: what the file says before the first one */
+struct film *film_new(int kind, const uint8_t *head, size_t n);
 /* One packet. True if there's a picture to show, which stays until the next
  * packet comes. */
 bool film_read(struct film *f, const uint8_t *data, size_t n,
@@ -41,5 +45,10 @@ struct vp9;
 struct vp9 *vp9_new(void);
 bool vp9_read(struct vp9 *v, const uint8_t *data, size_t n, struct frame *out);
 void vp9_free(struct vp9 *v);
+
+struct av1;
+struct av1 *av1_new(void);
+bool av1_read(struct av1 *v, const uint8_t *data, size_t n, struct frame *out);
+void av1_free(struct av1 *v);
 
 #endif

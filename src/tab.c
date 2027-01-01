@@ -620,7 +620,8 @@ page_given_data(const char *url, const struct buf *data)
 	r->type = xstrdup(dot == NULL ? "text/plain" : starts(dot, ".htm") ||
 	    same(dot, ".xhtml") ? "text/html" : same(dot, ".png") || same(dot,
 	    ".jpg") || same(dot, ".jpeg") || same(dot, ".gif") || same(dot,
-	    ".svg") || same(dot, ".webp") ? "image/any" : "text/plain");
+	    ".svg") || same(dot, ".webp") || same(dot, ".avif") ?
+	    "image/any" : "text/plain");
 	buf_add(&r->data, data->p, data->n);
 	return r;
 }

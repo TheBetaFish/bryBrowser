@@ -11,21 +11,28 @@ struct film {
 	int kind;
 	struct vp8 *vp8;
 	struct vp9 *vp9;
+	struct av1 *av1;
 };
 
 struct film *
-film_new(int kind)
+film_new(int kind, const uint8_t *head, size_t n)
 {
 	struct film *f;
+	struct frame none;
 
-	if (kind != FILM_VP8 && kind != FILM_VP9)
+	if (kind != FILM_VP8 && kind != FILM_VP9 && kind != FILM_AV1)
 		return NULL;
 	f = xcalloc(1, sizeof *f);
 	f->kind = kind;
 	if (kind == FILM_VP8)
 		f->vp8 = vp8_new();
-	else
+	else if (kind == FILM_VP9)
 		f->vp9 = vp9_new();
+	else {
+		f->av1 = av1_new();
+		if (n > 4)
+			av1_read(f->av1, head + 4, n - 4, &none);
+	}
 	return f;
 }
 
@@ -33,7 +40,8 @@ bool
 film_read(struct film *f, const uint8_t *data, size_t n, struct frame *out)
 {
 	return f->kind == FILM_VP8 ? vp8_read(f->vp8, data, n, out) :
-	    vp9_read(f->vp9, data, n, out);
+	    f->kind == FILM_VP9 ? vp9_read(f->vp9, data, n, out) :
+	    av1_read(f->av1, data, n, out);
 }
 
 void
@@ -43,8 +51,10 @@ film_free(struct film *f)
 		return;
 	if (f->kind == FILM_VP8)
 		vp8_free(f->vp8);
-	else
+	else if (f->kind == FILM_VP9)
 		vp9_free(f->vp9);
+	else
+		av1_free(f->av1);
 	free(f);
 }
 
@@ -353,12 +363,99 @@ widen(uint8_t *to, const uint8_t *from, int n)
 	to[2 * i] = to[2 * i + 1] = from[i];
 }
 
+/* The same from between four pixels: three parts of the nearest row and column,
+ * one of the others */
+static void
+widen_middle(uint8_t *to, const uint8_t *from, const uint8_t *other, int n)
+{
+	int i, was = 3 * from[0] + other[0], is = was, next;
+
+	for (i = 0; i < n; i++, was = is, is = next) {
+		next = i + 1 < n ? 3 * from[i + 1] + other[i + 1] : is;
+		to[2 * i] = (uint8_t)((3 * is + was + 8) >> 4);
+		to[2 * i + 1] = (uint8_t)((3 * is + next + 8) >> 4);
+	}
+}
+
+/* From samples of two bytes to those of one */
+static void
+shallow(uint8_t *to, const uint16_t *from, int n, int bits, bool full)
+{
+	int i, most = (1 << bits) - 1, up = bits - 8, v;
+
+	if (bits == 8)
+		for (i = 0; i < n; i++)
+			to[i] = (uint8_t)from[i];
+	else if (full)
+		for (i = 0; i < n; i++)
+			to[i] = (uint8_t)((from[i] * 255 + most / 2) / most);
+	else
+		for (i = 0; i < n; i++) {
+			v = (from[i] + (1 << up >> 1)) >> up;
+			to[i] = (uint8_t)(v > 255 ? 255 : v);
+		}
+}
+
+static void
+deep_paint(const struct frame *f, uint32_t *px)
+{
+	struct mix m = mix_for(f);
+	int cw = (f->w + f->sx) >> f->sx, ch = (f->h + f->sy) >> f->sy, x, y, i;
+	size_t room = (size_t)f->w + 16;
+	uint8_t *mem = xmalloc(room * 7), *l = mem, *c[2], *u, *v;
+	const uint16_t *at;
+
+	memset(mem, 128, room * 7);
+	for (y = 0; y < f->h; y++, px += f->w) {
+		int cy = y >> f->sy, other = cy;
+
+		shallow(l, f->deep[0] + y * (ptrdiff_t)f->ys, f->w, f->bits,
+		    f->full);
+		if (f->sy && f->middle)
+			other = y & 1 ? (cy + 1 < ch ? cy + 1 : cy) : cy > 0 ?
+			    cy - 1 : 0;
+		for (i = 0; i < 2 && f->deep[1] != NULL; i++) {
+			c[i] = mem + (size_t)(1 + i) * room;
+			if ((y & f->sy) != 0 && !f->middle)
+				continue;
+			at = f->deep[1 + i] + cy * (ptrdiff_t)f->uvs;
+			u = f->sx ? mem + 3 * room : c[i];
+			shallow(u, at, cw, f->bits, f->full);
+			if (!f->sx)
+				continue;
+			if (!f->middle) {
+				widen(c[i], u, cw);
+				continue;
+			}
+			v = mem + 4 * room;
+			shallow(v, f->deep[1 + i] + other * (ptrdiff_t)f->uvs,
+			    cw, f->bits, f->full);
+			widen_middle(c[i], u, v, cw);
+		}
+		u = mem + room;
+		v = u + room;
+		if (f->space == 3)
+			for (x = 0; x < f->w; x++)
+				px[x] = 0xff000000 | (uint32_t)v[x] << 16 |
+				    (uint32_t)l[x] << 8 | u[x];
+		else
+			row_paint(px, l, u, v, f->w, &m);
+	}
+	free(mem);
+}
+
 void
 frame_paint(const struct frame *f, uint32_t *px)
 {
 	struct mix m = mix_for(f);
 	int cw = (f->w + f->sx) >> f->sx, y, x;
-	uint8_t *wide = xmalloc((size_t)(cw + 8) * 4), *u, *v;
+	uint8_t *wide, *u, *v;
+
+	if (f->deep[0] != NULL) {
+		deep_paint(f, px);
+		return;
+	}
+	wide = xmalloc((size_t)(cw + 8) * 4);
 
 	for (y = 0; y < f->h; y++, px += f->w) {
 		const uint8_t *l = f->y + y * (ptrdiff_t)f->ys;

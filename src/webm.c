@@ -191,7 +191,7 @@ track_read(struct box *b, struct piece_of all)
 	    && codec.p[i] < 127; i++)
 		t->name[i] = (char)codec.p[i];
 	t->kind = name_is(&codec, "V_VP8") ? FILM_VP8 : name_is(&codec,
-	    "V_VP9") ? FILM_VP9 : name_is(&codec, "A_OPUS") ? SOUND_OPUS :
+	    "V_VP9") ? FILM_VP9 : name_is(&codec, "V_AV1") ? FILM_AV1 : name_is(&codec, "A_OPUS") ? SOUND_OPUS :
 	    name_is(&codec, "A_VORBIS") ? SOUND_VORBIS : name_is(&codec,
 	    "A_FLAC") ? SOUND_FLAC : name_is(&codec, "A_MPEG/L3") ? SOUND_MP3 :
 	    name_is(&codec, "A_AAC") ? SOUND_AAC : strncmp(t->name, "A_PCM",

@@ -10,6 +10,15 @@
 #include "../src/sound.h"
 
 static unsigned long long state;
+
+/* Nothing is played here. */
+int hands_speaker(void);
+int
+hands_speaker(void)
+{
+	return -1;
+}
+
 static struct box *b;
 static struct sound *sounds[TRACKS_MOST];
 static struct film *films[TRACKS_MOST];
@@ -66,7 +75,8 @@ got(void *who, int track, struct packet *p)
 	}
 	if (t->film) {
 		if (films[track] == NULL)
-			films[track] = film_new(t->kind);
+			films[track] = film_new(t->kind, (const uint8_t *)
+			    t->head.p, t->head.n);
 		film_key(t->kind, data, n);
 		if (films[track] != NULL && film_read(films[track], data, n,
 		    &f) && f.w * (long)f.h < 2000000 && roll(4) == 0) {

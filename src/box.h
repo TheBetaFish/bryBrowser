@@ -23,7 +23,7 @@ struct packet {
 
 struct track {
 	int id;
-	bool film;
+	bool film, aside;	/* aside: only how opaque the film is */
 	int kind;		/* SOUND_... or FILM_..., or 0: not known */
 	char name[24];		/* what the file calls that */
 	int pcm, rate, channels, w, h;

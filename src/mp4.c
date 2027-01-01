@@ -101,7 +101,13 @@ entry_read(struct track *t, const struct atom *e, bool film)
 		t->w = e->p[24] << 8 | e->p[25];
 		t->h = e->p[26] << 8 | e->p[27];
 		t->kind = e->name == NAME('v', 'p', '0', '8') ? FILM_VP8 :
-		    e->name == NAME('v', 'p', '0', '9') ? FILM_VP9 : 0;
+		    e->name == NAME('v', 'p', '0', '9') ? FILM_VP9 :
+		    e->name == NAME('a', 'v', '0', '1') ? FILM_AV1 : 0;
+		EACH(a, e->p + from, e->n - from)
+		if (a.name == NAME('a', 'v', '1', 'C')) {
+			t->head.n = 0;
+			buf_add(&t->head, a.p, a.n);
+		}
 		return;
 	}
 	version = e->p[8] << 8 | e->p[9];
@@ -298,8 +304,12 @@ track_read(struct box *b, const struct atom *all, uint32_t scale)
 					    20 : 12));
 				else if (e.name == NAME('h', 'd', 'l', 'r') &&
 				    e.n >= 12) {
-					film = big32(e.p + 8) == NAME('v', 'i',
-					    'd', 'e');
+					t->aside = big32(e.p + 8) == NAME('a',
+					    'u', 'x', 'v');
+					film = t->aside || big32(e.p + 8) ==
+					    NAME('v', 'i', 'd', 'e') ||
+					    big32(e.p + 8) == NAME('p', 'i',
+					    'c', 't');
 					sound = big32(e.p + 8) == NAME('s',
 					    'o', 'u', 'n');
 				} else if (e.name == NAME('m', 'i', 'n', 'f') &&

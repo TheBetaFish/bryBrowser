@@ -2573,8 +2573,8 @@ class MediaError {
 numbers(MediaError, { MEDIA_ERR_ABORTED: 1, MEDIA_ERR_NETWORK: 2,
 	MEDIA_ERR_DECODE: 3, MEDIA_ERR_SRC_NOT_SUPPORTED: 4 });
 
-const inWebM = /^(vp8(\.0)?|vp9(\.0)?|vp09\.0[01]\.\d\d\.08.*|opus|vorbis)$/i,
-	inMp4 = /^(vp09\.0[01]\.\d\d\.08.*|opus|flac|mp3|mp4a\.(6b|69|34|67|40\.(0?2|0?5|29)))$/i,
+const inWebM = /^(vp8(\.0)?|vp9(\.0)?|vp09\.0[01]\.\d\d\.08.*|av01\.[012]\.\d\d[mh]\.(08|10|12)(?!\.\d\.\d{3}\.\d\d\.1[68]).*|opus|vorbis)$/i,
+	inMp4 = /^(vp09\.0[01]\.\d\d\.08.*|av01\.[012]\.\d\d[mh]\.(08|10|12)(?!\.\d\.\d{3}\.\d\d\.1[68]).*|opus|flac|mp3|mp4a\.(6b|69|34|67|40\.(0?2|0?5|29)))$/i,
 	inOgg = /^(opus|vorbis|flac)$/i, inAac = /^(aac|mp4a\.(67|40\.(0?2|0?5|29)))$/i;
 const FILES = { 'video/webm': inWebM, 'audio/webm': inWebM, 'video/mp4': inMp4,
 	'audio/mp4': inMp4, 'audio/x-m4a': inMp4, 'audio/aac': inAac,

@@ -6,8 +6,17 @@
 #include <stdlib.h>
 
 #include "../src/box.h"
+#include "../src/crew.h"
 #include "../src/film.h"
 #include "../src/sound.h"
+
+/* Nothing is played here. */
+int hands_speaker(void);
+int
+hands_speaker(void)
+{
+	return -1;
+}
 
 static struct box *b;
 static struct sound *sound;
@@ -24,12 +33,23 @@ rows(const uint8_t *p, int step, size_t n, int h)
 	}
 }
 
+/* With two bytes for each, though one can be enough */
+static void
+deep(const uint16_t *p, int step, int w, int h, size_t one)
+{
+	int x;
+
+	for (; h > 0; h--, p += step)
+		for (x = 0; x < w; x++)
+			fwrite(&p[x], one, 1, stdout);
+}
+
 static void
 got(void *who, int track, struct packet *p)
 {
 	struct track *t = &b->tracks[track];
 	struct frame f;
-	int n, skip;
+	int n, skip, i;
 
 	(void)who;
 	if (what == 'l')
@@ -60,11 +80,20 @@ got(void *who, int track, struct packet *p)
 		}
 	} else if (what != 'l' && track == which) {
 		if (film == NULL)
-			film = film_new(t->kind);
+			film = film_new(t->kind, (const uint8_t *)
+			    t->head.p, t->head.n);
 		if (film != NULL && film_read(film, p->data, p->n, &f)) {
 			size_t one = f.bits > 8 ? 2 : 1;
 
 			frames++;
+			if (f.deep[0] != NULL) {
+				for (i = 0; i < 3 && f.deep[i] != NULL; i++)
+					deep(f.deep[i], i ? f.uvs : f.ys, i ?
+					    (f.w + f.sx) >> f.sx : f.w, i ? (f.h
+					    + f.sy) >> f.sy : f.h, one);
+				free(p);
+				return;
+			}
 			rows(f.y, f.ys, (size_t)f.w * one, f.h);
 			rows(f.u, f.uvs, (size_t)((f.w + f.sx) >> f.sx) * one,
 			    (f.h + f.sy) >> f.sy);
@@ -87,6 +116,7 @@ main(int argc, char **argv)
 
 	if (f == NULL)
 		return 2;
+	crew_look();
 	while ((n = fread(room, 1, sizeof(room), f)) > 0)
 		buf_add(&all, room, n);
 	fclose(f);

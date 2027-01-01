@@ -860,8 +860,9 @@ ask_once(struct request *r, const char *url, bool post, bool fresh,
 	buf_printf(&ask, "\r\nUser-Agent: %s\r\nAccept: ", compat_for(r->top !=
 	    NULL ? r->top : r->what != 0 && r->referrer != NULL ? r->referrer :
 	    url) ? NET_COMPAT : NET_AGENT);
-	buf_str(&ask, r->method != NULL ? "*/*" : r->picture ? "image/webp,image/png,image/jpeg,"
-	    "image/gif,image/svg+xml,*/*;q=0.1" : r->what != 0 ?
+	buf_str(&ask, r->method != NULL ? "*/*" : r->picture ? "image/avif,"
+	    "image/webp,image/png,image/jpeg,image/gif,image/svg+xml,*/*;q=0.1" :
+	    r->what != 0 ?
 	    "text/css,*/*;q=0.5" :
 	    "text/html,application/xhtml+xml,*/*;q=0.8");
 	buf_str(&ask, "\r\nAccept-Language: en;q=0.9,*;q=0.5\r\n"
@@ -1188,6 +1189,7 @@ type_by_name(const char *path)
 		{ ".png", "image/png" }, { ".jpg", "image/jpeg" },
 		{ ".jpeg", "image/jpeg" }, { ".gif", "image/gif" },
 		{ ".svg", "image/svg+xml" }, { ".webp", "image/webp" },
+		{ ".avif", "image/avif" },
 		{ ".webm", "video/webm" }, { ".mkv", "video/x-matroska" },
 		{ ".mp4", "video/mp4" }, { ".m4v", "video/mp4" },
 		{ ".m4a", "audio/mp4" }, { ".aac", "audio/aac" }, { ".mp3", "audio/mpeg" },

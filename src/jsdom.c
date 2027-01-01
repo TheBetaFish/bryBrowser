@@ -255,7 +255,13 @@ came_in(struct world *w, struct node *top, struct news *s)
 		case TAG_iframe:
 			inner_node(w->p, n);
 			break;
-		case TAG_video: case TAG_audio: case TAG_source:
+		case TAG_img:
+			page_source(w->p, n);
+			break;
+		case TAG_source:
+			page_source(w->p, n);
+			/* FALLTHROUGH */
+		case TAG_video: case TAG_audio:
 			if (n->space == SPACE_HTML)
 				came_note(J, &s->films, w, n);
 			break;
