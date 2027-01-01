@@ -8,7 +8,7 @@
 #include "base.h"
 
 enum { SOUND_NONE, SOUND_PCM, SOUND_MP3, SOUND_FLAC, SOUND_VORBIS,
-    SOUND_OPUS };
+    SOUND_OPUS, SOUND_AAC };
 #define SOUND_CHANNELS 8
 
 /* Of samples as they are */
@@ -31,7 +31,7 @@ struct sound {
 };
 
 /* The head is what a file says once: it's needed for Vorbis (its three
- * packets with their lengths, see sound_heads()), Opus and FLAC. NULL if it
+ * packets with their lengths, see sound_heads()), Opus, FLAC and AAC. NULL if it
  * can't be played. */
 struct sound *sound_new(int kind, int pcm, int rate, int channels,
     const uint8_t *head, size_t n);
@@ -70,6 +70,15 @@ void vorbis_free(void *own);
 /* How many moments this packet adds after one with before (0: the first).
  * It's put there for the next one. */
 int vorbis_long(void *own, const uint8_t *data, size_t n, int *before);
+
+/* The head is what an MP4 file says of it. */
+void *aac_new(struct sound *s, const uint8_t *head, size_t n);
+int aac_read(struct sound *s, const uint8_t *data, size_t n);
+void aac_reset(void *own);
+void aac_free(void *own);
+/* How long the frame is that begins here, or 0; how much of that is its own
+ * head, and the one for aac_new() */
+int aac_head(const uint8_t *p, size_t n, int *head, uint8_t about[2]);
 
 void *opus_new(struct sound *s, const uint8_t *head, size_t n);
 int opus_read(struct sound *s, const uint8_t *data, size_t n);

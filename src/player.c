@@ -1322,6 +1322,24 @@ umost(uint64_t a, uint64_t b)
 	return a > b ? a : b;
 }
 
+/* What people call it */
+static const char *
+dark_name(const char *s)
+{
+	static const struct { const char *is, *name; } all[] = {
+		{ "avc", "H.264" }, { "V_MPEG4/ISO/AVC", "H.264" },
+		{ "hvc", "H.265" }, { "hev", "H.265" },
+		{ "V_MPEGH/ISO/HEVC", "H.265" }, { "av01", "AV1" },
+		{ "V_AV1", "AV1" },
+	};
+	int i;
+
+	for (i = 0; i < COUNT(all); i++)
+		if (strncmp(s, all[i].is, strlen(all[i].is)) == 0)
+			return all[i].name;
+	return "a kind";
+}
+
 bool
 player_work(struct player *p, struct playing *now, int64_t *next)
 {
@@ -1329,7 +1347,7 @@ player_work(struct player *p, struct playing *now, int64_t *next)
 	bool film_ok, sound_ok, all, runs, changed;
 	int64_t wait = 100000, w, waits;
 	double c, end;
-	int i;
+	int i, k;
 
 	pthread_mutex_lock(&p->lock);
 	c = clock_now(p);
@@ -1360,6 +1378,12 @@ player_work(struct player *p, struct playing *now, int64_t *next)
 		if (p->src[i].set[FILM] != NULL && now->w == 0) {
 			now->w = p->src[i].set[FILM]->w;
 			now->h = p->src[i].set[FILM]->h;
+		}
+		for (k = 0; k < p->src[i].box->ntracks && !now->film; k++) {
+			const struct track *t = &p->src[i].box->tracks[k];
+
+			if (t->film && t->kind == 0)
+				now->dark = dark_name(t->name);
 		}
 	}
 	if (p->length >= 0)

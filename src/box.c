@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: 0BSD */
 /* What's the same for all files with sound and films, and the simple ones: Ogg
- * (written from RFC 3533 and RFC 7845), FLAC (RFC 9639), MP3 and WAV. */
+ * (written from RFC 3533 and RFC 7845), FLAC (RFC 9639), MP3, AAC and WAV. */
 #include "box.h"
 #include "film.h"
 #include "sound.h"
@@ -27,6 +27,7 @@ int
 box_kind(const uint8_t *p, size_t n)
 {
 	int rate, channels, len;
+	uint8_t about[2];
 
 	if (n < 12)
 		return 0;
@@ -41,6 +42,8 @@ box_kind(const uint8_t *p, size_t n)
 	if (memcmp(p, "ID3", 3) == 0 || mp3_head(p, n, &rate, &channels,
 	    &len) > 0)
 		return BOX_MP3;
+	if (aac_head(p, n, &len, about) > 0)
+		return BOX_AAC;
 	if (memcmp(p + 4, "ftyp", 4) == 0 || memcmp(p + 4, "styp", 4) == 0 ||
 	    memcmp(p + 4, "moov", 4) == 0 || memcmp(p + 4, "moof", 4) == 0 ||
 	    memcmp(p + 4, "sidx", 4) == 0 || memcmp(p + 4, "free", 4) == 0 ||
@@ -330,12 +333,79 @@ ogg_feed(struct box *b, const uint8_t *p, size_t n)
 	return size;
 }
 
+/* ---- AAC ---- */
+
+enum { AAC_LONG = 1024 };
+
+static size_t
+aac_feed(struct box *b, const uint8_t *p, size_t n)
+{
+	int head, next, size, count = 0;
+	uint8_t about[2], other[2];
+	struct track *t;
+	struct sound *s;
+	size_t i;
+
+	if (n < 7)
+		return 0;
+	size = aac_head(p, n, &head, about);
+	if (size > 0 && n < (size_t)size + (b->end ? 0 : 7))
+		return 0;
+	/* It's only one if another one follows, that's alike. */
+	if (size == 0 || size <= head || (n >= (size_t)size + 7 && (aac_head(
+	    p + size, n - (size_t)size, &next, other) == 0 || memcmp(about,
+	    other, 2) != 0))) {
+		for (i = 1; i + 7 <= n && aac_head(p + i, n - i, &next,
+		    other) == 0; i++)
+			;
+		return i;
+	}
+	if (!b->ready) {
+		t = box_track(b);
+		if (t == NULL)
+			return 0;
+		s = sound_new(SOUND_AAC, 0, 0, 0, about, 2);
+		if (s == NULL) {
+			b->bad = "This AAC file is broken";
+			return 0;
+		}
+		t->id = 1;
+		t->kind = SOUND_AAC;
+		strcpy(t->name, "aac");
+		t->rate = s->rate;
+		t->channels = s->channels;
+		sound_free(s);
+		buf_add(&t->head, about, 2);
+		b->base = b->at;
+		b->ready = true;
+		/* How long it is can only be guessed, from those that are
+		 * there. */
+		for (i = 0; i + 7 <= n && (next = aac_head(p + i, n - i,
+		    &next, other)) > 0; i += (size_t)next)
+			count++;
+		b->rate = (int)((double)i / count * t->rate / AAC_LONG) + 1;
+		if (b->total > b->base)
+			b->length = (double)(b->total - b->base) / b->rate;
+	}
+	t = &b->tracks[0];
+	if (b->lost) {
+		b->lost = false;
+		b->count = (uint64_t)(b->lost_at * t->rate / AAC_LONG);
+	}
+	b->got(b->who, 0, packet_new(p + head, (size_t)(size - head),
+	    (double)b->count * AAC_LONG / t->rate, (double)AAC_LONG / t->rate,
+	    true));
+	b->count++;
+	return (size_t)size;
+}
+
 /* ---- MP3 ---- */
 
 static size_t
 mp3_feed(struct box *b, const uint8_t *p, size_t n)
 {
 	int rate, channels, len, size, again;
+	uint8_t about[2];
 	struct track *t;
 	struct packet *q;
 	size_t i, at;
@@ -348,6 +418,11 @@ mp3_feed(struct box *b, const uint8_t *p, size_t n)
 		    127) << 14 | (size_t)(p[8] & 127) << 7 | (p[9] & 127)) +
 		    (p[5] & 16 ? 10 : 0);
 		return 0;
+	}
+	/* Those can be before AAC, too. */
+	if (!b->ready && aac_head(p, n, &len, about) > 0) {
+		b->kind = BOX_AAC;
+		return aac_feed(b, p, n);
 	}
 	size = mp3_head(p, n, &rate, &channels, &len);
 	if (size > 0 && n < (size_t)size + (b->end ? 0 : 4))
@@ -609,6 +684,8 @@ feed(struct box *b, const uint8_t *p, size_t n)
 		return ogg_feed(b, p, n);
 	case BOX_MP3:
 		return mp3_feed(b, p, n);
+	case BOX_AAC:
+		return aac_feed(b, p, n);
 	case BOX_FLAC:
 		return flac_feed(b, p, n);
 	default:
@@ -690,7 +767,7 @@ box_feed(struct box *b, uint64_t at, double time, const void *data, size_t n)
 void
 box_end(struct box *b)
 {
-	if (b->kind == BOX_FLAC || b->kind == BOX_MP3) {
+	if (b->kind == BOX_FLAC || b->kind == BOX_MP3 || b->kind == BOX_AAC) {
 		b->end = 1;
 		work(b);
 		b->end = 0;
@@ -759,6 +836,7 @@ box_where(struct box *b, double time)
 	case BOX_WAV:
 		at += (uint64_t)(time * b->tracks[0].rate) * (uint64_t)b->rate;
 		return at < b->end ? at : b->end;
+	case BOX_AAC:
 	case BOX_MP3:
 		if (b->has_toc) {
 			double x = part * 100;

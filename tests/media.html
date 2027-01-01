@@ -102,6 +102,19 @@ const film = bytes(head(64, 48, 1000), cluster(0, [0, 100, 200, 300, 400], 64,
 	say(await no, bad.error.code, bad.networkState, bad.error instanceof
 		MediaError);
 
+	// A second of AAC: the same frame again and again
+	const one = atob('//FQQALf/AEYBC0AAAAAM2AAAAAABw==');
+	const c4 = new Audio(URL.createObjectURL(new Blob([Uint8Array.from(one
+		.repeat(43), x => x.charCodeAt())], { type: 'audio/aac' })));
+	c4.muted = true;
+	await wait(c4, 'canplaythrough');
+	say('aac', near(c4.duration, 1), c4.canPlayType('audio/mp4; ' +
+		'codecs="mp4a.40.2"'));
+	c4.currentTime = 0.8;
+	await c4.play();
+	await wait(c4, 'ended');
+	say(near(c4.currentTime, 1));
+
 	// A film
 	const v = document.createElement('video');
 	here.append(v);

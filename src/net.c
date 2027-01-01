@@ -1156,7 +1156,7 @@ type_by_name(const char *path)
 		{ ".svg", "image/svg+xml" }, { ".webp", "image/webp" },
 		{ ".webm", "video/webm" }, { ".mkv", "video/x-matroska" },
 		{ ".mp4", "video/mp4" }, { ".m4v", "video/mp4" },
-		{ ".m4a", "audio/mp4" }, { ".mp3", "audio/mpeg" },
+		{ ".m4a", "audio/mp4" }, { ".aac", "audio/aac" }, { ".mp3", "audio/mpeg" },
 		{ ".ogg", "audio/ogg" }, { ".oga", "audio/ogg" },
 		{ ".opus", "audio/ogg" }, { ".flac", "audio/flac" },
 		{ ".wav", "audio/wav" }, { ".mka", "audio/x-matroska" },

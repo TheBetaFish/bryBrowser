@@ -5,7 +5,8 @@
 
 #include "base.h"
 
-enum { BOX_WEBM = 1, BOX_MP4, BOX_OGG, BOX_MP3, BOX_WAV, BOX_FLAC };
+enum { BOX_WEBM = 1, BOX_MP4, BOX_OGG, BOX_MP3, BOX_WAV, BOX_FLAC,
+    BOX_AAC };
 
 #define TRACKS_MOST 8
 #define PACKET_MOST (32 << 20)

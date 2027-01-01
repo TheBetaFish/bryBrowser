@@ -21,8 +21,8 @@ It isn't built on WebKit, Chromium or Firefox. All of this is its own code:
 - layout: blocks, lines, floats, tables, flexbox, grid, things placed freely, and
   things that stick
 - pictures: PNG, JPEG, GIF, WebP, BMP, ICO and SVG, moving ones too
-- films and sound: WebM, MP4, Ogg, MP3, FLAC and WAV files with VP8, VP9, Opus,
-  Vorbis, MP3, FLAC or plain sound in them, on pages, from scripts that load
+- films and sound: WebM, MP4, Ogg, MP3, AAC, FLAC and WAV files with VP8, VP9,
+  Opus, Vorbis, MP3, AAC, FLAC or plain sound in them, on pages, from scripts that load
   them in parts, and opened directly
 - forms, tabs, bookmarks, history, downloads, search on the page, zoom, dark
   pages, selecting and copying
@@ -161,7 +161,8 @@ gone when you close it. The sites and your network still see that you were there
   `src/brotli.c` has (about one in thirty). Variable fonts only have their usual
   weight. Text in those, and where pages ask for a font of the computer, is in
   BDE's typeface.
-- H.264 and AAC, which most MP4 files have; AV1 and AVIF; HTTP/3
+- H.264, which most MP4 files have: of those only the sound is played. Of the AAC
+  for low bitrates (HE-AAC), the highest notes are missing. AV1 and AVIF; HTTP/3
 - Frames can talk to each other, but not reach into each other, even if they're
   from the same site. *Back* doesn't go back in a frame, only in the whole page.
 - For scripts: WebGL, Web Audio, copy-protected films, and service workers. WebAssembly has no SIMD, threads,

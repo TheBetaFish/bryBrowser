@@ -2282,10 +2282,11 @@ numbers(MediaError, { MEDIA_ERR_ABORTED: 1, MEDIA_ERR_NETWORK: 2,
 	MEDIA_ERR_DECODE: 3, MEDIA_ERR_SRC_NOT_SUPPORTED: 4 });
 
 const inWebM = /^(vp8(\.0)?|vp9(\.0)?|vp09\.0[01]\.\d\d\.08.*|opus|vorbis)$/i,
-	inMp4 = /^(vp09\.0[01]\.\d\d\.08.*|opus|flac|mp3|mp4a\.(6b|69|34))$/i,
-	inOgg = /^(opus|vorbis|flac)$/i;
+	inMp4 = /^(vp09\.0[01]\.\d\d\.08.*|opus|flac|mp3|mp4a\.(6b|69|34|67|40\.(0?2|0?5|29)))$/i,
+	inOgg = /^(opus|vorbis|flac)$/i, inAac = /^(aac|mp4a\.(67|40\.(0?2|0?5|29)))$/i;
 const FILES = { 'video/webm': inWebM, 'audio/webm': inWebM, 'video/mp4': inMp4,
-	'audio/mp4': inMp4, 'audio/x-m4a': inMp4, 'audio/ogg': inOgg,
+	'audio/mp4': inMp4, 'audio/x-m4a': inMp4, 'audio/aac': inAac,
+	'audio/aacp': inAac, 'audio/x-aac': inAac, 'audio/ogg': inOgg,
 	'application/ogg': inOgg, 'video/ogg': inOgg, 'audio/mpeg': /^mp3$/i,
 	'audio/mp3': /^mp3$/i, 'audio/flac': /^flac$/i, 'audio/x-flac':
 	/^flac$/i, 'audio/wav': /^1$/, 'audio/x-wav': /^1$/, 'audio/wave':
@@ -2389,6 +2390,15 @@ function mediaLoad(s, on) {
 	s.rate = s.usual;
 	mediaChoose(s, null);
 }
+const sourcesAfter = (s, after) => {
+	const all = [...s.el.children].filter(c => c.localName === 'source');
+	return all.slice(all.indexOf(after) + 1);
+};
+const sourceFits = c => {
+	const t = c.getAttribute('type');
+	return !!c.getAttribute('src') && (!t || canPlay(t) !== '') && (!c.media
+		|| matchMedia(c.media).matches);
+};
 // The next one that could be played, after this <source>
 function mediaChoose(s, after) {
 	const el = s.el, turn = s.turn;
@@ -2396,22 +2406,18 @@ function mediaChoose(s, after) {
 	if (s.object) {
 		url = s.object;
 	} else if (url === null) {
-		const all = [...el.children].filter(c => c.localName ===
-			'source');
-		for (const c of all.slice(all.indexOf(after) + 1)) {
-			const u = c.getAttribute('src'), t = c.getAttribute(
-				'type');
-			if (u && (!t || canPlay(t)) && (!c.media || matchMedia(
-				c.media).matches)) {
-				url = u;
+		for (const c of sourcesAfter(s, after)) {
+			if (sourceFits(c)) {
+				url = c.getAttribute('src');
 				from = c;
 				break;
 			}
 			mediaSay(c, 'error');
 		}
 		if (!from) {
-			s.network = all.length ? 3 : 0;
-			if (all.length)
+			const any = sourcesAfter(s, null).length;
+			s.network = any ? 3 : 0;
+			if (any)
 				refuse(s, 'NotSupportedError', NO_SOURCE);
 			return;
 		}
@@ -2690,10 +2696,14 @@ function played(el) {
 	const l = s.look = $.mediaLook(el), t = s.told;
 	if (!l || s.error)
 		return;
-	const [ready, time, length, , , w, h, film, , there, runs, ended, bad] =
-		l;
+	const [ready, time, length, , , w, h, film, , there, runs, ended, bad, ,
+		, dark] = l;
 	if (bad && !s.script)
 		return mediaFail(s, t.meta ? 3 : 4, bad);
+	// It's only sound here, but another one may show the film, too.
+	if (dark && !film && !t.meta && s.from && el.localName === 'video' &&
+		sourcesAfter(s, s.from).some(sourceFits))
+		return mediaFail(s, 4, 'Its film can\'t be shown here.');
 	const known = ready > 0 && (!film || w > 0) && (!s.script ||
 		s.script.readyState !== 'closed');
 	if (known && !s.script)
@@ -3295,7 +3305,7 @@ class MediaSource extends EventTarget {
 		});
 	}
 	static isTypeSupported(type) {
-		return /codecs|webm|^audio\/mpeg/i.test(type) ?
+		return /codecs|webm|^audio\/(mpeg|aac)/i.test(type) ?
 			canPlay(type) !== '' && !/ogg|wav|flac;|flac$/i.test(text(
 			type).split(';')[0]) : false;
 	}

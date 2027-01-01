@@ -341,15 +341,17 @@ uint64_t
 media_key(const struct node *n)
 {
 	const struct media *m = media_of(n);
+	uint64_t dark = m != NULL && m->now.dark != NULL;
 
 	if (node_attr(n, "controls") == NULL)
-		return 0;
+		return dark;
 	if (m == NULL)
 		return 1;
-	return !m->bar ? 2 : (uint64_t)(m->shown_time * 1000) * 256 +
-	    (uint64_t)(m->play + m->muted * 2 + (m->over + 1) * 4 + (m->gain >
-	    0) * 32 + m->wide * 64) + 3 + ((uint64_t)(m->now.length * 10) <<
-	    40);
+	if (!m->bar)
+		return 2 + dark * 1000;
+	return (uint64_t)(m->shown_time * 1000) * 256 + (uint64_t)(m->play +
+	    m->muted * 2 + (m->over + 1) * 4 + (m->gain > 0) * 32 + m->wide *
+	    64) + 3 + ((uint64_t)(m->now.length * 10) << 40);
 }
 
 static void
@@ -386,6 +388,34 @@ stripe(struct image *im, float x, float y, float w, float h, uint32_t color)
 	shape_free(&p);
 }
 
+/* In place of a film: why there's only its sound */
+static void
+dark_note(struct image *im, const char *name, const struct style *st, float x,
+    float y, float w, float h, float zoom)
+{
+	struct style small = *st;
+	char line[2][80];
+	float wide[2], most;
+	int i;
+
+	small.font_size = 14 * zoom;
+	small.letter = (struct len){ .word = W_normal };
+	snprintf(line[0], sizeof(line[0]), "Only the sound: the film is");
+	snprintf(line[1], sizeof(line[1]), "%s, which can't be shown here.",
+	    name);
+	for (i = 0; i < 2; i++)
+		wide[i] = font_width(line[i], (int)strlen(line[i]), &small);
+	most = fmaxf(wide[0], wide[1]) + 30 * zoom;
+	if (w < most || h < 60 * zoom)
+		return;
+	stripe(im, x + (w - most) / 2, y + h / 2 - 25 * zoom, most, 50 * zoom,
+	    0xff2a2a2e);
+	for (i = 0; i < 2; i++)
+		font_draw(im, x + (w - wide[i]) / 2, y + h / 2 + (float)(i * 20
+		    - 5) * zoom, line[i], (int)strlen(line[i]), &small,
+		    0xffffffff);
+}
+
 void
 media_bar(struct image *im, const struct node *n, const struct style *st,
     float x, float y, float w, float h, float zoom, float opacity)
@@ -399,6 +429,8 @@ media_bar(struct image *im, const struct node *n, const struct style *st,
 	double length = m != NULL ? m->now.length : 0;
 	int i;
 
+	if (film && m != NULL && m->now.dark != NULL && opacity >= 0.05f)
+		dark_note(im, m->now.dark, st, x, y, w, h, zoom);
 	if (node_attr(n, "controls") == NULL || (film && m != NULL &&
 	    !m->bar) || opacity < 0.05f || w < 40)
 		return;
@@ -596,6 +628,7 @@ FN(fn_look)
 	js_push(J, r, p->bad != NULL ? js_text(J, p->bad) : JS_NULL);
 	js_push(J, r, js_num((double)p->frames));
 	js_push(J, r, js_num((double)p->dropped));
+	js_push(J, r, js_bool(p->dark != NULL));
 	return js_from_obj(r);
 }
 

@@ -46,16 +46,19 @@ inside(const uint8_t **p, const uint8_t *end, struct atom *a)
 
 /* ---- What the tracks are ---- */
 
-/* What's in an "esds": a tag, how long it is in 7 bits at a time, and it */
+/* What's in an "esds": a tag, how long it is in 7 bits at a time, and it.
+ * Returns what kind it is, and where its head is. */
 static int
-esds_kind(const uint8_t *p, size_t n)
+esds_read(const uint8_t *p, size_t n, const uint8_t **head, size_t *size)
 {
 	size_t i = 4;
+	int kind = 0;
 
 	while (i + 2 < n) {
-		int tag = p[i++], len = 0;
+		int tag = p[i++];
+		size_t len = 0;
 
-		while (i < n && p[i] & 128)
+		while (i < n && p[i] & 128 && len < 1 << 20)
 			len = len << 7 | (p[i++] & 127);
 		if (i < n)
 			len = len << 7 | p[i++];
@@ -66,12 +69,18 @@ esds_kind(const uint8_t *p, size_t n)
 			i += 3 + (len & 128 ? 2 : 0) + (len & 32 ? 2 : 0);
 			if (len & 64 && i < n)
 				i += (size_t)p[i] + 1;
-		} else if (tag == 4)
-			return i < n ? p[i] : 0;
-		else
-			i += (size_t)len;
+		} else if (tag == 4) {
+			kind = i < n ? p[i] : 0;
+			i += 13;
+		} else {
+			if (tag == 5 && len <= n - i) {
+				*head = p + i;
+				*size = len;
+			}
+			i += len;
+		}
 	}
-	return 0;
+	return kind;
 }
 
 static void
@@ -134,9 +143,17 @@ entry_read(struct track *t, const struct atom *e, bool film)
 			buf_add(&t->head, a.p + 8, 34);
 			t->rate = (int)(big32(a.p + 18) >> 12);
 		} else if (a.name == NAME('e', 's', 'd', 's')) {
-			i = esds_kind(a.p, a.n);
+			const uint8_t *head = NULL;
+			size_t size = 0;
+
+			i = esds_read(a.p, a.n, &head, &size);
 			if (i == 0x69 || i == 0x6b)
 				t->kind = SOUND_MP3;
+			else if ((i == 0x40 || i == 0x67) && head != NULL) {
+				t->kind = SOUND_AAC;
+				t->head.n = 0;
+				buf_add(&t->head, head, size);
+			}
 		}
 	}
 }
@@ -648,6 +665,9 @@ mp4_where(struct box *b, double time)
 			    t->pieces[lo].time + t->pieces[lo].shift) > want))
 				lo--;
 			t->next = lo;
+			/* Sound needs the one before, too. */
+			if (k == 1 && lo > 0 && t->kind != SOUND_PCM)
+				t->next = --lo;
 			if (k == 0)
 				from = ((double)t->pieces[lo].time -
 				    (double)t->from) / t->scale;

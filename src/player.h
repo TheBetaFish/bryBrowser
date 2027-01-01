@@ -69,6 +69,8 @@ struct playing {
 	bool runs, ended;
 	const char *bad;	/* or NULL */
 	uint64_t frames, dropped;
+	const char *dark;	/* there's a film that can't be shown: what's
+				 * in the way, or NULL */
 };
 /* Goes on. True if what's in there is different from the last time in what
  * matters. *next is when to call it again, in ms, or 0. */

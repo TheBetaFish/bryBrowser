@@ -78,6 +78,9 @@ sound_new(int kind, int pcm, int rate, int channels, const uint8_t *head,
 	case SOUND_OPUS:
 		s->own = opus_new(s, head, n);
 		break;
+	case SOUND_AAC:
+		s->own = aac_new(s, head, n);
+		break;
 	}
 	if (s->own != NULL)
 		return s;
@@ -155,6 +158,8 @@ sound_read(struct sound *s, const uint8_t *data, size_t n)
 		return flac_read(s, data, n);
 	case SOUND_VORBIS:
 		return vorbis_read(s, data, n);
+	case SOUND_AAC:
+		return aac_read(s, data, n);
 	default:
 		return opus_read(s, data, n);
 	}
@@ -169,6 +174,8 @@ sound_reset(struct sound *s)
 		vorbis_reset(s->own);
 	else if (s->kind == SOUND_OPUS)
 		opus_reset(s->own);
+	else if (s->kind == SOUND_AAC)
+		aac_reset(s->own);
 }
 
 void
@@ -180,6 +187,8 @@ sound_free(struct sound *s)
 		vorbis_free(s->own);
 	else if (s->kind == SOUND_OPUS)
 		opus_free(s->own);
+	else if (s->kind == SOUND_AAC)
+		aac_free(s->own);
 	else if (s->kind == SOUND_FLAC)
 		flac_free(s->own);
 	else if (s->own != s)

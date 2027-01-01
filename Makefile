@@ -15,8 +15,8 @@ JS	= src/jsheap.o src/jsparse.o src/jscode.o src/jsrun.o src/jslib.o \
 	  src/jsdate.o src/jsfast.o src/zone.o
 # Films and sound
 MEDIA	= src/box.o src/webm.o src/mp4.o src/sound.o src/wave.o src/flac.o \
-	  src/mp3.o src/vorbis.o src/opus.o src/silk.o src/celt.o src/film.o \
-	  src/vp8.o src/vp9.o src/vp9pix.o src/player.o src/tone.o \
+	  src/mp3.o src/vorbis.o src/opus.o src/silk.o src/celt.o src/aac.o \
+	  src/film.o src/vp8.o src/vp9.o src/vp9pix.o src/player.o src/tone.o \
 	  src/speaker.o
 OBJS	= src/base.o src/url.o src/inflate.o src/net.o src/shelf.o src/h2.o src/sock.o \
 	  src/tls.o src/cert.o \
@@ -33,7 +33,7 @@ HDRS	= src/base.h src/blend.h src/cert.h src/colors.h src/crypto.h src/css.h src
 	  src/canvas.h src/choose.h src/jsdom.h src/motion.h src/web.h src/world.h src/wire.h src/cell.h src/zone.h \
 	  src/cookies.h src/fetch.h src/recall.h src/ads.h src/logins.h src/pack.h src/pdf.h src/print.h src/own.h src/tab.h src/view.h \
 	  src/kin.h src/vault.h src/inner.h src/netint.h src/sock.h \
-	  src/bools.h src/box.h src/film.h src/filmint.h src/mp3tab.h \
+	  src/bools.h src/box.h src/film.h src/filmint.h src/mp3tab.h src/aactab.h \
 	  src/opus.h src/opustab.h src/sound.h src/vp9tab.h src/player.h src/tone.h \
 	  src/speaker.h src/jsmedia.h
 
