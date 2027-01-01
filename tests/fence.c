@@ -216,7 +216,9 @@ main(void)
 	file(at, "/dev/zero", NULL, false);
 	file(at, "/proc/self/environ", NULL, false);
 	file(at, "/proc/self/mem", NULL, false);
-	file(at, "/proc/self/root/etc/passwd", NULL, true);	/* = itself */
+	/* That's the same file, where there is a /proc. */
+	file(at, "/proc/self/root/etc/passwd", NULL, access(
+	    "/proc/self/root/etc/passwd", R_OK) == 0);
 	/* What a page wants */
 	file(at, "page_files/a.css", "page.html", true);
 	file(at, "page.html", "page.html", true);
