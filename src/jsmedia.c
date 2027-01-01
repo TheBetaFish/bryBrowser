@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: 0BSD */
 #include "jsmedia.h"
+#include "jsaudio.h"
+#include "graph.h"
 #include "player.h"
 #include "speaker.h"
 #include "wire.h"
@@ -40,11 +42,13 @@ struct media {
 	double shown_time;
 	bool foreign;		/* no script may see its pixels */
 	bool tell;		/* web.js has to hear of it */
+	struct graph *ear;	/* it's heard there, or NULL */
 };
 
 /* There's one page in a process, and it has these as long as it lives. */
 static struct voices *voices;
 static struct media *has_voice[VOICES];
+static bool lent[VOICES];		/* to jsaudio.c */
 static int news[2] = { -1, -1 };
 static struct media *all;
 
@@ -93,34 +97,107 @@ voice_take(struct media *m)		/* it has none any more */
 	player_voice(m->player, NULL, NULL);
 }
 
+/* One that nobody needs, or -1 */
+static int
+voice_find(void)
+{
+	int i;
+
+	for (i = 0; i < VOICES; i++)
+		if (has_voice[i] == NULL && !lent[i])
+			return i;
+	for (i = 0; i < VOICES; i++)
+		if (has_voice[i] != NULL && !has_voice[i]->play) {
+			voice_take(has_voice[i]);
+			return i;
+		}
+	return -1;
+}
+
 static void
 voice_give(struct media *m)
 {
-	int i, k = -1;
+	int k;
 
-	if (voices == NULL || m->voice >= 0)
+	if (voices == NULL || m->voice >= 0 || m->ear != NULL || (k =
+	    voice_find()) < 0)
 		return;
-	for (i = 0; i < VOICES && k < 0; i++)
-		if (has_voice[i] == NULL)
-			k = i;
-	for (i = 0; i < VOICES && k < 0; i++)
-		if (!has_voice[i]->play)
-			k = i;
-	if (k < 0)
-		return;
-	if (has_voice[k] != NULL)
-		voice_take(has_voice[k]);
 	has_voice[k] = m;
 	m->voice = k;
 	player_voice(m->player, &voices->voice[k], &voices->late);
 	player_gain(m->player, m->muted ? 0 : m->gain);
 }
 
-static void
+void
 voices_wake(void)
 {
 	if (about.to != NULL)
 		wire_say(about.to, FROM_SOUND);
+}
+
+int
+voice_lend(struct voice **v, _Atomic int64_t **late)
+{
+	int i, k;
+
+	if (voices == NULL) {
+		voices_wake();
+		return -1;
+	}
+	/* What a page makes itself is more important than one more film. */
+	for (k = voice_find(), i = 0; i < VOICES && k < 0; i++)
+		if (has_voice[i] != NULL) {
+			voice_take(has_voice[i]);
+			k = i;
+		}
+	if (k < 0)
+		return -1;
+	lent[k] = true;
+	*v = &voices->voice[k];
+	*late = &voices->late;
+	return k;
+}
+
+void
+voice_back(int k)
+{
+	lent[k] = false;
+}
+
+int
+media_wake(void)
+{
+	return news[1];
+}
+
+bool
+media_ear(struct node *n, struct graph *g, int id)
+{
+	struct media *m = media_of(n);
+	_Atomic int64_t *late;
+	struct voice *v = m != NULL ? graph_ear(g, id, &late) : NULL;
+
+	if (v == NULL)
+		return false;
+	voice_take(m);
+	m->ear = g;
+	/* Scripts could hear it, and not every site wants that. */
+	player_voice(m->player, m->foreign ? NULL : v, m->foreign ? NULL :
+	    late);
+	player_gain(m->player, m->muted ? 0 : m->gain);
+	return true;
+}
+
+void
+media_deaf(const struct graph *g)
+{
+	struct media *m;
+
+	for (m = all; m != NULL; m = m->next)
+		if (m->ear == g) {
+			m->ear = NULL;
+			player_voice(m->player, NULL, NULL);
+		}
 }
 
 void
@@ -176,6 +253,8 @@ media_end(struct media *m)
 		;
 	*at = m->next;
 	voice_take(m);
+	if (m->ear != NULL)
+		player_voice(m->player, NULL, NULL);
 	if (m->node->pic == &m->pic) {
 		m->node->pic = NULL;
 		m->node->pic_failed = false;
@@ -196,6 +275,7 @@ media_free(struct world *w)
 		if (m->w == w)
 			media_end(m);
 	}
+	audio_free(w);
 }
 
 bool
@@ -206,7 +286,7 @@ media_plays(const struct world *w)
 	for (m = all; m != NULL; m = m->next)
 		if (m->w == w && m->play)
 			return true;
-	return false;
+	return audio_loud(w);
 }
 
 static jsv
@@ -245,7 +325,7 @@ int64_t
 media_work(struct world *w)
 {
 	struct media *m, *next;
-	int64_t when, first = 0;
+	int64_t when, first = audio_work(w);
 	bool changed, ran;
 
 	for (m = all; m != NULL; m = next) {
@@ -254,7 +334,7 @@ media_work(struct world *w)
 			continue;
 		ran = m->now.runs;
 		/* Sound tells the time, so it should be there first. */
-		if (m->play && m->now.sound && m->voice < 0) {
+		if (m->play && m->now.sound && m->voice < 0 && m->ear == NULL) {
 			if (voices != NULL)
 				voice_give(m);
 			else if (m->asked == 0) {
@@ -263,8 +343,8 @@ media_work(struct world *w)
 			}
 		}
 		m->plays = m->play && (m->now.ready >= READY_META) &&
-		    (!m->now.sound || m->voice >= 0 || (m->asked > 0 &&
-		    now_ms() - m->asked > 1000) || voices != NULL);
+		    (!m->now.sound || m->voice >= 0 || m->ear != NULL ||
+		    (m->asked > 0 && now_ms() - m->asked > 1000) || voices != NULL);
 		player_play(m->player, m->plays);
 		changed = player_work(m->player, &m->now, &when) || m->tell;
 		m->tell = false;
@@ -673,8 +753,11 @@ FN(fn_do)
 	else if (strcmp(what, "shift") == 0)
 		player_shift(p, want_source(J, m, ARG(2)), y, js_to_num(J,
 		    ARG(4)), js_to_num(J, ARG(5)), js_truth(J, ARG(6)));
-	else if (strcmp(what, "foreign") == 0)
+	else if (strcmp(what, "foreign") == 0) {
 		m->foreign = true;
+		if (m->ear != NULL)
+			player_voice(p, NULL, NULL);
+	}
 	else if (strcmp(what, "bar") == 0) {
 		m->bar = x != 0;
 		m->over = (int)y;
@@ -791,6 +874,7 @@ media_install(struct world *w, struct js_obj *to)
 	};
 
 	js_defs(w->J, to, d, COUNT(d));
+	audio_install(w, to);
 }
 
 /* Does what's drawn of it come from another site that said nothing? */

@@ -12,7 +12,7 @@
 	H(connected) H(disconnected) H(attribute) H(create) H(fetched) \
 	H(popped) H(media) H(handler) H(slots) H(laid) H(stored) \
 	H(told) H(flowed) H(played) \
-	H(filmed)
+	H(filmed) H(sounded)
 enum hook {
 #define H(x) HOOK_##x,
 	HOOKS(H)

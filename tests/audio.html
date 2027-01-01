@@ -1,0 +1,299 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: 0BSD -->
+<!-- Sound that scripts make: see scripts.sh. How loud each piece is, in
+     thousandths -->
+<meta charset=utf-8><title>Web Audio</title>
+<pre id=out></pre>
+<script>
+let line = 0;
+const say = (...v) => out.append(++line + ' ' + v.map(x => typeof x === 'string'
+	? x : JSON.stringify(x)).join(' ') + '\n');
+const R = 48000, fine = location.hash === '#fine';
+const loud = s => {
+	const n = Math.floor(s.length / 6), all = [];
+	for (let i = 0; i < 6; i++) {
+		let sum = 0;
+		for (const v of s.subarray(i * n, i * n + n))
+			sum += v * v;
+		all.push(Math.round(Math.sqrt(sum / n) * (fine ? 1e5 : 1e3)));
+	}
+	if (fine)
+		for (let i = 1; i < 12; i++)
+			all.push(Math.round(s[Math.floor(i * s.length / 12) + i] *
+				1e5));
+	return all.map(x => x + 0);
+};
+async function test(name, build, channels = 1, length = 9600, rate = R) {
+	try {
+		const c = new OfflineAudioContext(channels, length, rate);
+		await build(c, c.destination);
+		const b = await c.startRendering(), all = [];
+		for (let i = 0; i < channels; i++)
+			all.push(loud(b.getChannelData(i)));
+		say(name, ...all);
+	} catch (e) {
+		say(name, e.name);
+	}
+}
+const noise = (c, n = 4800, many = 1, seed = 1) => {
+	const b = c.createBuffer(many, n, c.sampleRate);
+	for (let k = 0; k < many; k++)
+		for (let d = b.getChannelData(k), i = 0; i < n; i++) {
+			seed = seed * 16807 % 2147483647;
+			d[i] = seed / 1073741824 - 1;
+		}
+	return b;
+};
+const source = (c, b, how = {}, ...start) => {
+	const s = new AudioBufferSourceNode(c, { buffer: b, ...how });
+	s.start(...start);
+	return s;
+};
+const tone = (c, hz = 440, type = 'sine') => {
+	const o = new OscillatorNode(c, { frequency: hz, type });
+	o.start();
+	return o;
+};
+const steady = (c, v = 1) => {
+	const s = new ConstantSourceNode(c, { offset: v });
+	s.start();
+	return s;
+};
+(async () => {
+	for (const t of ['sine', 'square', 'sawtooth', 'triangle'])
+		await test(t, (c, d) => tone(c, 440, t).connect(d));
+	await test('high', (c, d) => tone(c, 9000, 'sawtooth').connect(d));
+	await test('detune', (c, d) => {
+		const o = tone(c, 300);
+		o.detune.value = 1200;
+		o.detune.linearRampToValueAtTime(0, 0.1);
+		o.connect(d);
+	});
+	await test('fm', (c, d) => {
+		const o = tone(c, 300), m = tone(c, 50);
+		m.connect(new GainNode(c, { gain: 100 })).connect(o.frequency);
+		o.connect(d);
+	});
+	await test('wave', (c, d) => {
+		const o = tone(c, 200);
+		o.setPeriodicWave(c.createPeriodicWave([0, 1, 0.5, 0], [0, 0, 0.2,
+			0.7]));
+		o.connect(d);
+	});
+	await test('times', (c, d) => {
+		const o = new OscillatorNode(c, { frequency: 1000 });
+		o.start(0.05);
+		o.stop(0.1234);
+		o.connect(d);
+	});
+	await test('line', (c, d) => {
+		const g = new GainNode(c);
+		g.gain.setValueAtTime(0, 0);
+		g.gain.linearRampToValueAtTime(1, 0.05);
+		g.gain.exponentialRampToValueAtTime(0.1, 0.1);
+		g.gain.setTargetAtTime(0.8, 0.12, 0.02);
+		steady(c).connect(g).connect(d);
+	});
+	await test('curve', (c, d) => {
+		const g = new GainNode(c);
+		g.gain.setValueCurveAtTime([0, 1, 0.2, 0.7], 0.02, 0.1);
+		steady(c).connect(g).connect(d);
+	});
+	await test('hold', (c, d) => {
+		const g = new GainNode(c);
+		g.gain.setValueAtTime(0, 0);
+		g.gain.linearRampToValueAtTime(1, 0.2);
+		g.gain.cancelAndHoldAtTime(0.1);
+		steady(c).connect(g).connect(d);
+	});
+	await test('cancel', (c, d) => {
+		const g = new GainNode(c);
+		g.gain.setValueAtTime(0.5, 0.05);
+		g.gain.setValueAtTime(0.9, 0.1);
+		g.gain.cancelScheduledValues(0.08);
+		steady(c).connect(g).connect(d);
+	});
+	await test('clip', (c, d) => source(c, noise(c)).connect(d));
+	await test('loop', (c, d) => source(c, noise(c), { loop: true, loopStart:
+		0.02, loopEnd: 0.05 }).connect(d));
+	await test('part', (c, d) => source(c, noise(c), {}, 0.03, 0.02, 0.04)
+		.connect(d));
+	await test('slow', (c, d) => source(c, noise(c), { playbackRate: 0.7 })
+		.connect(d));
+	await test('rate', (c, d) => {
+		const b = c.createBuffer(1, 4410, 22050);
+		b.getChannelData(0).forEach((v, i, a) => a[i] = Math.sin(i / 20));
+		source(c, b).connect(d);
+	});
+	for (const type of ['lowpass', 'highpass', 'bandpass', 'lowshelf',
+		'highshelf', 'peaking', 'notch', 'allpass'])
+		await test(type, (c, d) => source(c, noise(c, 9600)).connect(
+			new BiquadFilterNode(c, { type, frequency: 1500, Q: 2,
+			gain: 6 })).connect(d));
+	await test('sweep', (c, d) => {
+		const f = new BiquadFilterNode(c, { frequency: 200, Q: 5 });
+		f.frequency.exponentialRampToValueAtTime(8000, 0.2);
+		source(c, noise(c, 9600)).connect(f).connect(d);
+	});
+	await test('iir', (c, d) => source(c, noise(c, 9600)).connect(
+		c.createIIRFilter([0.1, 0.2, 0.1], [1, -1.1, 0.5])).connect(d));
+	await test('delay', (c, d) => source(c, noise(c, 2400)).connect(
+		new DelayNode(c, { delayTime: 0.0503 })).connect(d));
+	await test('echoes', (c, d) => {
+		const l = new DelayNode(c, { delayTime: 0.04 }), g = new GainNode(
+			c, { gain: 0.6 }), s = source(c, noise(c, 1200));
+		s.connect(d);
+		s.connect(l).connect(g).connect(l);
+		g.connect(d);
+	});
+	await test('swing', (c, d) => {
+		const l = new DelayNode(c, { delayTime: 0.01 });
+		tone(c, 5).connect(new GainNode(c, { gain: 0.004 })).connect(
+			l.delayTime);
+		tone(c, 440).connect(l).connect(d);
+	});
+	await test('shape', (c, d) => tone(c).connect(new WaveShaperNode(c, {
+		curve: [-1, -0.3, 0, 0.1, 0.9] })).connect(d));
+	for (const pan of [-1, -0.3, 0.6])
+		await test('pan ' + pan, (c, d) => tone(c).connect(
+			new StereoPannerNode(c, { pan })).connect(d), 2);
+	await test('pan two', (c, d) => source(c, noise(c, 9600, 2)).connect(
+		new StereoPannerNode(c, { pan: 0.4 })).connect(d), 2);
+	for (const [x, y, z] of [[1, 0, 0], [-2, 1, -1], [0, 0, 5], [3, 0, 3]])
+		await test('place ' + [x, y, z], (c, d) => tone(c).connect(
+			new PannerNode(c, { positionX: x, positionY: y, positionZ:
+			z })).connect(d), 2);
+	await test('cone', (c, d) => tone(c).connect(new PannerNode(c, {
+		positionX: 2, orientationX: 0, orientationZ: 1, coneInnerAngle:
+		60, coneOuterAngle: 240, coneOuterGain: 0.2, distanceModel:
+		'exponential', rolloffFactor: 2 })).connect(d), 2);
+	await test('ear', (c, d) => {
+		c.listener.setPosition(1, 0, 0);
+		c.listener.setOrientation(1, 0, 0, 0, 1, 0);
+		tone(c).connect(new PannerNode(c, { positionX: 2, positionZ: 3,
+			distanceModel: 'linear', maxDistance: 20 })).connect(d);
+	}, 2);
+	await test('room', (c, d) => source(c, noise(c, 2400)).connect(
+		new ConvolverNode(c, { buffer: noise(c, 3000, 1, 5) })).connect(
+		d));
+	await test('room two', (c, d) => source(c, noise(c, 2400)).connect(
+		new ConvolverNode(c, { buffer: noise(c, 700, 2, 5),
+		disableNormalization: true })).connect(new GainNode(c, { gain:
+		0.05 })).connect(d), 2);
+	await test('split', (c, d) => {
+		const s = new ChannelSplitterNode(c, { numberOfOutputs: 2 }), m =
+			new ChannelMergerNode(c, { numberOfInputs: 2 });
+		source(c, noise(c, 2400, 2)).connect(s);
+		s.connect(m, 0, 1);
+		s.connect(new GainNode(c, { gain: 0.5 })).connect(m, 0, 0);
+		m.connect(d);
+	}, 2);
+	await test('six to two', (c, d) => source(c, noise(c, 9600, 6)).connect(d),
+		2);
+	await test('two to one', (c, d) => source(c, noise(c, 9600, 2)).connect(
+		new GainNode(c, { channelCount: 1, channelCountMode: 'explicit'
+		})).connect(d), 2);
+	await test('other rate', (c, d) => tone(c, 1000, 'square').connect(d), 1,
+		4410, 22050);
+	const c = new OfflineAudioContext(1, 128, R), few = v => [...v].map(x =>
+		Math.round(x * 1000) + 0);
+	for (const type of ['lowpass', 'peaking', 'highshelf', 'allpass']) {
+		const much = new Float32Array(4), turned = new Float32Array(4);
+		new BiquadFilterNode(c, { type, frequency: 1000, Q: 1, gain: 3 })
+			.getFrequencyResponse(new Float32Array([100, 900, 5000,
+			20000]), much, turned);
+		say(type, few(much), few(turned));
+	}
+	// What's looked at
+	const e = new OfflineAudioContext(1, 4096, R), an = new AnalyserNode(e, {
+		fftSize: 1024, smoothingTimeConstant: 0 });
+	tone(e, 3000).connect(an).connect(e.destination);
+	await e.startRendering();
+	const w = new Float32Array(512), by = new Uint8Array(512);
+	an.getFloatFrequencyData(w);
+	an.getByteFrequencyData(by);
+	say('waves', Math.round(w[64]), Math.round(w[65]), by[64], by[63], by[66]);
+	// Stopping on the way, and what's said then
+	const s = new OfflineAudioContext(1, 9600, R), told = [], k = steady(s);
+	const gain = new GainNode(s);
+	k.connect(gain).connect(s.destination);
+	k.onended = () => told.push('ended');
+	k.stop(0.05);
+	s.suspend(0.02).then(() => {
+		told.push(s.currentTime);
+		gain.gain.value = 0.5;
+		s.resume();
+	});
+	const done = await s.startRendering();
+	say('stops', loud(done.getChannelData(0)), told.sort());
+	// A script that makes sound
+	const code = `registerProcessor('half', class extends AudioWorkletProcessor {
+		static get parameterDescriptors() {
+			return [{ name: 'much', defaultValue: 0.5 }];
+		}
+		constructor(how) {
+			super();
+			this.port.postMessage([how.processorOptions.a, sampleRate,
+				typeof window]);
+		}
+		process(ins, outs, { much }) {
+			ins[0].forEach((s, k) => s.forEach((v, i) =>
+				outs[0][k][i] = v * much[much.length > 1 ? i : 0]));
+			return true;
+		}
+	});`;
+	const a = new OfflineAudioContext(1, 9600, R);
+	if (a.audioWorklet) {
+		await a.audioWorklet.addModule(URL.createObjectURL(new Blob([
+			code], { type: 'text/javascript' })));
+		const n = new AudioWorkletNode(a, 'half', { processorOptions: { a:
+			7 } }), heard = new Promise(ok => n.port.onmessage = e =>
+			ok(e.data));
+		n.parameters.get('much').linearRampToValueAtTime(1, 0.2);
+		source(a, noise(a, 9600)).connect(n).connect(a.destination);
+		const b = await a.startRendering();
+		say('worklet', loud(b.getChannelData(0)), await heard);
+	} else
+		say('worklet none');
+	// Mistakes
+	const bad = f => {
+		try {
+			f();
+			return 'fine';
+		} catch (e) {
+			return e.name;
+		}
+	};
+	const g = new GainNode(c), twice = tone(c);
+	say('wrong', bad(() => new GainNode()), bad(() => new AudioNode()),
+		bad(() => g.connect(a.destination)), bad(() => g.connect(g, 1)),
+		bad(() => g.disconnect(c.destination)), bad(() => twice.start()),
+		bad(() => new OscillatorNode(c).stop()),
+		bad(() => twice.type = 'custom'), bad(() => twice.type = 'huh'),
+		bad(() => g.gain.setValueAtTime(1, -1)),
+		bad(() => g.gain.exponentialRampToValueAtTime(0, 1)),
+		bad(() => c.createBuffer(0, 1, R)),
+		bad(() => new DelayNode(c, { maxDelayTime: 200 })),
+		bad(() => new ChannelMergerNode(c, { channelCount: 2 })),
+		bad(() => g.channelCount = 0),
+		bad(() => new AnalyserNode(c, { fftSize: 100 })),
+		bad(() => g.gain.value = NaN));
+	say(g.gain.maxValue, twice.frequency.maxValue, g.channelCountMode,
+		c.destination.channelCount, c.state, String(g.gain), String(c));
+	// Files
+	const file = new DataView(new ArrayBuffer(44 + 1600)), put = (at, s) =>
+		[...s].forEach((x, i) => file.setUint8(at + i, x.charCodeAt()));
+	put(0, 'RIFF'); file.setUint32(4, 1636, true); put(8, 'WAVEfmt ');
+	file.setUint32(16, 16, true); file.setUint16(20, 1, true);
+	file.setUint16(22, 1, true); file.setUint32(24, 8000, true);
+	file.setUint32(28, 16000, true); file.setUint16(32, 2, true);
+	file.setUint16(34, 16, true); put(36, 'data');
+	file.setUint32(40, 1600, true);
+	for (let i = 0; i < 800; i++)
+		file.setInt16(44 + i * 2, Math.sin(i / 4) * 16000, true);
+	const b = await c.decodeAudioData(file.buffer);
+	say(b.length, b.numberOfChannels, b.sampleRate, loud(b.getChannelData(0)),
+		file.buffer.byteLength);
+	say(await c.decodeAudioData(new ArrayBuffer(99)).catch(e => e.name));
+})();
+</script>

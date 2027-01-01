@@ -33,6 +33,8 @@ It isn't built on WebKit, Chromium or Firefox. All of this is its own code:
 - films and sound: WebM, MP4, Ogg, MP3, AAC, FLAC and WAV files with VP8, VP9,
   Opus, Vorbis, MP3, AAC, FLAC or plain sound in them, on pages, from scripts that load
   them in parts, and opened directly
+- Web Audio, for games and instruments: all of its nodes, its timelines, worklets,
+  and sound made without playing it
 - forms, tabs, bookmarks, history, downloads, search on the page, zoom, dark
   pages, selecting and copying
 - saved passwords, private windows, blocking ads, and printing, also into PDF
@@ -197,8 +199,9 @@ gone when you close it. The sites and your network still see that you were there
   for low bitrates (HE-AAC), the highest notes are missing. AV1 and AVIF; HTTP/3
 - Frames can talk to each other, but not reach into each other, even if they're
   from the same site. *Back* doesn't go back in a frame, only in the whole page.
-- For scripts: WebGL, Web Audio, copy-protected films, and service workers. WebAssembly has no SIMD, threads,
-  exceptions or tail calls yet. A `var` that's new in an
+- For scripts: WebGL, copy-protected films, microphones and cameras, and service
+  workers. WebAssembly has no SIMD, threads, exceptions or tail calls yet. In Web
+  Audio, what's above or behind you sounds like it's in front (`HRTF`). A `var` that's new in an
   `eval()` is a global one. What scripts do often is compiled only on amd64;
   on other processors everything is interpreted.
 - CSS: right-to-left text and lines that go down, `border-image`, view
