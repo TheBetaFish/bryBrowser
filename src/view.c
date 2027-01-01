@@ -2994,7 +2994,8 @@ view_run(int fd)
 			wait = when > now ? (int)(when - now) : 0;
 		if (wait > 60000)
 			wait = 60000;
-		if (me.late != NULL)
+		/* Or what a script just asked for is here already. */
+		if (me.late != NULL || (me.came != NULL && me.p->doc != NULL))
 			wait = 0;
 		if (wire_waits(&me.to))
 			p[0].events |= POLLOUT;
