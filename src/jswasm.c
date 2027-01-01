@@ -564,6 +564,9 @@ FN(fn_module)
 	(void)self;
 	if (b == NULL || from > b->n || len > b->n - from)
 		js_type_error(J, "bytes are needed");
+	if (J->may_eval != NULL && !J->may_eval(J, true))
+		wrong(J, ERR_COMPILE, "The site's policy doesn't allow "
+		    "WebAssembly.");
 	m = wasm_read(b->p + from, len, &why);
 	if (m == NULL) {
 		snprintf(text, sizeof(text), "%s%s", js_utf8(J, js_to_str(J,

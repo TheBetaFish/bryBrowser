@@ -4863,7 +4863,8 @@ make(struct job *j, const struct node *n, const struct style *parent,
 	inherit(st, parent);
 	if (pseudo == 0)
 		holder_room(st, n);
-	if (pseudo == 0 && (text = node_attr(n, "style")) != NULL)
+	if (pseudo == 0 && (text = node_attr(n, "style")) != NULL &&
+	    (!j->d->no_style_attrs || n->styled_by_script))
 		own = css_inline(text, c->a, &nown);
 	vars_make(j, st, j->found, nfound, own, nown, pseudo);
 	/* First what others depend on, like the size of letters. */

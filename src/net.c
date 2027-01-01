@@ -813,6 +813,32 @@ unpack(struct request *r, const char *how)
 
 enum result { DONE, AGAIN, FAILED };
 
+/* Headers that say what a page may do, or how long it took to make */
+static bool
+is_rule(const char *name, size_t n)
+{
+	static const char *const rules[] = { "content-security-policy",
+	    "content-security-policy-report-only", "server-timing" };
+	int i;
+
+	for (i = 0; i < COUNT(rules); i++)
+		if (same_n(name, n, rules[i]))
+			return true;
+	return false;
+}
+
+static void
+rule_add(struct request *r, const char *name, size_t n, const char *v)
+{
+	char *was = r->rules;
+
+	if (was != NULL && strlen(was) > 256 * 1024)
+		return;
+	r->rules = xprintf("%s%.*s:%s\n", was != NULL ? was : "", (int)n,
+	    name, v);
+	free(was);
+}
+
 /* Ask once. AGAIN means that an old connection turned out to be closed. */
 static enum result
 ask_once(struct request *r, const char *url, bool post, bool fresh,
@@ -929,6 +955,8 @@ ask_once(struct request *r, const char *url, bool post, bool fresh,
 			    "set-cookie"))
 				buf_printf(&heads, "%.*s: %s\n", (int)n,
 				    line.p, v);
+			if (r->what == WHAT_PAGE && is_rule(line.p, n))
+				rule_add(r, line.p, n, v);
 			if (same_n(line.p, n, "content-length"))
 				length = strtoull(v, NULL, 10);
 			else if (same_n(line.p, n, "transfer-encoding"))
@@ -1108,10 +1136,11 @@ clean(struct request *r)
 	free(r->charset);
 	free(r->name);
 	free(r->refresh);
+	free(r->rules);
 	free(r->etag);
 	free(r->changed);
 	r->type = r->charset = r->name = r->refresh = r->etag = r->changed =
-	    NULL;
+	    r->rules = NULL;
 	r->save = false;
 	r->status = 0;
 	r->keeps = 600;

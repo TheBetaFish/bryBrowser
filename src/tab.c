@@ -83,6 +83,7 @@ past_free(struct past *q)
 	free(q->type);
 	free(q->charset);
 	free(q->refresh);
+	free(q->rules);
 	free(q->from);
 	free(q->base);
 	buf_free(&q->data);
@@ -469,6 +470,7 @@ page_show_past(struct tab *t, bool back, const char *error, int status)
 	put_text(b, q->type);
 	put_text(b, q->charset);
 	put_text(b, q->refresh);
+	put_text(b, q->rules);
 	put_text(b, error);
 	put_int(b, status);
 	put_int(b, t->npast);
@@ -584,7 +586,7 @@ own_show(struct tab *t, const char *url, bool new)
 
 void
 tab_text(struct tab *t, const char *url, const char *type, const char *text,
-    size_t n, const char *from, const char *base)
+    size_t n, const char *from, const char *base, const char *rules)
 {
 	struct buf data = { 0 };
 	struct past *q;
@@ -595,6 +597,7 @@ tab_text(struct tab *t, const char *url, const char *type, const char *text,
 	q->charset = xstrdup("utf-8");
 	q->from = copy_of(from);
 	q->base = copy_of(base);
+	q->rules = copy_of(rules);
 	q->data = data;
 	q->there = true;
 	while (t->npast > 0)
@@ -670,7 +673,7 @@ tab_load(struct tab *t, const char *url, const char *body, size_t len,
 	    url))) {
 		tab_top(t)->ads += !tab_top(t)->offline;
 		tab_text(t, "about:blank", "text/html", "", 0, kin_nobody,
-		    NULL);
+		    NULL, NULL);
 		return;
 	}
 	t->going = xstrdup(url);
@@ -713,7 +716,7 @@ tab_go(struct tab *t, const char *to, const char *body, size_t len,
 	t->crashed = false;
 	if (t->up != NULL && starts(url, "about:"))
 		tab_text(t, "about:blank", "text/html", "", 0, kin_rights(t),
-		    t->base);
+		    t->base, NULL);
 	else if (starts(url, "about:"))
 		own_show(t, url, true);
 	else
@@ -939,9 +942,11 @@ tab_got(struct tab *t, struct request *r)
 	free(q->type);
 	free(q->charset);
 	free(q->refresh);
+	free(q->rules);
 	q->type = source ? xstrdup("text/plain") : copy_of(r->type);
 	q->charset = copy_of(r->charset);
 	q->refresh = source ? NULL : copy_of(r->refresh);
+	q->rules = source ? NULL : copy_of(r->rules);
 	buf_free(&q->data);
 	q->data = r->data;
 	memset(&r->data, 0, sizeof(r->data));

@@ -388,6 +388,11 @@ kind('CompositionEvent', UIEvent, { data: '' });
 const TouchEvent = kind('TouchEvent', UIEvent, { touches: [],
 	targetTouches: [], changedTouches: [], ...keys });
 delete window.TouchEvent;
+const SecurityPolicyViolationEvent = kind('SecurityPolicyViolationEvent', Event,
+	{ documentURI: '', referrer: '', blockedURI: '', violatedDirective: '',
+	effectiveDirective: '', originalPolicy: '', sourceFile: '', sample: '',
+	disposition: 'enforce', statusCode: 0, lineNumber: 0,
+	columnNumber: 0 });
 const ErrorEvent = kind('ErrorEvent', Event, { message: '', filename: '',
 	lineno: 0, colno: 0, error: undefined });
 const PromiseRejectionEvent = kind('PromiseRejectionEvent', Event, {
@@ -490,7 +495,7 @@ function setHandler(o, type, f) {
 	const some = o[LISTEN] ?? (hidden(o, LISTEN, new Map()), o[LISTEN]);
 	some.set(type, [...some.get(type) ?? [], l]);
 }
-const make = Function;
+const make = $.make;
 function handler(o, type) {
 	const isWindow = o === window, el = isWindow ? toWindow.includes(type) ?
 		document.body : null : o;
@@ -506,7 +511,7 @@ function handler(o, type) {
 	if (l?.text === said)
 		return l.f;
 	let f = null;
-	try {
+	if ($.mayRun(el, said)) try {
 		f = make(...type === 'error' && isWindow ? ['event', 'source',
 			'lineno', 'colno', 'error'] : ['event'],
 			'with(document)with(this.form||{})with(this){' + said +
@@ -2101,9 +2106,11 @@ const word = (c, k, words, none = words[0]) => {
 			words[0];
 	}, function (v) { this.setAttribute(name, v); });
 };
-string(HTMLElement, 'title lang dir accessKey nonce inputMode ' +
+string(HTMLElement, 'title lang dir accessKey inputMode ' +
 	'enterKeyHint autocapitalize');
 boolean(HTMLElement, 'inert autofocus');
+get(HTMLElement.prototype, 'nonce', function () { return $.nonce(this); },
+	function (v) { $.nonce(this, text(v)); });
 
 const html = {};
 function element(name, tags, base = HTMLElement, more) {
@@ -2819,7 +2826,7 @@ function mediaPull(s, at, time) {
 		};
 		more(a.bytes, !a.more);
 		return more;
-	});
+	}, true);
 	f.id = id;
 }
 // It broke off. Later it may go on.
@@ -2952,7 +2959,7 @@ function mediaTail(s) {
 		};
 		more(a.bytes, !a.more);
 		return more;
-	});
+	}, true);
 }
 function mediaFail(s, code, why) {
 	const from = s.from, turn = s.turn;
@@ -5501,7 +5508,7 @@ class CSSStyleRule extends CSSRule {
 	}
 	get style() {
 		const el = document.createElement('i'), me = this;
-		el.setAttribute('style', inside(this));
+		$.style(el, false).cssText = inside(this);
 		return new Proxy($.style(el, false), {
 			get(o, k) {
 				const v = o[k];
@@ -9912,12 +9919,21 @@ function unask(id) {
 }
 // When the answer begins, f gets it. If there's more to come, it gives what
 // that is for: (bytes, the end, what went wrong).
-function ask(method, url, headers, b, mode, cred, f) {
+function ask(method, url, headers, b, mode, cred, f, film = false) {
 	const h = [];
 	for (const [k, v] of headers)
 		h.push(k, v);
-	const id = $.fetch(method, url, h, b === null ? null : b.byteLength ===
-		b.buffer.byteLength ? b.buffer : b.slice().buffer, mode, cred);
+	let id;
+	try {
+		id = $.fetch(method, url, h, !b ? null : b.byteLength ===
+			b.buffer.byteLength ? b.buffer : b.slice().buffer, mode,
+			cred, film);
+	} catch (e) {
+		if (!film)
+			throw e;
+		later(() => f({ why: e.message }));
+		return 0;
+	}
 	asked.set(id, f);
 	return id;
 }
@@ -12689,7 +12705,10 @@ class WebSocket extends EventTarget {
 		this.#url = u.href;
 		this.#id = ++lastSock;
 		socks.set(this.#id, (...a) => this.#told(...a));
-		$.sock(this.#id, 0, this.#url, kinds.join(', '));
+		if ($.mayAsk(this.#url))
+			$.sock(this.#id, 0, this.#url, kinds.join(', '));
+		else
+			later(() => this.#told(4, '', 1006, false));
 	}
 	get url() { return this.#url; }
 	get readyState() { return this.#state; }
@@ -14167,8 +14186,11 @@ for (const k of ['encrypt', 'decrypt', 'sign', 'verify', 'generateKey',
 	SubtleCrypto.prototype[k] = { async [k]() {
 		fail('NotSupportedError', 'This is not supported.');
 	} }[k];
+// Nobody can have changed what came like this.
+const safe = /^(https:|file:|http:\/\/(localhost|127(\.\d+){3}|\[::1\])(:|$))/.test(
+	kin.own ? $.url(false).split('/', 3).join('/') : origin);
 const crypto = new Crypto(TRUSTED), subtle = new SubtleCrypto(TRUSTED);
-if (/^https:|^file:/.test($.url(false)))
+if (safe)
 	get(Crypto.prototype, 'subtle', () => subtle);
 else
 	delete Crypto.prototype.randomUUID;
@@ -14188,6 +14210,26 @@ class PerformanceMark extends PerformanceEntry {
 }
 class PerformanceMeasure extends PerformanceEntry {}
 class PerformanceResourceTiming extends PerformanceEntry {}
+class PerformanceServerTiming {}
+// "cache;desc=hit, db;dur=53": what the server says that it did
+function serverTimes() {
+	const all = [], one = /([^\s,;=]+)((?:\s*;\s*[^\s,;=]+(?:\s*=\s*(?:"(?:[^"\\]|\\.)*"|[^\s,;"]*))?)*)/g,
+		more = /([^\s,;=]+)\s*=\s*(?:"((?:[^"\\]|\\.)*)"|([^\s,;"]*))/g;
+	for (const line of $.serverTiming())
+		for (const [, name, rest] of line.matchAll(one)) {
+			const said = { name, duration: 0, description: '' };
+			for (const [, k, long, short] of rest.matchAll(more)) {
+				const v = long?.replace(/\\(.)/g, '$1') ?? short;
+				if (k.toLowerCase() === 'dur')
+					said.duration = parseFloat(v) || 0;
+				else if (k.toLowerCase() === 'desc')
+					said.description = v;
+			}
+			all.push(freeze(assign(new PerformanceServerTiming(),
+				said)));
+		}
+	return freeze(all);
+}
 // How the page itself came: when is known of the end only.
 class PerformanceNavigationTiming extends PerformanceResourceTiming {}
 const came = assign(new PerformanceNavigationTiming(), {
@@ -14198,7 +14240,8 @@ const came = assign(new PerformanceNavigationTiming(), {
 	connectStart: 0, connectEnd: 0, secureConnectionStart: 0,
 	requestStart: 0, responseStart: 0, responseEnd: 0, transferSize: 0,
 	encodedBodySize: 0, decodedBodySize: 0, responseStatus: 200,
-	nextHopProtocol: 'http/1.1', deliveryType: '', serverTiming: [],
+	nextHopProtocol: 'http/1.1', deliveryType: '', serverTiming:
+	serverTimes(),
 	renderBlockingStatus: 'non-blocking', unloadEventStart: 0,
 	unloadEventEnd: 0, domInteractive: 0, domContentLoadedEventStart: 0,
 	domContentLoadedEventEnd: 0, domComplete: 0, loadEventStart: 0,
@@ -14631,9 +14674,10 @@ const plainly = { document, navigator, history, customElements: new
 	Screen(TRUSTED), locationbar: new BarProp(), menubar: new BarProp(),
 	personalbar: new BarProp(), scrollbars: new BarProp(), statusbar: new
 	BarProp(), toolbar: new BarProp(), clientInformation: navigator,
-	external: {}, scheduler: new Scheduler(), indexedDB: new IDBFactory(TRUSTED), isSecureContext: /^https:|^file:/.test(kin.own ? $.url(
-	false) : origin), origin, crossOriginIsolated: false, frameElement:
-	null, opener: kin.opener ? otherWindow(OPENER, 0) : null, status: '',
+	external: {}, scheduler: new Scheduler(), indexedDB: new
+	IDBFactory(TRUSTED), isSecureContext: safe, origin,
+	crossOriginIsolated: false, originAgentCluster: true,
+	frameElement: null, opener: kin.opener ? otherWindow(OPENER, 0) : null, status: '',
 	closed: false };
 for (const k in plainly)
 	defineProperty(window, k, { value: plainly[k], enumerable: true,
@@ -15495,6 +15539,17 @@ return {
 			mediaAttr(el, k, v);
 	},
 	sounded: (...a) => soundNews(...a),
+	refused(el, rule, blocked, originalPolicy, only, sample) {
+		const e = new SecurityPolicyViolationEvent(
+			'securitypolicyviolation', { bubbles: true, composed:
+			true, documentURI: $.url(false), referrer: working ? ''
+			: document.referrer, blockedURI: blocked,
+			violatedDirective: rule, effectiveDirective: rule,
+			originalPolicy, disposition: only ? 'report' :
+			'enforce', statusCode: 200, sample });
+		dispatch(el?.isConnected ? el : working ? window : document, e,
+			true);
+	},
 	popped(state, was) {
 		const now = $.url(false);
 		let v = null;

@@ -87,6 +87,7 @@ struct node {
 	bool own_attrs;			/* no other has the same list */
 	bool counted;			/* the index of what's in it is right */
 	bool ran;			/* a <script> that has begun */
+	bool styled_by_script;		/* its style="", as el.style says */
 	bool in_order;			/* a <script> that waits its turn */
 	bool held;			/* there's other room in it now */
 	bool custom;			/* scripts want to know about it */
@@ -115,6 +116,7 @@ struct node {
 	const char *pic_said;		/* its colors, from the style */
 	/* For scripts */
 	void *js;			/* what they see of it */
+	const char *nonce;		/* hidden from others, or NULL */
 	struct node *inside;		/* of a <template> */
 	struct node *added;		/* style sheets that scripts have
 					 * added to this tree */
@@ -128,6 +130,7 @@ struct doc {
 	const char *title;
 	const char *refresh;		/* of <meta http-equiv=refresh> */
 	bool quirks;
+	bool no_style_attrs;		/* the site's policy forbids them */
 	bool tight;			/* no room for letters below pictures */
 	bool scripts;			/* they'll run: keep all of it */
 	int nodes;

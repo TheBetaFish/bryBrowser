@@ -465,6 +465,8 @@ struct js {
 	void (*module_want)(js *J, struct js_module *m);
 	char *(*module_url)(js *J, const char *base, const char *name);
 	jsv (*module_meta)(js *J, struct js_module *m);
+	/* May a text become a program now? */
+	bool (*may_eval)(js *J, bool wasm);
 	uint64_t rnd[2];
 };
 

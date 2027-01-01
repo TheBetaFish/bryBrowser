@@ -219,6 +219,92 @@ world_colors(struct world *w)
 	world_call(w, colors, NULL, NULL);
 }
 
+/* ---- What the site's policy didn't allow ---- */
+
+static jsv
+refused(js *J, void *with)
+{
+	W;
+	const struct broken *b = with;
+	jsv a[6];
+
+	a[0] = b->node != NULL ? dom_wrap(w, b->node) : JS_NULL;
+	a[1] = js_text(J, b->rule);
+	a[2] = js_text(J, b->blocked);
+	a[3] = js_text(J, b->policy);
+	a[4] = js_bool(b->only_told);
+	a[5] = js_text(J, b->sample);
+	return world_hook(w, HOOK_refused, 6, a);
+}
+
+static bool
+may_eval(js *J, bool wasm)
+{
+	return page_lets(world_of(J)->p, NULL, (struct deed){ .what = wasm ?
+	    DUTY_WASM : DUTY_EVAL });
+}
+
+/* mayRun(element, text): what's in its onclick="" and so on */
+FN(fn_may_run)
+{
+	W;
+	size_t len;
+	const char *s = js_utf8(J, js_to_str(J, ARG(1)), &len);
+
+	(void)self;
+	return js_bool(page_lets(w->p, dom_node(J, ARG(0)), (struct deed){
+	    .what = DUTY_HANDLER, .text = s, .n = len }));
+}
+
+/* mayAsk(address): for a WebSocket */
+FN(fn_may_ask)
+{
+	(void)self;
+	return js_bool(page_lets(world_of(J)->p, NULL, (struct deed){ .what =
+	    DUTY_ASK, .url = js_utf8(J, js_to_str(J, ARG(0)), NULL) }));
+}
+
+/* make(names..., text): a function from an attribute. That's new Function(),
+ * but for another rule. */
+FN(fn_make)
+{
+	(void)self;
+	return js_function(J, "function", n, a);
+}
+
+/* nonce(element), or what it is now */
+FN(fn_nonce)
+{
+	W;
+	struct node *e = dom_self(J, ARG(0));
+	const char *v;
+
+	(void)self;
+	if (n > 1) {
+		e->nonce = dom_keep(w, ARG(1), NULL);
+		return JS_UNDEF;
+	}
+	v = e->nonce != NULL ? e->nonce : node_attr(e, "nonce");
+	return js_text(J, v != NULL ? v : "");
+}
+
+/* What the server said of how it made the page */
+FN(fn_timing)
+{
+	const char *s = world_of(J)->p->rules;
+	struct js_arr *r = js_arr_new(J, 0);
+
+	(void)self, (void)n, (void)a;
+	while (s != NULL && *s != '\0') {
+		size_t len = strcspn(s, "\n");
+
+		if (starts(s, "server-timing:"))
+			js_push(J, r, js_text_n(J, s + 14, len - 14));
+		s += len + (s[len] == '\n');
+	}
+	return js_from_obj(r);
+}
+
 /* ---- Scripts ---- */
 
 struct text { const char *s; size_t n; const char *name; };
@@ -235,6 +321,10 @@ void
 world_say(struct world *w, const char *text)
 {
 	struct text t = { text, strlen(text), "javascript:" };
+
+	if (!page_lets(w->p, NULL, (struct deed){ .what = DUTY_SCRIPT, .text =
+	    text, .n = t.n }))
+		return;
 
 	world_call(w, run_text, &t, NULL);
 }
@@ -374,17 +464,35 @@ world_script(struct world *w, struct node *n, bool parsed)
 	n->ran = true;
 	if (!module && node_attr(n, "nomodule") != NULL)
 		return;
+	if (src == NULL) {
+		bool fine;
+
+		node_text(n, &b);
+		buf_add(&b, "", 0);
+		fine = page_lets(w->p, n, (struct deed){ .what = DUTY_SCRIPT,
+		    .text = b.p, .n = b.n, .brought = !parsed });
+		buf_free(&b);
+		if (!fine)
+			return;
+	}
 	s = xcalloc(1, sizeof(*s));
 	s->node = n;
 	s->is_module = module;
 	if (src != NULL) {
 		s->url = starts(src, "blob:") && world_blob(w, src) != NULL ?
-		    xstrdup(world_blob(w, src)) : url_join(w->d->base, src);
+		    xstrdup(world_blob(w, src)) : page_join(w->p, src);
 		if (s->url == NULL)
 			s->url = xstrdup(src);
-		if (page_may(w->p, s->url) && !module)
+		if (!page_lets(w->p, n, (struct deed){ .what = DUTY_SCRIPT,
+		    .url = starts(src, "blob:") ? src : s->url, .brought =
+		    !parsed }))
+			s->is_module = module = false;	/* It can't come. */
+		else if (page_may(w->p, s->url) && !module)
 			s->entry = page_text(w->p, s->url);
 	}
+	if (page_nonce(w->p, n) != NULL && w->p->policy != NULL && (src == NULL
+	    || s->entry != NULL || module))
+		w->nonce = page_nonce(w->p, n);
 	if (parsed)
 		s->how = module ? any ? RUN_ANY : RUN_LATER : src == NULL ?
 		    RUN_NOW : any ? RUN_ANY : defer ? RUN_LATER : RUN_NOW;
@@ -472,6 +580,7 @@ bool
 world_work(struct world *w, int64_t now)
 {
 	struct moved e;
+	struct broken *b;
 	int64_t limit = now_ms() + AT_ONCE;
 	bool did = false, failed;
 	struct node *n;
@@ -498,6 +607,11 @@ world_work(struct world *w, int64_t now)
 		did = true;
 		if (w->dead || now_ms() > limit)
 			break;
+	}
+	while (!w->dead && (b = page_broken(w->p)) != NULL) {
+		world_call(w, refused, b, NULL);
+		broken_free(b);
+		did = true;
 	}
 	now = now_ms();
 	while (!w->dead && w->p->moves != NULL && motions_next(w->p->moves,
@@ -657,7 +771,9 @@ module_want(js *J, struct js_module *m)
 	struct entry *e;
 	struct wait *q;
 
-	if (!page_may(w->p, m->url)) {
+	if (!page_may(w->p, m->url) || !page_lets(w->p, NULL, (struct deed){
+	    .what = DUTY_SCRIPT, .url = m->url, .nonce = w->nonce, .brought =
+	    true })) {
 		js_module_failed(J, m, "This address isn't allowed here");
 		return;
 	}
@@ -800,6 +916,7 @@ FN(fn_fetch)
 	struct buf lines = { 0 };
 	struct request *r;
 	struct ask *k, *i;
+	char *safe;
 	const char **said;
 	uint32_t h;
 	int busy = 0;
@@ -815,6 +932,15 @@ FN(fn_fetch)
 		busy++;
 	if (busy > 500)
 		js_type_error(J, "Too many requests at once.");
+	if (starts(url, "http:") && policy_lifts(w->p->policy)) {
+		safe = page_join(w->p, url);
+		url = js_utf8(J, js_text(J, safe), NULL);
+		free(safe);
+	}
+	if (!page_lets(w->p, NULL, (struct deed){ .what = js_truth(J,
+	    ARG(6)) ? DUTY_MEDIA : DUTY_ASK, .url = url }))
+		js_type_error(J, "Failed to fetch: the site's policy doesn't "
+		    "allow this address.");
 	if (starts(url, "blob:")) {
 		url = world_blob(w, url);
 		if (url == NULL)
@@ -1570,6 +1696,10 @@ begin(js *J, void *with)
 		{ "document", fn_document, 0, 0, 0 },
 		{ "dark", fn_dark, 0, 0, 0 },
 		{ "digest", fn_digest, 2, 0, 0 },
+		{ "mayRun", fn_may_run, 2, 0, 0 },
+		{ "mayAsk", fn_may_ask, 1, 0, 0 }, { "make", fn_make, 2, 0, 0 },
+		{ "nonce", fn_nonce, 1, 0, 0 },
+		{ "serverTiming", fn_timing, 0, 0, 0 },
 	};
 	static const char *const names[] = {
 #define H(x) #x,
@@ -1632,6 +1762,7 @@ world_new(struct page *p)
 		w->dead = true;
 		return w;
 	}
+	J->may_eval = may_eval;
 	if (p->script != NULL) {
 		struct script *s = w->scripts = xcalloc(1, sizeof(*s));
 

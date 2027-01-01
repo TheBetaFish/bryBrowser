@@ -1400,6 +1400,10 @@ dom_attr(struct world *w, struct node *n, const char *name, const char *value)
 		return;
 	node_set(w->d, n, name, value);
 	w->version++;
+	if (strcmp(name, "style") == 0)
+		n->styled_by_script = false;
+	else if (strcmp(name, "nonce") == 0)
+		n->nonce = value;
 	if (name[0] == 'o' && name[1] == 'n') {
 		jsv a[2] = { dom_wrap(w, n), js_text(J, name) };
 
@@ -1907,10 +1911,25 @@ from_short(const char *name, const struct said *s)
 	return none;
 }
 
+/* style="..." may be forbidden. Then only what scripts say here counts. */
+static const char *
+said_by(const struct doc *d, const struct node *e)
+{
+	return d->no_style_attrs && !e->styled_by_script ? NULL :
+	    node_attr(e, "style");
+}
+
+static void
+styled(struct world *w, struct node *e, const char *text)
+{
+	dom_attr(w, e, intern("style", 5), text);
+	e->styled_by_script = true;
+}
+
 static jsv
 said_get(js *J, const struct node *e, const char *name, bool priority)
 {
-	const char *text = node_attr(e, "style");
+	const char *text = said_by(world_of(J)->d, e);
 	struct said *s;
 	struct span v;
 	int n, i;
@@ -1936,7 +1955,7 @@ static void
 said_set(struct world *w, struct node *e, const char *name, const char *value,
     bool important)
 {
-	const char *text = node_attr(e, "style"), *after;
+	const char *text = said_by(w->d, e), *after;
 	struct said *s;
 	struct buf b = { 0 }, tidy = { 0 };
 	bool done = *value == '\0', changed = false;
@@ -1991,7 +2010,7 @@ said_set(struct world *w, struct node *e, const char *name, const char *value,
 	buf_free(&b);
 	buf_free(&tidy);
 	if (changed)
-		dom_attr(w, e, intern("style", 5), after);
+		styled(w, e, after);
 }
 
 static struct node *
@@ -2310,7 +2329,7 @@ FN(style_unsay)
 FN(style_text)
 {
 	struct node *e = style_node(J, self);
-	const char *v = node_attr(e, "style");
+	const char *v = said_by(world_of(J)->d, e);
 
 	UNUSED;
 	return js_text(J, v != NULL && ((struct js_host *)js_ptr(self))->cls ==
@@ -2323,7 +2342,7 @@ FN(style_set_text)
 	struct node *e = style_node(J, self);
 
 	if (((struct js_host *)js_ptr(self))->cls == &style_class)
-		dom_attr(w, e, intern("style", 5), dom_keep(w, ARG(0), NULL));
+		styled(w, e, dom_keep(w, ARG(0), NULL));
 	return JS_UNDEF;
 }
 
@@ -2333,7 +2352,7 @@ FN(style_length)
 	int many;
 
 	UNUSED;
-	said_read(node_attr(e, "style"), &many);
+	said_read(said_by(world_of(J)->d, e), &many);
 	return js_num(many);
 }
 

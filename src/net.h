@@ -56,6 +56,8 @@ struct request {
 	bool save;
 	int64_t size;		/* of a file to save, or -1 */
 	char *refresh;		/* the header, or NULL */
+	char *rules;		/* of a page: lines of headers that say what it
+				 * may do, or NULL */
 	char *heads;		/* the answer's headers, if method was given */
 	struct buf data;
 	struct picture *pic;

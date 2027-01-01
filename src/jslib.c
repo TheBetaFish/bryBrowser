@@ -613,12 +613,21 @@ lib_object(js *J)
 
 /* ---- Function ---- */
 
+static void
+may_eval(js *J)
+{
+	if (J->may_eval != NULL && !J->may_eval(J, false))
+		js_fail(J, P_EVAL_ERROR, "The site's policy doesn't allow "
+		    "making scripts out of text.");
+}
+
 FN(function_new)
 {
 	static const char *const kinds[] = { "function", "function*",
 	    "async function", "async function*" };
 
 	(void)self;
+	may_eval(J);
 	return js_function(J, kinds[J->callee->magic], n, a);
 }
 
@@ -2241,6 +2250,7 @@ FN(eval)
 	(void)self;
 	if (!js_is_str(ARG(0)))
 		return ARG(0);
+	may_eval(J);
 	s = js_utf8(J, a[0], &len);
 	return js_eval_in(J, s, len, js_ptr(J->eval_out));
 }
@@ -2257,6 +2267,7 @@ FN(direct)
 		return js_call(J, a[0], JS_UNDEF, n - 2, a + 2);
 	if (!js_is_str(ARG(2)))
 		return ARG(2);
+	may_eval(J);
 	s = js_utf8(J, a[2], &len);
 	return js_eval_in(J, s, len, js_ptr(a[1]));
 }

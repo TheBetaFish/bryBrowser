@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<!-- SPDX-License-Identifier: 0BSD -->
+<!-- What a page's own policy lets it do. See tests/scripts.sh -->
+<title>Policy</title>
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-good' 'report-sample' 'sha256-KF783QApEVwP3Vbu3ld6FkZEbKbVpSBC1CP6zexLG7M='; style-src 'nonce-good'; img-src data:; connect-src https://*.site.test:*/in/; form-action 'none'; base-uri 'none'">
+<base href="https://elsewhere.test/">
+<style nonce="good">#a { height: 11px }</style>
+<style>#a { height: 99px }</style>
+<div id="a" style="margin-left: 9px" onclick="clicked = 1">a</div>
+<script>var never = 1;</script>
+<script>var hashed = 1;</script>
+<form id="f" action="https://elsewhere.test/"></form>
+<pre id="out"></pre>
+<script nonce="good">
+'use strict';
+let count = 0;
+const seen = [];
+const say = (...a) => document.getElementById('out').append(`${++count} ${
+	a.map(x => typeof x === 'object' ? JSON.stringify(x) : String(x)).join(
+	' ')}\n`);
+const no = f => { try { return f(); } catch (e) { return e.name; } };
+const wait = ms => new Promise(r => setTimeout(r, ms));
+const picture = u => new Promise(r => {
+	const i = new Image();
+	i.onload = () => r('here');
+	i.onerror = () => r('not here');
+	i.src = u;
+});
+const ask = u => fetch(u).then(() => 'asked', e => e.message.includes(
+	'policy') ? 'refused' : 'asked');
+document.addEventListener('securitypolicyviolation', e => seen.push(`${
+	e.effectiveDirective} ${e.blockedURI} ${e.target.nodeName} ${e.sample}`));
+addEventListener('load', async () => {
+	const a = document.getElementById('a'), st = getComputedStyle(a);
+	say('scripts', typeof never, hashed);
+	say('styles', st.height, st.marginLeft);
+	say('base', document.baseURI === document.URL);
+	a.click();
+	say('onclick', typeof clicked);
+	a.style.marginTop = '5px';
+	say('el.style', st.marginTop, st.marginLeft, a.style.cssText);
+	a.setAttribute('style', 'margin-top: 8px');
+	say('setAttribute', st.marginTop, [a.style.cssText]);
+	say('eval', no(() => eval('1')), no(() => new Function('return 1')()),
+		no(() => (0, eval)('1')), eval(5));
+	say('wasm', await WebAssembly.compile(new Uint8Array([0, 97, 115, 109,
+		1, 0, 0, 0])).catch(e => e.name));
+	const s = document.createElement('script');
+	s.textContent = 'var added = 1';
+	document.body.append(s);
+	const t = document.createElement('script');
+	t.nonce = 'good';
+	t.textContent = 'var allowed = 1';
+	document.body.append(t);
+	say('added', typeof added, allowed);
+	const i = document.createElement('div');
+	i.innerHTML = '<p style="margin-left: 3px">b<\/p>';
+	document.body.append(i);
+	say('innerHTML', getComputedStyle(i.firstChild).marginLeft);
+	const sheet = new CSSStyleSheet();
+	sheet.replaceSync('#a { width: 40px }');
+	document.adoptedStyleSheets = [sheet];
+	say('adopted', st.width);
+	say('pictures', await picture('data:image/gif;base64,R0lGODlhAQABAIAAAAA' +
+		'AAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7'), await picture(
+		'https://elsewhere.test/a.png'));
+	say('fetch', await ask('https://a.site.test/in/x?y'), await ask(
+		'https://a.site.test:81/in/'), await ask(
+		'https://a.site.test/out'), await ask('https://site.test/in/'),
+		await ask('http://a.site.test/in/'));
+	document.getElementById('f').submit();
+	await wait(50);
+	for (const x of [...new Set(seen)].sort())
+		say(x);
+});
+</script>

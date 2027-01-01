@@ -1839,6 +1839,8 @@ node_copy(struct doc *d, const struct node *n, bool all)
 		at->text_len = k->text_len;
 		at->open = k->open;
 		at->ran = k->ran;
+		at->nonce = k->nonce;
+		at->styled_by_script = k->styled_by_script;
 		/* Now the list is shared. */
 		at->own_attrs = false;
 		((struct node *)k)->own_attrs = false;

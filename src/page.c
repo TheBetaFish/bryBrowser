@@ -163,6 +163,134 @@ beside(const char *from, const char *to)
 	return r;
 }
 
+/* ---- What the site's own policy says ---- */
+
+const char *
+page_nonce(struct page *p, struct node *n)
+{
+	const char *v = node_attr(n, "nonce");
+
+	if (v != NULL && *v != '\0' && policy_sent(p->policy)) {
+		/* Something that got into the page can't read it then, like
+		 * script[nonce^=a] in a style sheet. */
+		n->nonce = v;
+		node_set(p->doc, n, intern("nonce", 5), "");
+	}
+	return n->nonce != NULL ? n->nonce : v;
+}
+
+struct told_of { struct page *p; struct node *n; const struct deed *w; };
+
+static void
+refused(void *with, const struct refusal *r)
+{
+	const struct told_of *t = with;
+	struct page *p = t->p;
+	struct broken *b, **at;
+	uint32_t key = (hash(r->blocked) * 31 + hash(r->rule)) | 1;
+	int i, count = 0;
+
+	/* What a style sheet wants is asked for again and again. */
+	if (t->n == NULL) {
+		for (i = 0; i < COUNT(p->broken_at); i++)
+			if (p->broken_at[i] == key)
+				return;
+		p->broken_at[p->nbroken++ % COUNT(p->broken_at)] = key;
+	}
+	if (world_talks)
+		fprintf(stderr, "%s: %s: %.200s\n", r->only_told ?
+		    "the site's policy wouldn't allow" :
+		    "the site's policy doesn't allow", r->rule, r->blocked);
+	for (at = &p->broken; *at != NULL; at = &(*at)->next)
+		if (++count > 200)
+			return;
+	b = *at = xcalloc(1, sizeof(*b));
+	b->node = t->n;
+	b->rule = xstrdup(r->rule);
+	/* Of these, only what they are */
+	if (t->w->what == DUTY_FRAME && !url_same_origin(page_from(p),
+	    r->blocked) && starts(r->blocked, "http"))
+		b->blocked = url_origin(r->blocked);
+	else
+		b->blocked = xstrndup(r->blocked, strcspn(r->blocked, starts(
+		    r->blocked, "data:") || starts(r->blocked, "blob:") ||
+		    starts(r->blocked, "about:") ? ":" : "#"));
+	b->policy = xstrdup(r->policy);
+	b->sample = r->sample && t->w->text != NULL ? xstrndup(t->w->text,
+	    t->w->n < 40 ? t->w->n : 40) : xstrdup("");
+	b->only_told = r->only_told;
+}
+
+bool
+page_lets(struct page *p, struct node *n, struct deed w)
+{
+	struct told_of t = { p, n, &w };
+
+	if (p->policy == NULL)
+		return true;
+	if (n != NULL && w.nonce == NULL && (w.what == DUTY_SCRIPT || w.what ==
+	    DUTY_STYLE))
+		w.nonce = page_nonce(p, n);
+	return policy_lets(p->policy, page_from(p), &w, refused, &t);
+}
+
+char *
+page_join(const struct page *p, const char *link)
+{
+	char *url = url_join(p->doc->base, link), *safe;
+
+	if (url == NULL || !starts(url, "http:") || !policy_lifts(p->policy))
+		return url;
+	safe = xprintf("https:%s", url + 5);
+	free(url);
+	return safe;
+}
+
+void
+broken_free(struct broken *b)
+{
+	free(b->rule);
+	free(b->blocked);
+	free(b->policy);
+	free(b->sample);
+	free(b);
+}
+
+struct broken *
+page_broken(struct page *p)
+{
+	struct broken *b = p->broken;
+
+	if (b != NULL)
+		p->broken = b->next;
+	return b;
+}
+
+/* What the server said, and the page itself in its <head> */
+static void
+policy_set(struct page *p)
+{
+	struct node *n;
+	const char *v;
+
+	policy_read(&p->policy, p->rules);
+	for (n = p->doc->head; n != NULL; n = node_next(n, p->doc->head))
+		if (n->tag == TAG_meta && (v = node_attr(n, "http-equiv")) !=
+		    NULL && same(v, "content-security-policy") && (v =
+		    node_attr(n, "content")) != NULL)
+			policy_add(&p->policy, v, strlen(v), false, true);
+	if (p->policy == NULL)
+		return;
+	if (strcmp(p->doc->base, p->doc->url) != 0 && about.kin.base == NULL &&
+	    !page_lets(p, NULL, (struct deed){ .what = DUTY_BASE, .url =
+	    p->doc->base })) {
+		free(p->doc->base);
+		p->doc->base = xstrdup(p->doc->url);
+	}
+	p->doc->no_style_attrs = !policy_lets(p->policy, page_from(p),
+	    &(struct deed){ .what = DUTY_STYLE_ATTR }, NULL, NULL);
+}
+
 /* Web pages have no business with files here, nor with this program. */
 const char *
 page_from(const struct page *p)
@@ -210,8 +338,16 @@ doc_drop(struct page *p)
 	struct wish *w;
 	int i;
 
+	struct broken *b;
+
 	world_free(p->world);
 	p->world = NULL;
+	while ((b = page_broken(p)) != NULL)
+		broken_free(b);
+	policy_free(p->policy);
+	p->policy = NULL;
+	p->nbroken = 0;
+	memset(p->broken_at, 0, sizeof(p->broken_at));
 	effects_drop(p);
 	free(p->icon);
 	p->icon = NULL;
@@ -337,7 +473,9 @@ slot_fill(struct page *p, int i, const char *text, size_t len,
 		struct entry *e;
 		int s;
 
-		if (url != NULL && page_allowed(page_from(p), url)) {
+		if (url != NULL && page_allowed(page_from(p), url) &&
+		    page_lets(p, NULL, (struct deed){ .what = DUTY_STYLE,
+		    .url = url })) {
 			e = entry_use(p, url, WHAT_CSS);
 			s = slot_add(p, e, media, layer, i);
 			if (e->text != NULL)
@@ -707,7 +845,7 @@ source_for(struct page *p, const struct node *img)
 static void
 picture_want(struct page *p, struct node *n)
 {
-	bool film = n->tag == TAG_video;
+	bool film = n->tag == TAG_video, fine;
 	const char *src = node_attr(n, film ? "poster" : "src"), *v;
 	char *url = NULL, *link = NULL;
 	struct entry *e;
@@ -737,13 +875,16 @@ picture_want(struct page *p, struct node *n)
 		v = world_blob(p->world, src);
 		url = v != NULL ? xstrdup(v) : NULL;
 	} else if (src != NULL && *src != '\0')
-		url = url_join(p->doc->base, src);
+		url = page_join(p, src);
+	fine = url == NULL || (page_allowed(page_from(p), url) && page_lets(p,
+	    n, (struct deed){ .what = DUTY_PICTURE, .url = starts(src,
+	    "blob:") ? src : url }));
 	free(link);
 	if (url == NULL) {
 		n->pic_failed = true;
 		return;
 	}
-	if (!page_allowed(page_from(p), url)) {
+	if (!fine) {
 		/* Something that fails, so that scripts hear about it */
 		free(url);
 		url = xstrdup("data:,");
@@ -799,7 +940,9 @@ page_icon(struct page *p, int w, bool *done)
 			url = url_join(p->doc->base, node_attr(best, "href"));
 		else if (starts(p->url, "http"))
 			url = url_join(p->url, "/favicon.ico");
-		if (url == NULL || !page_allowed(page_from(p), url)) {
+		if (url == NULL || !page_allowed(page_from(p), url) ||
+		    !page_lets(p, NULL, (struct deed){ .what = DUTY_PICTURE,
+		    .url = url })) {
 			free(url);
 			return NULL;
 		}
@@ -889,8 +1032,11 @@ link_in(struct page *p, struct node *n)
 		/* Get it already. Some have a script that waits for it. */
 		v = node_attr(n, "as");
 		if (v == NULL || same(v, "script") || same(v, "style")) {
-			url = url_join(p->doc->base, t);
-			if (url != NULL && page_may(p, url))
+			url = page_join(p, t);
+			if (url != NULL && page_may(p, url) && page_lets(p, n,
+			    (struct deed){ .what = v != NULL && same(v,
+			    "style") ? DUTY_STYLE : DUTY_SCRIPT, .url = url,
+			    .brought = true }))
 				page_wait(p, n, entry_use(p, url, WHAT_CSS));
 			free(url);
 		}
@@ -898,13 +1044,19 @@ link_in(struct page *p, struct node *n)
 	}
 	if (!sheet || other || p->nslots >= 3000)
 		return;
-	url = url_join(p->doc->base, t);
+	url = page_join(p, t);
 	v = node_attr(n, "media");
 	/* "print" first and all with a script: a trick to load it later */
 	if (v != NULL && node_attr(n, "onload") != NULL && same(v, "print") &&
 	    !p->world_on)
 		v = NULL;
-	if (url != NULL && page_allowed(page_from(p), url)) {
+	if (url != NULL && page_allowed(page_from(p), url) && !page_lets(p, n,
+	    (struct deed){ .what = DUTY_STYLE, .url = url })) {
+		/* Something that fails, so that scripts hear about it */
+		if (p->world_on)
+			page_wait(p, n, entry_use(p, "about:refused",
+			    WHAT_CSS));
+	} else if (url != NULL && page_allowed(page_from(p), url)) {
 		e = entry_use(p, url, WHAT_CSS);
 		s = slot_add(p, e, v, NULL, -1);
 		p->slot[s].node = n;
@@ -926,6 +1078,13 @@ style_in(struct page *p, struct node *n)
 		return;
 	buf_add(&css, "", 0);
 	node_text(n, &css);
+	/* Those of scripts alone aren't in the page itself. */
+	if ((n->parent == NULL || n->parent->host == NULL || n->parent->host->
+	    added != n->parent) && !page_lets(p, n, (struct deed){ .what =
+	    DUTY_STYLE, .text = css.p, .n = css.n })) {
+		buf_free(&css);
+		return;
+	}
 	s = slot_add(p, NULL, node_attr(n, "media"), NULL, -1);
 	p->slot[s].node = n;
 	slot_fill(p, s, css.p, css.n, p->doc->base);
@@ -1002,6 +1161,8 @@ doc_set(struct page *p, char *text, size_t len, bool plain)
 		free(p->doc->url);
 		p->doc->url = xstrdup(p->url);
 	}
+	if (!plain)
+		policy_set(p);
 	p->since = now_ms();
 	p->need_style = p->need_all = p->need_layout = true;
 	p->later = 0;
@@ -1070,6 +1231,7 @@ page_free(struct page *p)
 	world_kept(p, false, NULL, NULL, false);
 	world_kept(p, true, NULL, NULL, false);
 	free(p->state);
+	free(p->rules);
 	free(p->used);
 	free(p->url);
 	free(p->want);
@@ -1294,6 +1456,8 @@ page_open(struct page *p, struct request *r)
 
 		buf_add(&r->data, "", 0);
 		text = html_utf8(r->data.p, r->data.n, r->charset, &len);
+		free(p->rules);
+		p->rules = r->rules != NULL ? xstrdup(r->rules) : NULL;
 		show(p, url, text, len, plain);
 		if (r->refresh != NULL)
 			refresh_read(p, r->refresh);
@@ -1496,7 +1660,9 @@ background_want(struct page *p, const struct style *st)
 		char *url = image != NULL ? css_url((struct span){ image,
 		    strlen(image) }) : NULL;
 
-		if (url != NULL && page_allowed(page_from(p), url))
+		if (url != NULL && page_allowed(page_from(p), url) &&
+		    page_lets(p, NULL, (struct deed){ .what = DUTY_PICTURE,
+		    .url = url }))
 			entry_use(p, url, WHAT_PICTURE);
 		free(url);
 	}
@@ -1664,9 +1830,9 @@ letters_want(struct page *p)
 	bool here = false;
 
 	while ((f = typecase_next(p->letters, &url)) != NULL) {
-		struct entry *e = page_allowed(page_from(p), url) ?
-		    entry_use(p, url,
-		    WHAT_FONT) : NULL;
+		struct entry *e = page_allowed(page_from(p), url) &&
+		    page_lets(p, NULL, (struct deed){ .what = DUTY_FONT,
+		    .url = url }) ? entry_use(p, url, WHAT_FONT) : NULL;
 
 		face_wait(f, e);
 		if (e != NULL && !e->loading) {
@@ -2271,11 +2437,12 @@ page_send(struct page *p, struct node *form, struct node *button, char **url,
 	if (enc == NULL)
 		enc = node_attr(form, "enctype");
 	*url = action == NULL || *action == '\0' ? xstrdup(p->url) :
-	    url_join(p->doc->base, action);
+	    page_join(p, action);
 	*body = NULL;
 	*len = 0;
 	*type = NULL;
-	if (*url == NULL || starts(*url, "mailto:")) {
+	if (*url == NULL || starts(*url, "mailto:") || !page_lets(p, form,
+	    (struct deed){ .what = DUTY_FORM, .url = *url })) {
 		free(*url);
 		*url = NULL;
 		return false;

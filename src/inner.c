@@ -149,8 +149,9 @@ box_of(const struct node *n)
 /* Tell the window of a frame or a worker, for the first time or once more. */
 static void
 inner_say(int id, int kind, const char *url, const char *text, size_t n,
-    const char *name, unsigned box, bool bare)
+    const char *name, unsigned box, bool bare, const struct policy *rules)
 {
+	struct buf all = { 0 };
 	struct buf *b = wire_begin(about.to, FROM_INNER);
 
 	put_int(b, id);
@@ -161,6 +162,10 @@ inner_say(int id, int kind, const char *url, const char *text, size_t n,
 	put_text(b, name);
 	put_int(b, box);
 	put_int(b, bare);
+	/* What's written here may no more than this page. */
+	policy_write(rules, &all);
+	put_text(b, text != NULL ? all.p : NULL);
+	buf_free(&all);
 	wire_end(about.to);
 }
 
@@ -187,14 +192,22 @@ say_frame(struct page *p, struct inner *in)
 			text = r.data.p;
 			len = r.data.n;
 		} else
-			url = url_join(p->doc->base, src);
+			url = page_join(p, src);
+		if (!page_lets(p, n, (struct deed){ .what = DUTY_FRAME,
+		    .url = url != NULL ? url : src })) {
+			free(url);
+			url = NULL;
+			text = NULL;
+			len = 0;
+		}
 		if (url != NULL && !page_allowed(page_from(p), url)) {
 			free(url);
 			url = NULL;
 		}
 	}
-	inner_say(in->id, KIN_FRAME, url != NULL ? url : "about:blank", text,
-	    len, node_attr(n, "name"), box_of(n), bare);
+	inner_say(in->id, KIN_FRAME, url != NULL ? url : text != NULL && text ==
+	    r.data.p ? src : "about:blank", text, len, node_attr(n, "name"),
+	    box_of(n), bare, p->policy);
 	free(url);
 	free(r.url);
 	free(r.type);
@@ -748,7 +761,9 @@ FN(fn_worker)
 		data = world_blob(w, url);
 	else if (starts(url, "data:"))
 		data = url;
-	if (starts(url, "blob:") && data == NULL)
+	if ((starts(url, "blob:") && data == NULL) || !page_lets(w->p, NULL,
+	    (struct deed){ .what = DUTY_WORKER, .url = url, .brought =
+	    true }))
 		return js_num(0);
 	in = xcalloc(1, sizeof(*in));
 	in->id = ++w->p->last_inner;
@@ -764,7 +779,8 @@ FN(fn_worker)
 		net_data(&r);
 		buf_add(&r.data, "", 0);
 		text = html_utf8(r.data.p, r.data.n, "utf-8", &len);
-		inner_say(in->id, kind, url, text, len, name, 0, false);
+		inner_say(in->id, kind, url, text, len, name, 0, false,
+		    w->p->policy);
 		free(text);
 		free(r.url);
 		free(r.type);
@@ -773,7 +789,7 @@ FN(fn_worker)
 		free(r.error);
 		buf_free(&r.data);
 	} else
-		inner_say(in->id, kind, url, NULL, 0, name, 0, false);
+		inner_say(in->id, kind, url, NULL, 0, name, 0, false, NULL);
 	return js_num(in->id);
 }
 
@@ -823,6 +839,9 @@ FN(fn_load)
 	jsv v = JS_NULL;
 
 	(void)self;
+	if (!page_lets(w->p, NULL, (struct deed){ .what = DUTY_SCRIPT, .url =
+	    url, .brought = true }))
+		return JS_NULL;
 	if (starts(url, "blob:"))
 		url = world_blob(w, url);
 	if (url == NULL || about.load == NULL || !(starts(url, "data:") ||

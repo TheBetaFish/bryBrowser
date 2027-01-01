@@ -8,6 +8,7 @@
 #include "net.h"
 #include "paint.h"
 #include "picture.h"
+#include "policy.h"
 #include "seen.h"
 #include "motion.h"
 
@@ -74,6 +75,13 @@ struct where {
 	size_t at;
 };
 
+struct broken {			/* against the site's policy: for scripts */
+	struct broken *next;
+	struct node *node;	/* or NULL */
+	char *rule, *blocked, *policy, *sample;
+	bool only_told;
+};
+
 struct page {
 	int npast;		/* how many places its tab can go to */
 	char *state;		/* from history.pushState(), or NULL */
@@ -99,6 +107,11 @@ struct page {
 	bool scripts;		/* it's empty without JavaScript */
 	struct world *world;	/* its scripts, or NULL */
 	bool world_on;		/* there are some */
+	char *rules;		/* what the server said of it, or NULL */
+	struct policy *policy;	/* what it may load and run */
+	struct broken *broken;
+	uint32_t broken_at[64];	/* what has been told already */
+	int nbroken;
 	bool soon;		/* the change shouldn't wait */
 	bool stale;		/* the layout's styles aren't there any more */
 	bool resized, lit;	/* scripts have to hear of it */
@@ -262,6 +275,14 @@ struct wish *page_wish(struct page *p, int what, const char *url);
 
 /* ---- For the page's scripts ---- */
 bool page_may(const struct page *p, const char *url);
+/* Does the site's policy let it? If not, scripts hear of it. n is the element
+ * that's for, or NULL; its nonce needn't be given. */
+bool page_lets(struct page *p, struct node *n, struct deed w);
+struct broken *page_broken(struct page *p);	/* the next to tell, or NULL */
+void broken_free(struct broken *b);
+const char *page_nonce(struct page *p, struct node *n);
+/* The address of a link in it, over https: if the policy wants that */
+char *page_join(const struct page *p, const char *link);
 /* A file with text that belongs to the page */
 struct entry *page_text(struct page *p, const char *url);
 /* Style it now, and lay it out, too. */

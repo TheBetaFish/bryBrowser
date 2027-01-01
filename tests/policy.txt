@@ -1,0 +1,25 @@
+1 scripts undefined 1
+2 styles 11px 0px
+3 base true
+4 onclick undefined
+5 el.style 5px 0px margin-top: 5px;
+6 setAttribute 0px [""]
+7 eval EvalError EvalError EvalError 5
+8 wasm CompileError
+9 added undefined 1
+10 innerHTML 0px
+11 adopted 40px
+12 pictures here not here
+13 fetch asked asked refused refused refused
+14 base-uri https://elsewhere.test/ #document 
+15 connect-src http://a.site.test/in/ #document 
+16 connect-src https://a.site.test/out #document 
+17 connect-src https://site.test/in/ #document 
+18 form-action https://elsewhere.test/ FORM 
+19 img-src https://elsewhere.test/a.png #document 
+20 script-src eval #document 
+21 script-src wasm-eval #document 
+22 script-src-attr inline DIV clicked = 1
+23 script-src-elem inline SCRIPT var added = 1
+24 script-src-elem inline SCRIPT var never = 1;
+25 style-src-elem inline STYLE 

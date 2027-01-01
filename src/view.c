@@ -2213,7 +2213,8 @@ page_in(struct reader *r)
 {
 	struct request q = { 0 };
 	struct page *p = me.p;
-	const char *type, *charset, *refresh, *error, *state, *data;
+	const char *type, *charset, *refresh, *rules, *error, *state,
+	    *data;
 	bool back;
 	size_t n;
 	float x, y;
@@ -2222,6 +2223,7 @@ page_in(struct reader *r)
 	type = get_text(r);
 	charset = get_text(r);
 	refresh = get_text(r);
+	rules = get_text(r);
 	error = get_text(r);
 	q.status = (int)get_int(r);
 	p->npast = (int)get_int(r);
@@ -2237,6 +2239,7 @@ page_in(struct reader *r)
 	q.type = (char *)(uintptr_t)type;
 	q.charset = (char *)(uintptr_t)charset;
 	q.refresh = (char *)(uintptr_t)refresh;
+	q.rules = (char *)(uintptr_t)rules;
 	q.error = (char *)(uintptr_t)error;
 	buf_add(&q.data, data, n);
 	page_open(p, &q);

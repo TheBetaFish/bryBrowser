@@ -366,7 +366,8 @@ kin_inner(struct tab *t, struct reader *r)
 {
 	int id = get_num(r, 1, 1 << 30), kind = get_num(r, KIN_FRAME,
 	    KIN_MODULE), count = 0, deep = 0, twice = 0;
-	const char *url = get_line(r), *text, *name, *rights = kin_rights(t);
+	const char *url = get_line(r), *text, *name, *rules, *rights =
+	    kin_rights(t);
 	size_t n = 0;
 	unsigned box;
 	bool bare, has, alone, fine, ad;
@@ -377,6 +378,7 @@ kin_inner(struct tab *t, struct reader *r)
 	name = get_text(r);
 	box = (unsigned)get_num(r, 0, BOX_ALL);
 	bare = get_num(r, 0, 1) != 0;
+	rules = get_text(r);
 	if (r->bad || strlen(url) > 2 << 20 || (name != NULL && strlen(name) >
 	    1000))
 		return;
@@ -440,18 +442,20 @@ kin_inner(struct tab *t, struct reader *r)
 		tab_text(k, has && !starts(url, "blob:") ? "about:blank" : url,
 		    has ? "worker/text" : "worker/url", has ? text : url,
 		    has ? n : strlen(url), rights, !has ? NULL :
-		    t->base != NULL ? t->base : t->url);
+		    t->base != NULL ? t->base : t->url, rules);
 		return;
 	}
 	if (has || starts(url, "about:") || *url == '\0')
-		tab_text(k, has ? "about:srcdoc" : "about:blank", "text/html",
+		tab_text(k, !has ? "about:blank" : starts(url, "blob:") ? url :
+		    "about:srcdoc", "text/html",
 		    has ? text : "", has ? n : 0, alone ? kin_nobody : rights,
-		    t->base != NULL ? t->base : t->url);
+		    t->base != NULL ? t->base : t->url, rules);
 	else if (page_allowed(rights, url) && !(starts(rights, "https:") &&
 	    starts(url, "http:")))
 		tab_load(k, url, NULL, 0, NULL, rights);
 	else
-		tab_text(k, "about:blank", "text/html", "", 0, kin_nobody, NULL);
+		tab_text(k, "about:blank", "text/html", "", 0, kin_nobody, NULL,
+		    NULL);
 }
 
 void

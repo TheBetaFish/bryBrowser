@@ -15,6 +15,7 @@ struct past {
 	char *state;		/* from history.pushState(), or NULL */
 	struct buf data;	/* the page itself, if it's there */
 	char *type, *charset, *refresh;	/* what the server said, or NULL */
+	char *rules;		/* and that: see struct request */
 	char *from, *base;	/* for a frame, as in struct tab */
 	bool there;
 	bool secure, posted, own;
