@@ -39,6 +39,10 @@ at "border-box" '</style><div style="width:100px;padding:5px;border:1px solid">
 at "floats" '</style><div style="float:left;width:50px"></div>
 <div style="float:right;width:60px"></div><div style="clear:both">' \
     "0 0 0 50 20" "1 340 0 60 20" "2 0 20 400 20"
+at "a long word goes below a float, which stays" '</style>
+<div style="width:100px;height:auto"><i style="float:left;width:60px;height:10px">
+</i><b style="display:inline-block;vertical-align:top;width:80px;height:30px"></b></div><div>' \
+    "0 0 0 100 40" "1 0 40 400 20"
 at "calc, min and clamp" '</style><div style="width:calc(100% - 2 * 50px)">
 </div><div style="width:min(50%,90px)"></div>
 <div style="width:clamp(10px,50%,30px)">' \

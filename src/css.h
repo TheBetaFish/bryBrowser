@@ -58,7 +58,13 @@
 	W(all, "all") W(stroke, "stroke") W(painted, "painted") \
 	W(avoid, "avoid") W(avoid_page, "avoid-page") W(always, "always") \
 	W(page, "page") W(recto, "recto") W(verso, "verso") \
-	W(visiblepainted, "visiblepainted") W(length, "\1")
+	W(visiblepainted, "visiblepainted") W(size, "size") \
+	W(inline_size, "inline-size") W(balance, "balance") \
+	W(pretty, "pretty") W(stable, "stable") W(smooth, "smooth") \
+	W(content, "content") W(thin, "thin") W(pixelated, "pixelated") \
+	W(crisp_edges, "crisp-edges") W(wavy, "wavy") \
+	W(high_quality, "high-quality") W(balance_all, "balance-all") \
+	W(avoid_column, "avoid-column") W(length, "\1")
 
 enum word {
 #define W(name, text) W_##name,
@@ -91,7 +97,8 @@ struct back {			/* a picture in the background */
 	const char *image;	/* url(...) or some gradient */
 	struct len x, y, w, h;
 	uint8_t size, repeat;	/* W_cover and so on */
-	uint8_t clip;		/* of a mask: W_content_box and so on */
+	uint8_t clip, origin;	/* W_content_box and so on */
+	bool still;		/* it stays where it is in the window */
 };
 
 /* What there is for pictures inside, besides fill and stroke */
@@ -147,12 +154,28 @@ struct style {
 	struct len eye;		/* perspective: how far away one looks from */
 	struct pivot eye_at;
 	struct len spacing_x, spacing_y;
+	/* Containers: what sort of one it is, and the room in the one around */
+	uint8_t holder;
+	float in_w, in_h;		/* or 0 */
+	uint8_t wrap_style, deco_style, last_align, choose, crisp, appearance;
+	uint8_t glides, bar_width, snap_stop, over_x, over_y;	/* scrolling */
+	uint8_t rule_style, span_all, column_fill, field_size;
+	bool old_box;			/* display: -webkit-box */
+	float tab;			/* so many spaces, or -px */
+	float zoom;
+	int clamp;			/* so many lines at most, or 0 */
+	int columns;			/* or 0 */
+	uint32_t accent, caret, rule_color;	/* the first two: 0 is auto */
+	struct len deco_off, deco_thick, word_gap, column_w, rule_w;
+	struct len scroll_pad[4], scroll_margin[4], shape_margin;
+	struct pivot spot;		/* object-position */
 	/* From here on there are addresses. */
 	const char *transform, *rotate, *scale, *filter, *clip_path;
 	const struct style *clip_from;	/* its background is in the letters */
 	bool items;			/* a flex box or grid holds what's in
 					 * it */
 	const char *bg_image, *bg_place, *bg_sizes, *bg_repeats;	/* lists */
+	const char *bg_clips, *bg_origins, *bg_stills;
 	const struct back *back;	/* the same, ready to use; top first */
 	int nback;
 	/* mask: what of it can be seen */
@@ -168,9 +191,21 @@ struct style {
 	const char *svg_fill, *svg_stroke;	/* for pictures inside */
 	const char *svg_more[SVG_MORE];
 	const char *grid_columns, *grid_rows, *grid_areas;
+	const char *auto_columns, *auto_rows;
 	const char *column_start, *column_end, *row_start, *row_end, *area;
 	const char *isolation, *will_change, *contain, *mixed, *cut;
 	const char *bg_mixed;	/* background-blend-mode */
+	const char *holder_name, *behind;	/* behind: backdrop-filter */
+	const char *bar_color, *snap_type, *snap_align;
+	const char *shape_outside;
+	/* What's placed by something else: the names, and the lengths that have
+	 * anchor() in them, as they were said */
+	const char *anchor_name, *anchor, *anchor_area, *anchor_tries;
+	const char *by_anchor[4], *size_anchor[2];
+	/* Animations that go along with scrolling */
+	const char *anim_lines, *anim_from, *anim_to;
+	const char *line_name, *line_axis, *seen_name, *seen_axis;
+	const char *trans_ways;
 	/* What moves, and how */
 	const char *trans_props, *trans_times, *trans_waits, *trans_eases;
 	const char *anim_names, *anim_times, *anim_waits, *anim_eases;
@@ -201,10 +236,11 @@ struct surround {
 
 /* The text is copied. Imports are added to the list, as addresses. */
 struct sheet *css_parse(const char *text, size_t n, const char *base,
-    const char *media);
+    const char *media, const char *layer);
 void css_free(struct sheet *s);
 int css_imports(const struct sheet *s);
-const char *css_import(const struct sheet *s, int i, const char **media);
+const char *css_import(const struct sheet *s, int i, const char **media,
+    const char **layer);
 const char *css_base(const struct sheet *s);
 
 /* @font-face */
@@ -229,6 +265,7 @@ void css_style(struct doc *d, struct sheet *const *sheets,
     const struct node *const *roots, int n,
     const struct surround *around, struct kept **keep, struct motions *moving,
     bool (*visited)(const char *url));
+bool css_holders(struct doc *d);
 /* The style of a box that no element stands for */
 struct style *css_plain(const struct style *parent, struct arena *a,
     enum word display);
@@ -288,6 +325,10 @@ void css_query_free(struct query *q);
 /* Scope: what :scope is, or NULL */
 bool css_query_fits(const struct query *q, const struct doc *d,
     const struct node *n, const struct node *scope);
+/* What could be in @supports */
+bool css_supports(const char *p, size_t n);
+/* Does text run from right to left there? */
+bool css_backwards(const struct node *n);
 /* Is there such a property? */
 bool css_known(const char *name);
 /* Could a style be different if the mouse is over that element (h), it's pressed
@@ -303,10 +344,12 @@ bool css_value(const struct style *st, const char *name, float zoom,
 /* From edit.c: what fields are like now */
 bool css_checked(const struct node *n);
 bool css_empty(const struct node *n);
+const char *css_entered(const struct node *n);	/* or NULL */
 bool css_picked(const struct node *select, const struct node *option);
 
 /* How two colors are mixed: as they are, or as they look, or by their hue */
-enum { MIX_IN_RGB, MIX_IN_OKLAB, MIX_IN_OKLCH };
+enum { MIX_IN_RGB, MIX_IN_OKLAB, MIX_IN_OKLCH, MIX_IN_HSL,
+    MIX_LONGER = 4 };			/* the long way around */
 uint32_t css_blend(int space, uint32_t a, uint32_t b, float share_a,
     float share_b);
 

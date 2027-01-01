@@ -4,6 +4,7 @@
 #include "choose.h"
 #include "hands.h"
 #include "inner.h"
+#include "svgint.h"
 
 #include <limits.h>
 #include <math.h>
@@ -200,6 +201,8 @@ wish_free(struct wish *w)
 	free(w);
 }
 
+static void effects_drop(struct page *p);
+
 static void
 doc_drop(struct page *p)
 {
@@ -209,6 +212,7 @@ doc_drop(struct page *p)
 
 	world_free(p->world);
 	p->world = NULL;
+	effects_drop(p);
 	free(p->icon);
 	p->icon = NULL;
 	inner_free(p);
@@ -219,7 +223,8 @@ doc_drop(struct page *p)
 	free(p->waits);
 	p->waits = NULL;
 	p->scrolled_in = NULL;
-	p->scrolled = p->laid = p->soon = false;
+	p->scrolled = p->laid = p->soon = p->going.on = false;
+	p->rests = 0;
 	p->nwaits = p->waits_room = 0;
 	p->doc_id++;
 	for (n = p->doc != NULL ? p->doc->root : NULL; n != NULL; n =
@@ -230,6 +235,7 @@ doc_drop(struct page *p)
 	}
 	for (i = 0; i < p->nslots; i++) {
 		css_free(p->slot[i].sheet);
+		free(p->slot[i].layer);
 		free(p->slot[i].media);
 		free(p->slot[i].own);
 	}
@@ -271,7 +277,8 @@ doc_drop(struct page *p)
 }
 
 static int
-slot_add(struct page *p, struct entry *e, const char *media, int parent)
+slot_add(struct page *p, struct entry *e, const char *media, const char *layer,
+    int parent)
 {
 	struct slot *s;
 	int i;
@@ -287,6 +294,7 @@ slot_add(struct page *p, struct entry *e, const char *media, int parent)
 	memset(s, 0, sizeof(*s));
 	s->entry = e;
 	s->media = media != NULL ? xstrdup(media) : NULL;
+	s->layer = layer != NULL ? xstrdup(layer) : NULL;
 	s->parent = parent;
 	s->deep = parent >= 0 ? p->slot[parent].deep + 1 : 0;
 	return i;
@@ -302,6 +310,7 @@ slot_drop(struct page *p, int i)
 		if (p->slot[k].parent == i)
 			slot_drop(p, k);
 	css_free(p->slot[i].sheet);
+	free(p->slot[i].layer);
 	free(p->slot[i].media);
 	free(p->slot[i].own);
 	memset(&p->slot[i], 0, sizeof(p->slot[i]));
@@ -316,19 +325,20 @@ slot_fill(struct page *p, int i, const char *text, size_t len,
 {
 	int k, n;
 
-	p->slot[i].sheet = css_parse(text, len, base, p->slot[i].media);
+	p->slot[i].sheet = css_parse(text, len, base, p->slot[i].media,
+	    p->slot[i].layer);
 	p->need_style = true;
 	n = css_imports(p->slot[i].sheet);
 	for (k = 0; k < n && p->slot[i].deep < 6 && p->nslots < 4000; k++) {
-		const char *media, *link = css_import(p->slot[i].sheet, k,
-		    &media);
+		const char *media, *layer, *link = css_import(p->slot[i].sheet,
+		    k, &media, &layer);
 		char *url = url_join(base, link);
 		struct entry *e;
 		int s;
 
 		if (url != NULL && page_allowed(page_from(p), url)) {
 			e = entry_use(p, url, WHAT_CSS);
-			s = slot_add(p, e, media, i);
+			s = slot_add(p, e, media, layer, i);
 			if (e->text != NULL)
 				slot_fill(p, s, e->text, e->len, e->base);
 		}
@@ -459,6 +469,10 @@ svg_look(const struct node *n, struct buf *b)
 	}
 	if (!top && st->display == W_none)
 		buf_str(b, "display:none;");
+	if (!top && st->filter != NULL && starts(st->filter, "url("))
+		buf_printf(b, "filter:%s;", st->filter);
+	if (!top && st->clip_path != NULL && starts(st->clip_path, "url("))
+		buf_printf(b, "clip-path:%s;", st->clip_path);
 	if (st->svg_fill != up->svg_fill && st->svg_fill != NULL)
 		buf_printf(b, "fill:%s;", st->svg_fill);
 	if (st->svg_stroke != up->svg_stroke && st->svg_stroke != NULL)
@@ -854,7 +868,7 @@ link_in(struct page *p, struct node *n)
 		v = NULL;
 	if (url != NULL && page_allowed(page_from(p), url)) {
 		e = entry_use(p, url, WHAT_CSS);
-		s = slot_add(p, e, v, -1);
+		s = slot_add(p, e, v, NULL, -1);
 		p->slot[s].node = n;
 		if (e->text != NULL)
 			slot_fill(p, s, e->text, e->len, e->base);
@@ -874,7 +888,7 @@ style_in(struct page *p, struct node *n)
 		return;
 	buf_add(&css, "", 0);
 	node_text(n, &css);
-	s = slot_add(p, NULL, node_attr(n, "media"), -1);
+	s = slot_add(p, NULL, node_attr(n, "media"), NULL, -1);
 	p->slot[s].node = n;
 	slot_fill(p, s, css.p, css.n, p->doc->base);
 	buf_free(&css);
@@ -1461,7 +1475,7 @@ style(struct page *p)
 	layout_free(p->layout);
 	p->layout = NULL;
 	if (p->moves == NULL)
-		p->moves = motions_new();
+		p->moves = motions_new(page_share);
 	motions_time(p->moves, now_ms());
 	sheets_all(p, s, roots, &k);
 	p->around = (struct surround){ p->wide, p->h, p->zoom, about.dark,
@@ -1475,7 +1489,7 @@ style(struct page *p)
 	if (about.no_ads) {
 		if (no_ads == NULL)
 			no_ads = css_parse(ads_css, strlen(ads_css),
-			    "about:ads", NULL);
+			    "about:ads", NULL, NULL);
 		s[k++] = no_ads;
 	}
 	typecase_rules(p->letters, s, k, &p->around);
@@ -1526,18 +1540,107 @@ void
 page_faces(struct page *p, const char *text)
 {
 	css_free(p->own_faces);
-	p->own_faces = css_parse(text, strlen(text), p->doc->base, NULL);
+	p->own_faces = css_parse(text, strlen(text), p->doc->base, NULL,
+	    NULL);
 	p->need_style = true;
+}
+
+/* ---- <filter> for what's not in an <svg> ---- */
+
+struct effect_kept {
+	struct effect_kept *next;
+	const char *id;
+	uint32_t mix;		/* of what it says */
+	struct effect *is;	/* or NULL, if there's none */
+};
+
+static struct page *effects_of;
+
+static void
+effect_look(struct page *p, struct effect_kept *k)
+{
+	const struct node *n = node_called(p->doc, k->id);
+	struct buf b = { 0 };
+	uint32_t mix = 2166136261u;
+	size_t i;
+
+	if (n != NULL && n->space == SPACE_SVG && strcmp(n->name, "filter") ==
+	    0)
+		html_write_more(n, &b, svg_look);
+	for (i = 0; i < b.n; i++)
+		mix = (mix ^ (uint8_t)b.p[i]) * 16777619u;
+	if (mix != k->mix) {
+		struct mark *t = xmalloc(sizeof(*t));
+		struct span text;
+		const char *q = b.p;
+
+		effect_free(k->is);
+		k->is = b.n > 0 && svg_tag(&q, b.p + b.n, t, &text) ?
+		    effect_read(t, q, b.p + b.n) : NULL;
+		k->mix = mix;
+		p->effects_at++;
+		free(t);
+	}
+	buf_free(&b);
+}
+
+static const struct effect *
+effect_for(struct span url)
+{
+	struct page *p = effects_of;
+	struct effect_kept *k;
+	const char *id, *hash;
+	int n = 0;
+
+	while (url.n > 0 && (is_space(*url.s) || *url.s == '"' || *url.s ==
+	    '\''))
+		url.s++, url.n--;
+	while (url.n > 0 && (is_space(url.s[url.n - 1]) || url.s[url.n - 1] ==
+	    '"' || url.s[url.n - 1] == '\''))
+		url.n--;
+	hash = memchr(url.s, '#', url.n);
+	if (p == NULL || p->doc == NULL || hash == NULL)
+		return NULL;
+	id = intern(hash + 1, url.n - (size_t)(hash + 1 - url.s));
+	for (k = p->effects; k != NULL; k = k->next, n++)
+		if (k->id == id)
+			return k->is;
+	if (n > 100)
+		return NULL;
+	k = xcalloc(1, sizeof(*k));
+	k->id = id;
+	k->next = p->effects;
+	p->effects = k;
+	effect_look(p, k);
+	return k->is;
+}
+
+static void
+effects_drop(struct page *p)
+{
+	struct effect_kept *k;
+
+	while ((k = p->effects) != NULL) {
+		p->effects = k->next;
+		effect_free(k->is);
+		free(k);
+	}
 }
 
 struct sight
 page_sight(struct page *p)
 {
+	struct effect_kept *k;
+
 	if (p->stale)
 		page_flush(p, true);
+	effects_of = p;
+	for (k = p->effects; k != NULL && p->doc != NULL; k = k->next)
+		effect_look(p, k);
 	return (struct sight){ .l = p->layout, .d = p->doc, .x = p->x, .y =
 	    p->y, .focus = p->focus, .dark = p->dark, .accent = about.accent,
-	    .zoom = p->zoom, .now = now_ms(), .picture = picture_for };
+	    .zoom = p->zoom, .now = now_ms(), .picture = picture_for,
+	    .effect = effect_for, .effects = p->effects_at };
 }
 
 /* What sticks somewhere goes along when the page is scrolled. */
@@ -1569,7 +1672,7 @@ page_scroll(struct page *p, float x, float y)
 		return;
 	p->x = x;
 	p->y = y;
-	p->need_draw = p->laid = p->scrolled = true;
+	p->need_draw = p->laid = p->scrolled = p->lines = true;
 	keep_up(p);
 }
 
@@ -1579,7 +1682,6 @@ page_to(struct page *p, const char *frag)
 	char *name;
 	struct node *n, *hit = NULL;
 	const char *v;
-	float x, y;
 
 	if (p->doc == NULL || p->layout == NULL) {
 		if (frag != p->want) {
@@ -1595,10 +1697,10 @@ page_to(struct page *p, const char *frag)
 		    TAG_a && (v = node_attr(n, "name")) != NULL && strcmp(v,
 		    name) == 0))
 			hit = n;
-	if (hit != NULL && layout_where(hit, &x, &y))
-		page_scroll(p, p->x, y);
+	if (hit != NULL && hit->box != NULL)
+		page_bring(p, hit, 's', 'n', frag == p->want ? 'i' : 0);
 	else if (*name == '\0' || same(name, "top"))
-		page_scroll(p, 0, 0);
+		page_go(p, NULL, 0, 0, frag == p->want ? 'i' : 0);
 	free(name);
 }
 
@@ -1620,7 +1722,8 @@ bar_change(struct page *p)
 void
 page_flush(struct page *p, bool layout)
 {
-	int tries = 0;
+	int tries = 0, rooms = 0;
+	bool again;
 
 	if (p->doc == NULL || (!p->need_style && !p->need_layout && p->layout !=
 	    NULL))
@@ -1637,8 +1740,17 @@ page_flush(struct page *p, bool layout)
 	do {
 		layout_free(p->layout);
 		p->layout = layout_make(p->doc, p->w, p->h, p->zoom,
-		    thing_size);
-	} while (letters_want(p) || (tries++ < 2 && bar_change(p)));
+		    thing_size, p->x, p->y);
+		p->lines = true;
+		again = letters_want(p) || (tries++ < 2 && bar_change(p));
+		/* What depends on how much room there is in its container */
+		if (!again && rooms++ < 4 && css_holders(p->doc)) {
+			motions_calm(p->moves, true);
+			style(p);
+			motions_calm(p->moves, false);
+			again = true;
+		}
+	} while (again);
 	keep_up(p);
 	p->need_layout = p->stale = false;
 	p->need_draw = p->laid = true;
@@ -1692,7 +1804,9 @@ page_ready(struct page *p, int64_t now)
 	if (p->moves != NULL && !p->need_style) {
 		int64_t t = motions_when(p->moves, now);
 
-		if (t > 0 && t <= now) {
+		if ((t > 0 && t <= now) || (p->lines && p->layout != NULL &&
+		    !p->need_layout && motions_lines(p->moves))) {
+			p->lines = false;
 			page_moves(p, now);
 			drawn = drawn || p->need_draw;
 			p->need_draw = false;
@@ -1750,6 +1864,9 @@ page_when(const struct page *p)
 
 		if (s > 0 && (t == 0 || s < t))
 			t = s;
+		if (p->lines && p->layout != NULL && !p->need_layout &&
+		    motions_lines(p->moves))
+			t = 1;
 	}
 	if (p->world != NULL) {
 		int64_t s = world_when(p->world);
@@ -1809,8 +1926,9 @@ cursor_put(struct page *p, struct sight *s)
 			s->caret_cut[i] -= by;
 			s->caret_cut[i + 2] -= by;
 		}
-	s->caret_color = p->focus->style != NULL ? p->focus->style->color :
-	    0xff000000;
+	s->caret_color = p->focus->style == NULL ? 0xff000000 :
+	    p->focus->style->caret != 0 ? p->focus->style->caret :
+	    p->focus->style->color;
 }
 
 bool
@@ -1832,6 +1950,7 @@ page_draw(struct page *p, struct image *im, bool cursor, bool focused,
 	choose_spots(p);
 	for (i = 0; i < p->nfound; i++) {
 		g[n] = p->found[i];
+		g[n].chosen = false;
 		g[n++].color = i == p->found_at ? 0xd0ff9a2e : 0x80ffd84a;
 	}
 	if (p->selected) {
@@ -1841,6 +1960,7 @@ page_draw(struct page *p, struct image *im, bool cursor, bool focused,
 
 		g[n].a = turned ? p->sel_b : p->sel_a;
 		g[n].b = turned ? p->sel_a : p->sel_b;
+		g[n].chosen = true;
 		g[n++].color = (about.accent & 0xffffff) | 0x60000000;
 	}
 	s.range = g;
@@ -1958,12 +2078,7 @@ page_found(struct page *p, int by)
 void
 page_show(struct page *p, const struct node *n)
 {
-	float x, y;
-
-	if (!layout_where(n, &x, &y))
-		return;
-	if (y < p->y || y + 40 > p->y + p->h)
-		page_scroll(p, p->x, y - p->h / 3);
+	page_bring(p, (struct node *)(uintptr_t)n, 'i', 'n', 0);
 }
 
 /* ---- Links and forms ---- */
@@ -2099,7 +2214,7 @@ page_scroll_in(struct page *p, struct node *n, float x, float y)
 		return;
 	n->scroll_x = x;
 	n->scroll_y = y;
-	p->laid = true;
+	p->laid = p->lines = true;
 	layout_items(p->layout, p->w, p->h);
 	p->need_draw = true;
 	p->scrolled_in = n;
@@ -2304,6 +2419,23 @@ page_field(struct page *p, struct node *n)
 }
 
 void
+page_details(struct page *p, struct node *n, bool open)
+{
+	const char *name = node_attr(n, "name"), *other;
+	struct node *k;
+
+	n->open = open;
+	if (!open || name == NULL || *name == '\0')
+		return;
+	for (k = p->doc->root; k != NULL; k = node_next(k, NULL))
+		if (k != n && k->tag == TAG_details && k->open && (other =
+		    node_attr(k, "name")) != NULL && strcmp(name, other) == 0) {
+			k->open = false;
+			node_set(p->doc, k, "open", NULL);
+		}
+}
+
+void
 page_attr(struct page *p, struct node *n, const char *name, const char *was)
 {
 	const char *v = node_attr(n, name);
@@ -2346,7 +2478,7 @@ page_attr(struct page *p, struct node *n, const char *name, const char *was)
 		break;
 	case TAG_details:
 		if (strcmp(name, "open") == 0)
-			n->open = v != NULL;
+			page_details(p, n, v != NULL);
 		break;
 	case TAG_input:
 		if (strcmp(name, "type") == 0 && n->field != NULL) {

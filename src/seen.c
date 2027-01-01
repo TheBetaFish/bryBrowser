@@ -31,6 +31,7 @@ struct mark {
 	struct rect at, clip;	/* in the picture */
 	struct rect even;	/* all of this has one color, but for */
 	float round;		/* its corners: how large they are */
+	bool behind;		/* it shows what's behind it, but changed */
 };
 
 struct kept {
@@ -165,7 +166,8 @@ style_key(struct seen *s, const struct sight *q, const struct style *st)
 			continue;
 		h = stir_text(h, k->image);
 		h = stir_bytes(h, &k->x, sizeof(k->x) * 4);
-		h = stir(h, (uint64_t)k->clip << 16 | (uint64_t)k->size << 8 |
+		h = stir(h, (uint64_t)k->still << 32 | (uint64_t)k->origin <<
+		    24 | (uint64_t)k->clip << 16 | (uint64_t)k->size << 8 |
 		    k->repeat);
 		v = (struct span){ k->image, strlen(k->image) };
 		url = css_url(v);
@@ -201,8 +203,39 @@ item_key(struct seen *s, const struct sight *q, const struct item *t)
 		h = stir(h, (uint64_t)k->first << 1 | k->last);
 		/* fallthrough */
 	case ITEM_BOX:
+		/* One that stays in the window looks different elsewhere. */
+		for (i = 0; i < b->style->nback; i++)
+			if (b->style->back[i].still && !t->fixed) {
+				h = stir_bytes(h, b->padding, sizeof(
+				    b->padding));
+				h = stir_real(stir_real(h, t->x - q->x), t->y -
+				    q->y);
+				break;
+			}
+		if (b->rules != NULL) {
+			const struct rules *r;
+
+			for (r = b->rules; r != NULL; r = r->next)
+				h = stir_bytes(h, &r->x, sizeof(*r) -
+				    offsetof(struct rules, x));
+			h = stir_bytes(h, b->padding, sizeof(b->padding));
+		}
+		if (b->style->bg_clip == W_content_box || b->style->nback > 0)
+			h = stir_bytes(h, b->padding, sizeof(b->padding));
 		return stir_bytes(h, b->border, sizeof(b->border));
+	case ITEM_BAR:
+		for (i = 0; i < 2; i++) {
+			float r[4] = { 0, 0, 0, 0 };
+
+			layout_bar(b, i, r);
+			h = stir_bytes(h, r, sizeof(r));
+		}
+		return stir(stir_text(h, b->style->bar_color), q->dark);
 	case ITEM_MARK:
+		if (n != NULL && n->looks[LOOK_MARKER] != NULL)
+			h = stir_text(stir(h, style_key(s, q,
+			    n->looks[LOOK_MARKER])),
+			    n->looks[LOOK_MARKER]->content);
 		if (n != NULL && n->tag == TAG_summary)
 			h = stir(h, n->parent != NULL && n->parent->open);
 		h = stir_bytes(h, b->border, sizeof(b->border));
@@ -223,6 +256,16 @@ item_key(struct seen *s, const struct sight *q, const struct item *t)
 			h = stir(h, t->text_order == g->b.text ? (uint64_t)
 			    g->b.at : ~(uint64_t)0);
 			h = stir(h, g->color);
+			if (g->chosen) {
+				const struct node *u = k->box->node;
+
+				while (u != NULL && u->type != NODE_ELEMENT)
+					u = flat_up(u);
+				if (u != NULL && u->looks[LOOK_CHOSEN] != NULL)
+					h = stir(stir(h, u->looks[
+					    LOOK_CHOSEN]->bg), u->looks[
+					    LOOK_CHOSEN]->color);
+			}
 		}
 		return h;
 	case ITEM_THING:
@@ -407,9 +450,12 @@ group_key(struct seen *s, const struct sight *q, int item, float out_x,
 		h = stir_far(stir_far(h, t->clip[0] - g->x), t->clip[1] - g->y);
 		h = stir_far(stir_far(h, t->clip[2] - g->x), t->clip[3] - g->y);
 	}
-	h = stir_text(stir_text(h, g->box->style->filter),
+	h = stir_text(stir_text(stir_text(h, g->box->style->behind),
+	    g->box->style->filter),
 	    g->box->style->clip_path);
 	h = stir(h, g->box->style->color);
+	if (g->box->style->filter != NULL && q->effects != 0)
+		h = stir(h, q->effects);
 	if (g->box->style->nmask > 0)
 		h = stir_text(stir(h, style_key(s, q, g->box->style)),
 		    g->box->style->mask_with);
@@ -465,7 +511,7 @@ marks_make(struct seen *s, const struct sight *q, int from, int to, float x,
 				continue;
 			}
 			if (st->filter == NULL && st->clip_path == NULL &&
-			    st->nmask == 0 && !g->apart && paint_moved(g, ox, oy, &mx, &my)) {
+			    st->nmask == 0 && st->behind == NULL && !g->apart && paint_moved(g, ox, oy, &mx, &my)) {
 				/* What's in it is where it seems to be. */
 				marks_make(s, q, i + 1, end, mx, my, c, stir(
 				    stir_real(with + 1, g->opacity), 9));
@@ -480,6 +526,13 @@ marks_make(struct seen *s, const struct sight *q, int from, int to, float x,
 			paint_space(l, i, end, r);
 			m->at = both(c, rect_of(r[0] + ox - 3, r[1] + oy - 3,
 			    r[2] + ox + 3, r[3] + oy + 3));
+			if (st->behind != NULL) {
+				m->behind = true;
+				matrix_rect(g->m, g->x, g->y, g->x + g->w,
+				    g->y + g->h, r);
+				m->at = both(c, rect_of(r[0] + ox - 3, r[1] +
+				    oy - 3, r[2] + ox + 3, r[3] + oy + 3));
+			}
 			if (none(m->at))
 				m->key = 0;
 			i = end;
@@ -915,6 +968,21 @@ seen_paint(struct image *im, const struct image *was, struct sight *s,
 				    to.x0, to.y1 }, view);
 				change_add(&c, (struct rect){ to.x1, to.y0,
 				    in.x1, to.y1 }, view);
+			}
+		}
+		/* What changes what's behind it has to be drawn whole. */
+		for (i = 0; i < m; i++) {
+			const struct mark *q = &k->next[i];
+
+			if (!q->behind || q->key == 0)
+				continue;
+			for (n = 0; n < c.n; n++)
+				if (!none(both(c.r[n], q->at)) && !within(
+				    both(q->at, view), c.r[n]))
+					break;
+			if (n < c.n) {
+				change_add(&c, q->at, view);
+				i = -1;
 			}
 		}
 		if (bar > 0 && (c.n > 0 || moves))

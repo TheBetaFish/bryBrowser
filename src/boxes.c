@@ -503,6 +503,65 @@ children(struct maker *m, struct node *n, struct box *b)
 	m->level = level;
 }
 
+/* ::first-letter: it gets a box of its own. */
+static void
+first_letter(struct maker *m, struct node *n, struct box *b)
+{
+	const struct style *st = n->looks[LOOK_LETTER];
+	struct box *k, *was = NULL, *own;
+	const char *s, *end, *p;
+	bool letter = false;
+
+	for (;;) {
+		for (k = b->first, was = NULL; k != NULL && (k->out || (k->kind
+		    == BOX_TEXT && is_blank(k))); was = k, k = k->next)
+			;
+		if (k == NULL || k->kind != BOX_INLINE)
+			break;
+		b = k;
+	}
+	if (k == NULL || k->kind != BOX_TEXT)
+		return;
+	s = p = k->text;
+	end = s + k->text_len;
+	while (p < end && is_space(*p))
+		p++;
+	/* With the quotes and the like around it */
+	while (p < end) {
+		const char *at = p;
+		uint32_t c = utf8_get(&p, end);
+		bool sign = c < 128 ? strchr("\"'([{<.,:;!?)]}>", (int)c) !=
+		    NULL : (c >= 0x2018 && c <= 0x201f) || c == 0xab || c ==
+		    0xbb || c == 0xa1 || c == 0xbf;
+
+		if (!sign && letter) {
+			p = at;
+			break;
+		}
+		if (c == ' ' || c == '\n') {
+			p = at;
+			break;
+		}
+		letter = letter || !sign;
+	}
+	if (!letter)
+		return;
+	own = box_new(m, st->floating != W_none ? BOX_BLOCK : BOX_INLINE, n,
+	    st);
+	own->made_up = own->styled = true;
+	own->out = own->own_flow = st->floating != W_none;
+	text_box(m, n, css_plain(st, m->a, W_inline), s, (size_t)(p - s), own);
+	sort_out(m, own);
+	own->parent = b;
+	own->next = k;
+	if (was != NULL)
+		was->next = own;
+	else
+		b->first = own;
+	k->text = p;
+	k->text_len = (int)(end - p);
+}
+
 static void
 make(struct maker *m, struct node *n, struct box *in)
 {
@@ -579,7 +638,7 @@ make(struct maker *m, struct node *n, struct box *in)
 	    kind == BOX_FLEX || kind == BOX_GRID || kind == BOX_TABLE ||
 	    st->display == W_flow_root || (st->overflow_x != W_visible &&
 	    st->overflow_x != W_clip) || n->tag == TAG_fieldset ||
-	    n->tag == TAG_html;
+	    n->tag == TAG_html || st->holder != W_normal || columns_has(b);
 	if (kind == BOX_CELL) {
 		b->span_x = number_of(n, "colspan", 1);
 		b->span_y = number_of(n, "rowspan", 1);
@@ -646,6 +705,8 @@ make(struct maker *m, struct node *n, struct box *in)
 		break;
 	case BOX_BLOCK:
 	case BOX_CELL:
+		if (n->looks[LOOK_LETTER] != NULL)
+			first_letter(m, n, b);
 		sort_out(m, b);
 		break;
 	case BOX_FLEX:

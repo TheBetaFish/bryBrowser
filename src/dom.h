@@ -50,6 +50,9 @@ enum node_type {
 enum { OVER_POPOVER = 1, OVER_MODAL };
 enum { SPACE_HTML, SPACE_SVG, SPACE_MATH, SPACE_OTHER };
 
+enum { LOOK_MARKER, LOOK_HINT, LOOK_CHOSEN, LOOK_LETTER,
+    LOOK_BAR, LOOKS };
+
 struct node {
 	enum node_type type;
 	enum tag tag;
@@ -83,6 +86,7 @@ struct node {
 	bool counted;			/* the index of what's in it is right */
 	bool ran;			/* a <script> that has begun */
 	bool in_order;			/* a <script> that waits its turn */
+	bool held;			/* there's other room in it now */
 	bool custom;			/* scripts want to know about it */
 	bool hovered, pressed, focused;	/* for :hover and the like */
 	bool moves;			/* it has transitions or animations */
@@ -95,6 +99,9 @@ struct node {
 	struct node *host;		/* back from the shadow tree */
 	struct style *backdrop;		/* of what's behind what's over the
 					 * page */
+	struct style *looks[LOOKS];	/* of some parts, or NULL */
+	float hold_w, hold_h;		/* how much room there was in it, for
+					 * what asks, or -1 */
 	struct node *form;		/* that a field belongs to */
 	/* What the user did */
 	struct field *field;

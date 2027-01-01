@@ -1702,6 +1702,7 @@ node_new(struct doc *d, enum node_type type)
 
 	n->type = type;
 	n->counted = true;
+	n->hold_w = n->hold_h = -1;
 	d->nodes++;
 	return n;
 }

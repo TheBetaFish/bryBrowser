@@ -14,7 +14,10 @@ It isn't built on WebKit, Chromium or Firefox. All of this is its own code:
 - WebAssembly: programs in C, Rust and others that were compiled for pages
 - frames: pages in pages. And lasting connections (WebSocket), for chats, games
   and news
-- CSS: selectors, variables, `calc()`, media queries, layers, gradients, shadows
+- CSS: selectors, variables, `calc()`, media queries, layers, gradients, shadows.
+  Newer things, too: container queries, `@scope`, `@starting-style`, subgrid,
+  text in columns, anchor positioning, scroll snapping, animations that go along
+  with scrolling, text around shapes, relative and mixed colors
 - web components: elements that scripts make up, with trees of their own
   (shadow DOM), styles that stay in there, and slots. YouTube is made of them,
   and so are captchas
@@ -22,6 +25,8 @@ It isn't built on WebKit, Chromium or Firefox. All of this is its own code:
 - fonts that pages bring along: TrueType, OpenType, WOFF and WOFF2, with ligatures
   and icons that are called by name
 - things that move: transitions, animations, turning, scaling, blur and clipping
+- SVG with its filters (`<filter>`), masks and clipping, in pictures, on pages and
+  for other parts of pages
 - layout: blocks, lines, floats, tables, flexbox, grid, things placed freely, and
   things that stick
 - pictures: PNG, JPEG, GIF, WebP, BMP, ICO and SVG, moving ones too
@@ -196,6 +201,7 @@ gone when you close it. The sites and your network still see that you were there
   exceptions or tail calls yet. A `var` that's new in an
   `eval()` is a global one. What scripts do often is compiled only on amd64;
   on other processors everything is interpreted.
-- CSS: right-to-left text; things in 3D that go through each other aren't cut
+- CSS: right-to-left text and lines that go down, `border-image`, view
+  transitions, hyphens; in SVG, filters with light. Things in 3D that go through each other aren't cut
 - Frames aren't printed, and neither is what has to be scrolled inside of a page
 - In what pages let you edit: input methods for other scripts, and dragging text

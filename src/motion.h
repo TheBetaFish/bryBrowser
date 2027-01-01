@@ -16,7 +16,15 @@ struct moved {
 	int id;				/* of one that a script made, or 0 */
 };
 
-struct motions *motions_new(void);
+struct page;
+/* Animations that go along with scrolling: how far it is from 0 to 1, below 0
+ * before that, or NAN if there's nothing to go along with */
+typedef float (*share_fn)(struct page *p, const struct node *n,
+    struct span line, struct span from, struct span to);
+struct motions *motions_new(share_fn share);
+bool motions_lines(const struct motions *all);	/* there are such ones */
+/* Nothing begins to move now. */
+void motions_calm(struct motions *all, bool calm);
 void motions_free(struct motions *m);
 bool motions_any(const struct motions *m);
 
@@ -28,7 +36,6 @@ struct style *motion_style(struct motions *m, struct ctx *c, struct node *n,
 
 /* What's different: nothing, only how it looks, where things are, or all of
  * the styles have to be made again */
-struct page;
 enum moves { MOVES_NOTHING, MOVES_LOOK, MOVES_PLACE, MOVES_STYLE };
 enum moves motions_tick(struct motions *m, int64_t now,
     const struct surround *around, void (*colored)(struct page *p,

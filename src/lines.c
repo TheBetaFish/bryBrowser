@@ -19,6 +19,7 @@ struct bit {
 	float least;		/* when it's measured */
 	bool can;		/* a new line can begin before it */
 	bool keep;		/* a space that always counts */
+	bool placed;		/* a float that has its place already */
 };
 
 struct bits {
@@ -116,9 +117,14 @@ text_show(const char *text, size_t len, const struct style *st,
 		if (c == '\n')
 			column = 0;
 		else if (c == '\t') {
-			do
-				buf_char(out, ' ');
-			while (++column % 8 != 0);
+			int stop = st->tab >= 0 ? (int)st->tab : (int)(-st->tab
+			    / (st->font_size * 0.3f) + 0.5f);
+
+			stop = stop > 8 * 4 ? 8 * 4 : stop;
+			if (stop > 0)
+				do
+					buf_char(out, ' ');
+				while (++column % stop != 0);
 			continue;
 		} else
 			column++;
@@ -149,8 +155,8 @@ text_map(const struct box *b)
 
 	if (n == NULL || n->type != NODE_TEXT || n->text == NULL)
 		return NULL;
-	/* Eight for a tab are the most that one can become. */
-	map = xmalloc(sizeof(*map) * (n->text_len * 8 + 1));
+	/* 32 for a tab are the most that one can become. */
+	map = xmalloc(sizeof(*map) * (n->text_len * 32 + 1));
 	text_show(n->text, n->text_len, b->style, &out, map);
 	if (out.n != (size_t)b->text_len || memcmp(out.p, b->text, out.n) !=
 	    0) {
@@ -438,7 +444,8 @@ line_done(struct line *l, struct bit *bits, int from, int to, float y, float x0,
 	float up, down, a, d, x = x0 + indent, end = x, base, h, extra = 0,
 	    tall = 0;
 	int i, k, nopen = 0, spaces = 0, area = l->out->n;
-	uint8_t align = st->text_align;
+	uint8_t align = last && st->last_align != W_auto ? st->last_align :
+	    st->text_align;
 	bool pictures = false;
 
 	/* Spaces at the end don't count. */
@@ -495,7 +502,8 @@ line_done(struct line *l, struct bit *bits, int from, int to, float y, float x0,
 		x += fmaxf((x1 - end) / 2, 0);
 	else if (align == W_right || align == W_end)
 		x += fmaxf(x1 - end, 0);
-	else if (align == W_justify && !last && spaces > 0 && x1 > end)
+	else if (align == W_justify && (!last ||
+	    st->last_align == W_justify) && spaces > 0 && x1 > end)
 		extra = (x1 - end) / (float)spaces;
 	x = roundf(x);
 
@@ -661,7 +669,105 @@ split_at(const struct bit *r, float room)
 	return r->len;
 }
 
+/* How many lines it takes if they're that wide, without floats and the like.
+ * words: in the last one */
+static int
+lines_count(const struct bits *t, float wide, float indent, int *words)
+{
+	float at = indent;
+	int i, j, n = 1, in = 0;
+	bool has = false;
+
+	for (i = 0; i < t->n; i = j) {
+		const struct bit *r = &t->v[i];
+		float w = 0;
+
+		j = i + 1;
+		if (r->kind == BIT_SPACE) {
+			at += has ? r->w : 0;
+			continue;
+		}
+		for (j = i; j < t->n && (j == i || !t->v[j].can) &&
+		    t->v[j].kind != BIT_SPACE; j++)
+			w += t->v[j].w;
+		if (has && r->can && at + w > wide + 0.01f) {
+			n++;
+			at = 0;
+			in = 0;
+		}
+		at += w;
+		in++;
+		has = true;
+	}
+	*words = in;
+	return n;
+}
+
+/* text-wrap: balance, or pretty: how wide the lines should be so that they
+ * look even, or so that there's no word alone in the last one */
+static float
+narrow(const struct bits *t, const struct style *st, float w)
+{
+	float lo = 0, hi = w, indent = len_px(st->indent, w);
+	int i, n, words;
+
+	if (st->wrap_style != W_balance && st->wrap_style != W_pretty)
+		return w;
+	for (i = 0; i < t->n; i++)
+		if (t->v[i].kind == BIT_BREAK || t->v[i].kind == BIT_FLOAT)
+			return w;
+	n = lines_count(t, w, indent, &words);
+	if (n < 2 || (st->wrap_style == W_balance && n > 10))
+		return w;
+	if (st->wrap_style == W_pretty) {
+		for (i = 1; words < 2 && i < 12; i++) {
+			float less = w * (1 - 0.02f * (float)i);
+
+			if (lines_count(t, less, indent, &words) != n)
+				break;
+			if (words > 1)
+				return less;
+		}
+		return w;
+	}
+	while (hi - lo > 1) {
+		float mid = (lo + hi) / 2;
+
+		if (lines_count(t, mid, indent, &words) <= n)
+			hi = mid;
+		else
+			lo = mid;
+	}
+	return ceilf(hi);
+}
+
 /* text-overflow: ellipsis. Text past the end becomes three dots. */
+static void
+dots_add(struct pieces *out, float end)
+{
+	int i;
+
+	for (i = out->n - 1; i >= 0; i--) {
+		struct piece *q = &out->v[i];
+		struct bit all;
+		float dots;
+
+		if (q->kind != PIECE_TEXT || q->len == 0)
+			continue;
+		dots = font_width("\xe2\x80\xa6", 3, q->box->style);
+		if (q->x + q->w + dots > end) {
+			all = (struct bit){ .box = q->box, .start = q->start,
+			    .len = q->len };
+			q->len = split_at(&all, fmaxf(end - dots - q->x, 1));
+			q->w = font_width(q->box->text + q->start, q->len,
+			    q->box->style);
+		}
+		q->w += dots;
+		q->dots = true;
+		return;
+	}
+}
+
 static void
 cut_off(struct pieces *out, float end)
 {
@@ -705,8 +811,8 @@ lines_layout(struct place *p, struct box *b, float w, struct flow *flow,
 	struct line l = { .b = b, .out = &out };
 	struct box *waiting[32];
 	const struct style *st = b->style;
-	float at = 0, usual, up, down;
-	int i = 0, k, nwaiting = 0;
+	float at = 0, usual, up, down, wide;
+	int i = 0, k, nwaiting = 0, done = 0;
 	bool first = true;
 
 	l.tight = p->tight;
@@ -719,8 +825,9 @@ lines_layout(struct place *p, struct box *b, float w, struct flow *flow,
 			t.v[k].box->from = NULL;
 	text_height(st, &up, &down);
 	usual = fmaxf(up + down, 1);
+	wide = narrow(&t, st, w);
 	while (i < t.n) {
-		float x0, x1, here, indent;
+		float x0, x1, here, indent, room;
 		bool has = false, ended = false, any = false;
 		int from = i;
 		enum word clear = W_none;
@@ -731,6 +838,9 @@ again:
 		flow_space(flow, y + at, usual, &x0, &x1);
 		x0 -= x;
 		x1 -= x;
+		room = x1;
+		if (wide < w)
+			x1 = fminf(x1, x0 + wide);
 		indent = first ? len_px(st->indent, w) : 0;
 		here = x0 + indent;
 		while (i < t.n && !ended) {
@@ -741,6 +851,11 @@ again:
 			if (r->kind == BIT_FLOAT) {
 				float fx, fy, a = x, c = x + w, full;
 
+				if (r->placed) {	/* before "again" */
+					i++;
+					continue;
+				}
+				r->placed = true;
 				box_edges(r->box, w);
 				full = r->box->margin[LEFT] +
 				    r->box->margin[RIGHT];
@@ -767,7 +882,7 @@ again:
 				flow_space(flow, y + at, usual, &a, &c);
 				here += a - x - x0;
 				x0 = a - x;
-				x1 = c - x;
+				room = x1 = c - x;
 				continue;
 			}
 			if (r->kind == BIT_LATE) {
@@ -807,7 +922,7 @@ again:
 			if (here + wide > x1 + 0.01f && !has) {
 				float next = flow_below(flow, y + at) - y;
 
-				if (x1 - x0 < w - 0.01f && next > at) {
+				if (room - x0 < w - 0.01f && next > at) {
 					at = next;
 					i = from;
 					goto again;
@@ -857,8 +972,19 @@ again:
 		}
 		any = any || has;
 		if (any)
-			at += line_done(&l, t.v, from, i, at, x0, x1, indent,
+			at += line_done(&l, t.v, from, i, at, x0, room, indent,
 			    ended || i == t.n);
+		if (any && st->clamp > 0 && ++done == st->clamp) {
+			/* There's no more to see. */
+			for (k = i; k < t.n && (t.v[k].kind != BIT_WORD &&
+			    t.v[k].kind != BIT_BOX); k++)
+				;
+			if (k < t.n)
+				dots_add(&out, l.left + room);
+			break;
+		}
+		if (any)
+			;
 		else {
 			/* Nothing to see, but there may be floats. */
 			for (k = from; k < i; k++)

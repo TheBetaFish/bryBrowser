@@ -14,6 +14,7 @@ struct spot {
 struct range {			/* from a up to b */
 	struct spot a, b;
 	uint32_t color;
+	bool chosen;		/* it's the selection */
 };
 
 /* Frames are drawn by others, below the page: it has holes there. */
@@ -33,12 +34,15 @@ struct places {
 
 struct seen;
 struct image;
+struct effect;
 
 struct sight {
 	struct layout *l;
 	struct doc *d;
 	float x, y;		/* how far it's scrolled */
 	float fixed_x, fixed_y;	/* the same for what's fixed: 0 but for parts */
+	float still_x, still_y;	/* the window's corner, in the picture */
+	bool lost;		/* no one knows where that is */
 	const struct range *range;	/* what's selected or was found */
 	int nranges;
 	struct node *focus;
@@ -51,6 +55,9 @@ struct sight {
 	float zoom;
 	int64_t now;
 	struct picture *(*picture)(const char *url);
+	/* A <filter> of the page, and a number that changes when one does */
+	const struct effect *(*effect)(struct span url);
+	uint32_t effects;
 	int64_t next;		/* out: when a picture moves again, or 0 */
 	struct sheet_of_paper *papers;	/* parts that are drawn already */
 	struct places *places;	/* out, or NULL: no holes */
@@ -64,6 +71,7 @@ struct sight {
 
 void paint(struct image *im, struct sight *s);
 /* What's at a point of the window, or NULL */
+struct box *paint_bar(const struct sight *s, float x, float y, bool *aside);
 struct item *paint_at(const struct sight *s, float x, float y);
 /* The place in the text that's nearest to a point */
 bool paint_spot(const struct sight *s, float x, float y, struct spot *spot);

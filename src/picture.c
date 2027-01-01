@@ -198,6 +198,9 @@ scale_film(const uint32_t *px, int pw, int ph, uint32_t *out, int w, int h)
 	free(own);
 }
 
+/* image-rendering: pixelated */
+bool picture_crisp;
+
 const uint32_t *
 picture_at(struct picture *p, int frame, int w, int h, uint32_t color)
 {
@@ -213,10 +216,16 @@ picture_at(struct picture *p, int frame, int w, int h, uint32_t color)
 	px = p->px + (size_t)frame * p->w * p->h;
 	if (p->svg == NULL && w == p->w && h == p->h)
 		return px;
+	if (p->scaled != NULL && p->scaled_crisp != picture_crisp) {
+		free(p->scaled);
+		p->scaled = NULL;
+		p->scaled_room = 0;
+	}
+	p->scaled_crisp = picture_crisp;
 	if (p->scaled != NULL && p->scaled_w == w && p->scaled_h == h &&
 	    p->scaled_frame == frame && p->scaled_color == color)
 		return p->scaled;
-	if (p->film && p->scaled != NULL && p->scaled_room >= (size_t)w *
+	if (p->film && !picture_crisp && p->scaled != NULL && p->scaled_room >= (size_t)w *
 	    (size_t)h) {
 		p->scaled_w = w;
 		p->scaled_h = h;
@@ -237,8 +246,15 @@ picture_at(struct picture *p, int frame, int w, int h, uint32_t color)
 		svg_draw(p->svg, p->scaled, w, h, color);
 		return p->scaled;
 	}
-	if (p->film) {
+	if (p->film && !picture_crisp) {
 		scale_film(px, p->w, p->h, p->scaled, w, h);
+		return p->scaled;
+	}
+	if (picture_crisp) {
+		for (i = 0; i < w * h; i++)
+			p->scaled[i] = px[(size_t)((int64_t)(i / w) * p->h /
+			    h) * (size_t)p->w + (size_t)((int64_t)(i % w) *
+			    p->w / w)];
 		return p->scaled;
 	}
 	half = xcalloc((size_t)w * p->h, sizeof(*half));

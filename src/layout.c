@@ -2,6 +2,7 @@
 /* Blocks, floats, and what's placed by itself; and the order that things are
  * drawn in. From the CSS 2 specification. */
 #include "layoutint.h"
+#include "cssint.h"
 
 #include <limits.h>
 #include <math.h>
@@ -124,6 +125,13 @@ box_limit_h(const struct box *b, float h, float space_h)
 	return fmaxf(h, box_extra_h(b));
 }
 
+/* Its style was made for something else, or for nothing in particular. */
+static bool
+nobody(const struct box *b)
+{
+	return b->made_up && !b->styled;
+}
+
 /* Is it only as wide as what's in it? */
 static bool
 shrinks(const struct box *b)
@@ -219,6 +227,11 @@ box_inside(struct place *p, struct box *b, float *least, float *most)
 {
 	float lo = 0, hi = 0;
 
+	if (b->style->holder != W_normal && !nobody(b)) {
+		/* What's in a container doesn't make it wide. */
+		*least = *most = box_extra_w(b);
+		return;
+	}
 	switch (b->kind) {
 	case BOX_FLEX:
 		flex_measure(p, b, &lo, &hi);
@@ -254,6 +267,8 @@ box_inside(struct place *p, struct box *b, float *least, float *most)
 				}
 			}
 		}
+		if (columns_has(b))
+			columns_measure_in(b, &lo, &hi);
 		break;
 	}
 	*least = lo + box_extra_w(b);
@@ -310,6 +325,188 @@ box_measure(struct place *p, struct box *b, float *least, float *most)
 
 /* ---- Floats ---- */
 
+/* shape-outside: the outline as points, from the corner of the box with its
+ * margins. NULL if there's none that's known here. more: the margin, or 0 if
+ * it's in there already */
+static const float *
+shape_read(struct place *p, const struct box *b, float w, float h, int *n,
+    float *more)
+{
+	enum { ROUND = 48 };
+	const struct style *st = b->style;
+	struct span all = { st->shape_outside, strlen(st->shape_outside) },
+	    one, in, s;
+	float x0 = 0, y0 = 0, x1 = w, y1 = h, *v, rx, ry, cx, cy;
+	struct span shape = { NULL, 0 };
+	struct len l[4];
+	int i, k, room;
+
+	/* The box that it's measured from may be said, too. */
+	while (span_next(&all, &one, ' ')) {
+		int in_by = span_is(one, "border-box") ? 1 : span_is(one,
+		    "padding-box") ? 2 : span_is(one, "content-box") ? 3 : 0;
+
+		if (one.s[one.n - 1] == ')')
+			shape = one;
+		if (in_by > 0) {
+			x0 += b->margin[LEFT];
+			y0 += b->margin[TOP];
+			x1 -= b->margin[RIGHT];
+			y1 -= b->margin[BOTTOM];
+		}
+		if (in_by > 1) {
+			x0 += b->border[LEFT];
+			y0 += b->border[TOP];
+			x1 -= b->border[RIGHT];
+			y1 -= b->border[BOTTOM];
+		}
+		if (in_by > 2) {
+			x0 += b->padding[LEFT];
+			y0 += b->padding[TOP];
+			x1 -= b->padding[RIGHT];
+			y1 -= b->padding[BOTTOM];
+		}
+	}
+	w = x1 - x0;
+	h = y1 - y0;
+	if (shape.s == NULL || span_call(shape, "inset", &in)) {
+		for (i = 0; i < 4; i++)
+			l[i] = (struct len){ .word = W_length };
+		if (shape.s != NULL) {
+			for (i = 0; i < 4 && span_next(&in, &one, ' ') &&
+			    !span_is(one, "round"); i++)
+				if (!css_length(st, one, &l[i]))
+					return NULL;
+			if (i == 1)
+				l[1] = l[0];
+			if (i < 3)
+				l[2] = l[0];
+			if (i < 4)
+				l[3] = l[1];
+		}
+		x0 += len_px(l[3], w);
+		y0 += len_px(l[0], h);
+		x1 -= len_px(l[1], w);
+		y1 -= len_px(l[2], h);
+		v = arena_get(p->a, sizeof(*v) * 8);
+		v[0] = v[6] = x0;
+		v[2] = v[4] = x1;
+		v[1] = v[3] = y0;
+		v[5] = v[7] = y1;
+		*n = 4;
+		return v;
+	}
+	if (span_call(shape, "polygon", &in)) {
+		for (room = 1, i = 0; i < (int)in.n; i++)
+			room += in.s[i] == ',';
+		v = arena_get(p->a, sizeof(*v) * 2 * (size_t)room);
+		for (*n = 0; span_next(&in, &one, ',') && *n < room;) {
+			if (!span_next(&one, &s, ' ') || !css_length(st, s,
+			    &l[0]) || !span_next(&one, &s, ' ') || !css_length(
+			    st, s, &l[1]))
+				continue;	/* like evenodd */
+			v[*n * 2] = x0 + len_px(l[0], w);
+			v[*n * 2 + 1] = y0 + len_px(l[1], h);
+			(*n)++;
+		}
+		return *n > 2 ? v : NULL;
+	}
+	k = span_call(shape, "circle", &in) ? 1 : span_call(shape, "ellipse",
+	    &in) ? 2 : 0;
+	if (k == 0)
+		return NULL;
+	l[0] = l[1] = (struct len){ .word = W_none };
+	l[2] = l[3] = (struct len){ .pct = 50, .word = W_length };
+	for (i = 0; span_next(&in, &one, ' ');) {
+		if (span_is(one, "at")) {
+			i = 2;
+			continue;
+		}
+		if (i >= 4)
+			break;
+		if (i >= 2) {
+			bool end = span_is(one, "right") || span_is(one,
+			    "bottom"), start = span_is(one, "left") || span_is(
+			    one, "top");
+			int to = span_is(one, "top") || span_is(one,
+			    "bottom") ? 3 : span_is(one, "left") || span_is(
+			    one, "right") ? 2 : i;
+
+			if (end || start)
+				l[to] = (struct len){ .pct = end ? 100 : 0,
+				    .word = W_length };
+			else if (!span_is(one, "center"))
+				css_length(st, one, &l[to]);
+			i++;
+			continue;
+		}
+		if (!css_length(st, one, &l[i]))
+			l[i].word = span_is(one, "farthest-side") ? W_cover :
+			    W_none;
+		i++;
+	}
+	cx = x0 + len_px(l[2], w);
+	cy = y0 + len_px(l[3], h);
+#define SIDE(l, a, c) ((l).word == W_cover ? fmaxf(a, c) : fminf(a, c))
+	rx = len_is(l[0]) ? len_px(l[0], k == 1 ? hypotf(w, h) / sqrtf(2) :
+	    w) : SIDE(l[0], cx - x0, x1 - cx);
+	ry = k == 1 ? rx : len_is(l[1]) ? len_px(l[1], h) : SIDE(l[1], cy - y0,
+	    y1 - cy);
+	if (k == 1 && !len_is(l[0]))
+		rx = ry = SIDE(l[0], rx, SIDE(l[0], cy - y0, y1 - cy));
+#undef SIDE
+	rx += *more;
+	ry += *more;
+	*more = 0;
+	v = arena_get(p->a, sizeof(*v) * 2 * ROUND);
+	for (i = 0; i < ROUND; i++) {
+		v[i * 2] = cx + rx * cosf((float)i * 2 * (float)M_PI / ROUND);
+		v[i * 2 + 1] = cy + ry * sinf((float)i * 2 * (float)M_PI /
+		    ROUND);
+	}
+	*n = ROUND;
+	return v;
+}
+
+/* How far the shape goes to both sides between y0 and y1. False: it isn't
+ * there */
+static bool
+shape_reach(const struct side *s, float y0, float y1, float *x0, float *x1)
+{
+	float lo = 1e30f, hi = -1e30f;
+	int i;
+
+	y0 -= s->y0 + s->around;
+	y1 -= s->y0 - s->around;
+	for (i = 0; i < s->nshape; i++) {
+		const float *a = s->shape + i * 2, *c = s->shape + (i + 1) %
+		    s->nshape * 2;
+		float top = fminf(a[1], c[1]), end = fmaxf(a[1], c[1]), t;
+		float at[2];
+		int k;
+
+		if (end < y0 || top > y1)
+			continue;
+		at[0] = fmaxf(top, y0);
+		at[1] = fminf(end, y1);
+		for (k = 0; k < 2; k++) {
+			float x;
+
+			t = c[1] == a[1] ? (float)k : (at[k] - a[1]) / (c[1] -
+			    a[1]);
+			x = a[0] + (c[0] - a[0]) * t;
+			lo = fminf(lo, x);
+			hi = fmaxf(hi, x);
+		}
+	}
+	if (hi < lo)
+		return false;
+	/* Never more than the box itself */
+	*x0 = fmaxf(s->x0 + lo - s->around, *x0);
+	*x1 = fminf(s->x0 + hi + s->around, *x1);
+	return true;
+}
+
 void
 flow_space(const struct flow *f, float y, float h, float *x0, float *x1)
 {
@@ -321,6 +518,17 @@ flow_space(const struct flow *f, float y, float h, float *x0, float *x1)
 		if (s->y1 <= y + 0.01f || s->y0 >= y + h - 0.01f ||
 		    s->x1 <= s->x0)
 			continue;
+		if (s->shape != NULL) {
+			float a = s->x0, c = s->x1;
+
+			if (!shape_reach(s, y, y + h, &a, &c))
+				continue;
+			if (s->left)
+				*x0 = fmaxf(*x0, c);
+			else
+				*x1 = fminf(*x1, a);
+			continue;
+		}
 		if (s->left)
 			*x0 = fmaxf(*x0, s->x1);
 		else
@@ -389,6 +597,11 @@ flow_float(struct place *p, struct flow *f, struct box *b, float space_w,
 		f->v = xrealloc(f->v, sizeof(*f->v) * (size_t)f->room);
 	}
 	s = &f->v[f->n++];
+	s->shape = NULL;
+	if (b->style->shape_outside != NULL) {
+		s->around = len_px(b->style->shape_margin, space_w);
+		s->shape = shape_read(p, b, w, h, &s->nshape, &s->around);
+	}
 	s->left = left;
 	s->x0 = left ? a : c - w;
 	s->x1 = s->x0 + w;
@@ -458,13 +671,6 @@ box_late(struct place *p, struct box *b, struct box *from, float x, float y)
 	p->late[p->nlate++] = b;
 }
 
-/* Its style was made for something else, or for nothing in particular. */
-static bool
-nobody(const struct box *b)
-{
-	return b->made_up && !b->styled;
-}
-
 /* <center> and align=center put blocks in the middle, too. */
 static bool
 old_center(const struct box *b)
@@ -486,7 +692,7 @@ old_center(const struct box *b)
 
 /* The children of b in a space w wide that begins at x, y in the flow. Returns
  * how high that is. */
-static float
+float
 blocks_layout(struct place *p, struct box *b, float w, float h,
     struct flow *flow, float x, float y)
 {
@@ -691,7 +897,9 @@ box_layout(struct place *p, struct box *b, float space_w, float space_h,
 		}
 		x += b->border[LEFT] + b->padding[LEFT];
 		y += b->border[TOP] + b->padding[TOP];
-		if (b->lines)
+		if (columns_has(b))
+			high = columns_layout(p, b, inner_w, inner_h);
+		else if (b->lines)
 			high = lines_layout(p, b, inner_w, flow, x, y);
 		else
 			high = blocks_layout(p, b, inner_w, b->parent == NULL ?
@@ -701,7 +909,9 @@ box_layout(struct place *p, struct box *b, float space_w, float space_h,
 		free(own.v);
 		break;
 	}
-	b->full_h = high + box_extra_h(b);
+	b->full_h = b->flow_h = high + box_extra_h(b);
+	if (h < 0 && st->holder == W_size && !nobody(b))
+		high = 0;
 	if (h < 0) {
 		h = box_limit_h(b, high + box_extra_h(b), space_h);
 		b->h = h;
@@ -745,7 +955,12 @@ box_stretch(struct place *p, struct box *b, float h)
 	button_center(b);
 	if (b->kind == BOX_FLEX)
 		flex_stretch(p, b);
-	else if (b->kind == BOX_BLOCK && b->style->height.word != W_length)
+	else if (b->kind == BOX_GRID && b->want_h < 0) {
+		/* Its rows can share what it has more. */
+		b->want_h = h;
+		grid_layout(p, b, fmaxf(b->w - box_extra_w(b), 0), fmaxf(h -
+		    box_extra_h(b), 0));
+	} else if (b->kind == BOX_BLOCK && b->style->height.word != W_length)
 		block_stretch(p, b);
 }
 
@@ -807,10 +1022,309 @@ holds_late(const struct box *b)
 	return false;
 }
 
+/* ---- Next to something else: CSS Anchor Positioning ---- */
+
+static void
+anchors_find(struct place *p, struct box *b)
+{
+	struct box *k;
+
+	if (b->style != NULL && b->style->anchor_name != NULL && !nobody(b) &&
+	    b->kind != BOX_TEXT) {
+		if (p->nanchors % 16 == 0)
+			p->anchor = xrealloc(p->anchor, sizeof(*p->anchor) *
+			    (size_t)(p->nanchors + 16));
+		p->anchor[p->nanchors++] = b;
+	}
+	for (k = b->first; k != NULL; k = k->next)
+		anchors_find(p, k);
+}
+
+/* The last one of that name that has a place already: x0, y0, x1, y1 on the
+ * page. Fixed: it's for something that doesn't scroll. */
+static bool
+anchor_at(struct place *p, struct span name, const struct box *for_b,
+    bool fixed, float *at)
+{
+	struct span all, one;
+	int i;
+
+	if (p->nanchors < 0) {
+		p->nanchors = 0;
+		anchors_find(p, p->root);
+	}
+	for (i = p->nanchors - 1; i >= 0; i--) {
+		const struct box *b = p->anchor[i], *k, *was = NULL;
+		float dx, dy, x = 0, y = 0;
+		bool has = false, stays = false;
+
+		all = (struct span){ b->style->anchor_name, strlen(
+		    b->style->anchor_name) };
+		while (span_next(&all, &one, ','))
+			has = has || (one.n == name.n && memcmp(one.s, name.s,
+			    one.n) == 0);
+		if (!has || b == for_b || (b->kind != BOX_INLINE && !b->done &&
+		    b->kind != BOX_THING))
+			continue;
+		for (k = b; k != NULL; was = k, k = k->from) {
+			if (was != NULL && k->node != NULL && !k->made_up &&
+			    (k->style->overflow_x != W_visible ||
+			    k->style->overflow_y != W_visible) &&
+			    k->node->tag != TAG_html) {
+				x -= k->node->scroll_x;
+				y -= k->node->scroll_y;
+			}
+			box_shift(k, &dx, &dy);
+			x += k->x + dx;
+			y += k->y + dy;
+			if (k->from == NULL && k->style->position == W_fixed)
+				stays = true;
+		}
+		if (fixed && !stays) {
+			x -= p->scroll_x;
+			y -= p->scroll_y;
+		} else if (!fixed && stays) {
+			x += p->scroll_x;
+			y += p->scroll_y;
+		}
+		at[0] = x;
+		at[1] = y;
+		at[2] = x + b->w;
+		at[3] = y + b->h;
+		return true;
+	}
+	return false;
+}
+
+struct tie {
+	struct place *p;
+	const struct box *b;
+	bool fixed;
+	float hold[4];		/* what it's placed in, as x0, y0, x1, y1 */
+	bool flip_x, flip_y;	/* to the other side, as there's no room */
+};
+
+/* "calc(anchor(--a bottom) + 5px)" for one side, or anchor-size() */
+static bool
+tie_length(const struct tie *t, const char *said, int side, struct len *out)
+{
+	const char *s = said, *end = said + strlen(said);
+	struct buf b = { 0 };
+	bool ok = true, flip = side == TOP || side == BOTTOM ? t->flip_y :
+	    t->flip_x;
+
+	buf_add(&b, "", 0);
+	while (s < end && ok) {
+		const char *close;
+		struct span in, one, other = { NULL, 0 }, name = { NULL, 0 },
+		    word = { "", 0 };
+		bool size = starts(s, "anchor-size("), down = side == TOP ||
+		    side == BOTTOM;
+		float at[4], v = 0;
+
+		if (!size && !starts(s, "anchor(")) {
+			buf_char(&b, *s++);
+			continue;
+		}
+		s += size ? 12 : 7;
+		close = css_scan(s, end, ")");
+		in = (struct span){ s, (size_t)(close - s) };
+		s = close < end ? close + 1 : end;
+		other = in;
+		span_next(&other, &in, ',');
+		while (span_next(&in, &one, ' '))
+			if (one.n > 2 && one.s[0] == '-' && one.s[1] == '-')
+				name = one;
+			else
+				word = one;
+		if (name.s == NULL && t->b->style->anchor != NULL)
+			name = (struct span){ t->b->style->anchor, strlen(
+			    t->b->style->anchor) };
+		if (name.s == NULL || !anchor_at(t->p, name, t->b, t->fixed,
+		    at)) {
+			while (other.n > 0 && is_space(*other.s))
+				other.s++, other.n--;
+			if (other.n == 0)
+				ok = false;
+			else
+				buf_add(&b, other.s, other.n);
+			continue;
+		}
+		if (size) {
+			bool high = span_is(word, "height") || span_is(word,
+			    "block") || span_is(word, "self-block") ||
+			    (word.n == 0 && side == TOP);
+
+			v = high ? at[3] - at[1] : at[2] - at[0];
+		} else {
+			float lo = at[down], hi = at[2 + down], share = 0.5f;
+			bool start = span_is(word, "top") || span_is(word,
+			    "left") || span_is(word, "start") || span_is(word,
+			    "self-start") || (span_is(word, "inside") && (side
+			    == TOP || side == LEFT)) || (span_is(word,
+			    "outside") && (side == BOTTOM || side == RIGHT));
+			struct len l;
+
+			if (start)
+				share = 0;
+			else if (word.n > 0 && word.s[word.n - 1] == '%' &&
+			    css_length(t->b->style, word, &l))
+				share = l.pct / 100;
+			else if (!span_is(word, "center"))
+				share = 1;
+			if (flip)
+				share = 1 - share;
+			v = lo + (hi - lo) * share;
+			v = side == TOP || side == LEFT ? v - t->hold[down] :
+			    t->hold[2 + down] - v;
+		}
+		buf_printf(&b, "%.3fpx", (double)(v / t->p->zoom));
+	}
+	if (ok)
+		ok = css_length(t->b->style, (struct span){ b.p, b.n }, out);
+	buf_free(&b);
+	return ok;
+}
+
+/* position-area: which part of the nine around the anchor it's in. It gets that
+ * as the space, and how[] says to which side of it it goes: 's', 'c' or
+ * 'e' */
+static bool
+tie_area(const struct tie *t, struct span said, float *space, char *how)
+{
+	float at[4];
+	struct span one, name = { t->b->style->anchor, 0 };
+	/* From and to, of the lines 0 to 3, for both directions */
+	int from[2] = { 0, 0 }, to[2] = { 3, 3 }, i, n = 0;
+	char is[2] = { 'c', 'c' };
+	bool set[2] = { false, false };
+
+	if (name.s == NULL)
+		return false;
+	name.n = strlen(name.s);
+	if (!anchor_at(t->p, name, t->b, t->fixed, at))
+		return false;
+	for (; span_next(&said, &one, ' '); n++) {
+		bool span = one.n > 5 && starts(one.s, "span-");
+		struct span w = span ? (struct span){ one.s + 5, one.n - 5 } :
+		    one;
+		int d, far;
+
+		if (span_is(w, "all")) {
+			continue;
+		}
+		if (span_is(w, "center")) {
+			d = !set[1] && n == 0 ? 1 : 0;
+			if (set[d])
+				d = !d;
+			from[d] = 1;
+			to[d] = 2;
+			set[d] = true;
+			continue;
+		}
+		if (span_is(w, "left") || span_is(w, "right") || find_in(w.s,
+		    "inline") == w.s || find_in(w.s, "x-") == w.s)
+			d = 0;
+		else if (span_is(w, "top") || span_is(w, "bottom") ||
+		    find_in(w.s, "block") == w.s || find_in(w.s, "y-") == w.s)
+			d = 1;
+		else			/* start end: first block, then inline */
+			d = n == 0 ? 1 : 0;
+		far = span_is(w, "right") || span_is(w, "bottom") || (w.n > 3
+		    && same_n(w.s + w.n - 3, 3, "end")) || span_is(w, "end");
+		if (d == 0 ? t->flip_x : t->flip_y)
+			far = !far;
+		from[d] = far ? span ? 1 : 2 : 0;
+		to[d] = far ? 3 : span ? 2 : 1;
+		is[d] = far ? 's' : 'e';
+		set[d] = true;
+	}
+	/* One word for both, like center, or top with all of the width */
+	for (i = 0; i < 2; i++) {
+		float line[4] = { t->hold[i], at[i], at[2 + i], t->hold[2 +
+		    i] };
+
+		line[0] = fminf(line[0], line[1]);
+		line[3] = fmaxf(line[3], line[2]);
+		space[i] = line[from[i]];
+		space[2 + i] = line[to[i]];
+		how[i] = is[i];
+		if (is[i] == 'c') {	/* around the anchor's middle */
+			float mid = (at[i] + at[2 + i]) / 2, half = fminf(mid -
+			    space[i], space[2 + i] - mid);
+
+			if (half > 0 && from[i] == 0) {
+				space[i] = mid - half;
+				space[2 + i] = mid + half;
+			}
+		}
+	}
+	return true;
+}
+
+/* Is it where it can be seen? */
+static bool
+tied_fits(const struct box *b, const struct tie *t)
+{
+	float x, y;
+
+	box_where(b, &x, &y);
+	return x - b->margin[LEFT] >= t->hold[0] - 0.5f && y - b->margin[TOP]
+	    >= t->hold[1] - 0.5f && x + b->w + b->margin[RIGHT] <= t->hold[2] +
+	    0.5f && y + b->h + b->margin[BOTTOM] <= t->hold[3] + 0.5f;
+}
+
+/* All that's needed to place one box, for one way to do it */
+static void tied_layout(struct place *p, struct box *b, struct box *root,
+    struct tie *t, struct span area);
+
 static void
 late_layout(struct place *p, struct box *b, struct box *root)
 {
 	const struct style *st = b->style;
+	struct tie t = { .p = p, .b = b, .fixed = st->position == W_fixed };
+	struct span area = { st->anchor_area, st->anchor_area != NULL ?
+	    strlen(st->anchor_area) : 0 }, all, one, word;
+	int i;
+	bool tied = area.n > 0;
+
+	for (i = 0; i < 4; i++)
+		tied = tied || st->by_anchor[i] != NULL;
+	tied = tied || st->size_anchor[0] != NULL || st->size_anchor[1] !=
+	    NULL;
+	tied_layout(p, b, root, tied ? &t : NULL, area);
+	if (!tied)
+		return;
+	b->tied = t.fixed;
+	if (st->anchor_tries == NULL || tied_fits(b, &t))
+		return;
+	all = (struct span){ st->anchor_tries, strlen(st->anchor_tries) };
+	while (span_next(&all, &one, ',')) {
+		struct tie k = t;
+		struct span here = area;
+
+		if (!starts(one.s, "flip-"))
+			here = one;
+		while (span_next(&one, &word, ' ')) {
+			k.flip_y = k.flip_y || span_is(word, "flip-block");
+			k.flip_x = k.flip_x || span_is(word, "flip-inline");
+		}
+		b->least = b->most = -1;
+		tied_layout(p, b, root, &k, here);
+		if (tied_fits(b, &k))
+			return;
+	}
+	/* None is any better. */
+	tied_layout(p, b, root, &t, area);
+}
+
+static void
+tied_layout(struct place *p, struct box *b, struct box *root, struct tie *t,
+    struct span area)
+{
+	const struct style *st = b->style;
+	struct len inset[4], width = st->width, height = st->height;
+	char how[2] = { 0 };
 	struct box *in = b->parent;
 	float hx = 0, hy = 0, hw = p->window_w, hh = p->window_h;
 	float sx, sy, side[4], tell_w = -1, tell_h = -1, space, ml, mr;
@@ -833,28 +1347,68 @@ late_layout(struct place *p, struct box *b, struct box *root)
 		hw = in->w - in->border[LEFT] - in->border[RIGHT];
 		hh = in->h - in->border[TOP] - in->border[BOTTOM];
 	}
+	memcpy(inset, st->inset, sizeof(inset));
+	if (t != NULL) {
+		float space[4];
+
+		t->hold[0] = hx;
+		t->hold[1] = hy;
+		t->hold[2] = hx + hw;
+		t->hold[3] = hy + hh;
+		for (i = 0; i < 4; i++) {
+			/* With the sides swapped, the other one's words */
+			int from = (i == TOP || i == BOTTOM ? t->flip_y :
+			    t->flip_x) ? i ^ 2 : i;
+
+			inset[i] = st->inset[from];
+			if (st->by_anchor[from] != NULL && !tie_length(t,
+			    st->by_anchor[from], i, &inset[i]))
+				inset[i] = (struct len){ .word = W_auto };
+		}
+		if (st->size_anchor[0] != NULL)
+			tie_length(t, st->size_anchor[0], LEFT, &width);
+		if (st->size_anchor[1] != NULL)
+			tie_length(t, st->size_anchor[1], TOP, &height);
+		if (area.n > 0 && tie_area(t, area, space, how)) {
+			hx = space[0];
+			hy = space[1];
+			hw = fmaxf(space[2] - space[0], 0);
+			hh = fmaxf(space[3] - space[1], 0);
+			for (i = 0; i < 4; i++)
+				if (!len_is(inset[i]))
+					inset[i] = (struct len){ .word =
+					    W_length };
+		}
+	}
 	for (i = 0; i < 4; i++) {
-		is[i] = len_is(st->inset[i]);
-		side[i] = is[i] ? len_px(st->inset[i], i == LEFT || i ==
+		is[i] = len_is(inset[i]);
+		side[i] = is[i] ? len_px(inset[i], i == LEFT || i ==
 		    RIGHT ? hw : hh) : 0;
 	}
 	box_edges(b, hw);
 	space = hw - side[LEFT] - side[RIGHT];
-	if (is[LEFT] && is[RIGHT] && !len_is(st->width) && b->kind !=
-	    BOX_THING && b->kind != BOX_TABLE && st->width.word == W_auto)
+	if (how[0] == 0 && is[LEFT] && is[RIGHT] && !len_is(width) &&
+	    b->kind != BOX_THING && b->kind != BOX_TABLE && width.word ==
+	    W_auto)
 		tell_w = box_limit_w(p, b, space - b->margin[LEFT] -
 		    b->margin[RIGHT], hw);
 	else if (b->kind != BOX_THING) {
 		/* Shrinks to the space, but a share is of all of it. */
 		if (len_is(st->width))
 			tell_w = box_width(p, b, hw);
+		else if (len_is(width))
+			tell_w = box_limit_w(p, b, box_size_w(b, width, hw),
+			    hw);
 		else
 			tell_w = box_width(p, b, fmaxf(is[LEFT] || is[RIGHT] ?
 			    space : hw - (sx - hx > 0 && sx - hx < hw ?
 			    sx - hx : 0), 0));
 	}
-	if (is[TOP] && is[BOTTOM] && !len_is(st->height) && st->height.word ==
-	    W_auto && st->ratio <= 0 && b->kind != BOX_THING) {
+	if (len_is(height) && !len_is(st->height))
+		tell_h = box_limit_h(b, box_size_h(b, height, hh), hh);
+	else if (how[0] == 0 && is[TOP] && is[BOTTOM] && !len_is(st->height) &&
+	    st->height.word == W_auto && st->ratio <= 0 && b->kind !=
+	    BOX_THING) {
 		tell_h = box_limit_h(b, hh - side[TOP] - side[BOTTOM] -
 		    b->margin[TOP] - b->margin[BOTTOM], hh);
 	}
@@ -868,7 +1422,27 @@ late_layout(struct place *p, struct box *b, struct box *root)
 	}
 	ml = b->margin[LEFT];
 	mr = b->margin[RIGHT];
-	if (is[LEFT] && is[RIGHT]) {
+	if (how[0] != 0) {
+		/* To the side where the anchor is, unless it says otherwise */
+		float left = space - b->w - ml - mr, down = hh - side[TOP] -
+		    side[BOTTOM] - b->h - b->margin[TOP] - b->margin[BOTTOM];
+		uint8_t x = st->justify_self, y = st->align_self;
+
+		side[LEFT] += x == W_start || x == W_left ? 0 : x == W_end ||
+		    x == W_right ? left : x == W_center || how[0] == 'c' ?
+		    left / 2 : how[0] == 'e' ? left : 0;
+		side[TOP] += y == W_start ? 0 : y == W_end ? down : y ==
+		    W_center || how[1] == 'c' ? down / 2 : how[1] == 'e' ?
+		    down : 0;
+		/* If there's too little room, it stays where it's seen. */
+		if (left < 0)
+			side[LEFT] = fmaxf(fminf(side[LEFT], t->hold[2] - hx -
+			    b->w - ml - mr), t->hold[0] - hx);
+		if (down < 0)
+			side[TOP] = fmaxf(fminf(side[TOP], t->hold[3] - hy -
+			    b->h - b->margin[TOP] - b->margin[BOTTOM]),
+			    t->hold[1] - hy);
+	} else if (is[LEFT] && is[RIGHT]) {
 		float left = space - b->w - ml - mr;
 
 		if (left > 0 && !len_is(st->margin[LEFT]))
@@ -885,7 +1459,7 @@ late_layout(struct place *p, struct box *b, struct box *root)
 		    b->margin[TOP] - b->margin[BOTTOM];
 
 		sy = hy + side[TOP] + b->margin[TOP];
-		if (is[BOTTOM] && left > 0 && !len_is(st->margin[TOP]))
+		if (how[0] == 0 && is[BOTTOM] && left > 0 && !len_is(st->margin[TOP]))
 			sy += len_is(st->margin[BOTTOM]) ? left : left / 2;
 	} else if (is[BOTTOM])
 		sy = hy + hh - side[BOTTOM] - b->margin[BOTTOM] - b->h;
@@ -1011,7 +1585,7 @@ static bool
 has_look(const struct style *s)
 {
 	return (s->bg >> 24) != 0 || s->bg_image != NULL || s->shadow != NULL ||
-	    (s->outline_said && s->outline_style != W_none) ||
+	    s->rule_style != W_none || (s->outline_said && s->outline_style != W_none) ||
 	    s->border_width[0] + s->border_width[1] + s->border_width[2] +
 	    s->border_width[3] > 0;
 }
@@ -1065,7 +1639,9 @@ draw_child(struct walk *w, struct box *b, const struct box *around,
 		if (b->style->position == W_fixed) {
 			k.fixed = true;
 			k.round = 0;
-			k.x = k.y = 0;
+			k.x = b->tied ? w->l->tied_x - w->l->x : 0;
+			k.y = b->tied ? w->l->tied_y - w->l->y : 0;
+			w->l->sticks = w->l->sticks || b->tied;
 			k.clip[0] = k.clip[1] = -1e9f;
 			k.clip[2] = k.clip[3] = 1e9f;
 		} else if (b->from != around) {
@@ -1282,7 +1858,7 @@ makes_group(const struct box *b)
 
 	return !nobody(b) && b->kind != BOX_INLINE && b->kind != BOX_ROW &&
 	    b->kind != BOX_GROUP && (st->turns || st->space || st->filter !=
-	    NULL ||
+	    NULL || st->behind != NULL ||
 	    st->clip_path != NULL || st->nmask > 0 || st->mix != 0 || b->mixes || (st->opacity < 1 && has_look(st) &&
 	    b->first != NULL));
 }
@@ -1684,6 +2260,49 @@ round_in(struct layout *l, const struct box *b, struct view *v)
 	v->round = l->nrounds;
 }
 
+/* Where the handle of its scroll bar is, from its corner: x, y, w, h. False if
+ * it has none */
+bool
+layout_bar(const struct box *b, bool aside, float *r)
+{
+	const struct style *st = b->style, *own = b->node != NULL ?
+	    b->node->looks[LOOK_BAR] : NULL;
+	enum word how = aside ? st->overflow_x : st->overflow_y;
+	float all = aside ? b->full_w : b->full_h, size = aside ? b->w : b->h,
+	    wide = 1.0f * (st->bar_width == W_thin ? 4 : 7), room,
+	    high, at;
+
+	if ((how != W_auto && how != W_scroll) || all < size + 2 || b->kind ==
+	    BOX_THING || st->bar_width == W_none || (own != NULL &&
+	    (own->display == W_none || (len_is(own->width) && own->width.px ==
+	    0 && !aside) || (len_is(own->height) && own->height.px == 0 &&
+	    aside))))
+		return false;
+	room = size - b->border[aside ? LEFT : TOP] - b->border[aside ? RIGHT :
+	    BOTTOM] - 4;
+	high = fmaxf(room * size / all, fminf(24, room));
+	if (room < 16)
+		return false;
+	at = (room - high) * fminf((aside ? b->node->scroll_x :
+	    b->node->scroll_y) / (all - size), 1) + 2;
+	r[0] = aside ? b->border[LEFT] + at : b->w - b->border[RIGHT] - wide -
+	    2;
+	r[1] = aside ? b->h - b->border[BOTTOM] - wide - 2 : b->border[TOP] +
+	    at;
+	r[2] = aside ? high : wide;
+	r[3] = aside ? wide : high;
+	return true;
+}
+
+static bool
+makes_bars(const struct walk *w, const struct box *b)
+{
+	float r[4];
+
+	return b != w->l->canvas_box && b->node->tag != TAG_html &&
+	    (layout_bar(b, false, r) || layout_bar(b, true, r));
+}
+
 static void
 draw_alone(struct walk *w, struct box *b, struct view v, struct pile *outer)
 {
@@ -1691,6 +2310,7 @@ draw_alone(struct walk *w, struct box *b, struct view v, struct pile *outer)
 	struct pile own = { 0 }, *pile = outer;
 	bool seen = st->visibility == W_visible, scrolls;
 	struct node *n = b->made_up ? NULL : b->node;
+	struct view around = v;
 	int start, k;
 
 	if (n != NULL && n->tag == TAG_a)
@@ -1746,7 +2366,8 @@ draw_alone(struct walk *w, struct box *b, struct view v, struct pile *outer)
 	}
 	draw_inside(w, b, &v, pile);
 	if (scrolls && n != NULL) {	/* how far it can be scrolled */
-		b->full_w = b->full_h = 0;
+		b->full_w = 0;
+		b->full_h = b->flow_h;
 		for (k = start; k < w->l->nitems; k++) {
 			const struct item *t = &w->l->items[k];
 
@@ -1759,9 +2380,13 @@ draw_alone(struct walk *w, struct box *b, struct view v, struct pile *outer)
 			    b->padding[BOTTOM] + b->border[BOTTOM]);
 		}
 	}
-	if (pile != &own)
+	if (pile == &own)
+		pile_end(w, &own, start);
+	if (scrolls && seen && n != NULL && !makes_bars(w, b))
 		return;
-	pile_end(w, &own, start);
+	if (scrolls && seen && n != NULL)
+		item_add(w, ITEM_BAR, b, &around, around.x, around.y, b->w,
+		    b->h);
 }
 
 void
@@ -1805,21 +2430,37 @@ layout_items(struct layout *l, float window_w, float window_h)
 
 struct layout *
 layout_make(struct doc *d, float window_w, float window_h, float zoom,
-    size_fn size)
+    size_fn size, float scroll_x, float scroll_y)
 {
 	struct layout *l = xcalloc(1, sizeof(*l));
 	struct place p = { .a = &l->arena, .size = size, .window_w = window_w,
-	    .window_h = window_h, .zoom = zoom, .tight = d->tight };
+	    .window_h = window_h, .zoom = zoom, .tight = d->tight, .nanchors =
+	    -1, .scroll_x = scroll_x, .scroll_y = scroll_y };
 	int i;
 
-	l->root = boxes_make(d, &l->arena, size);
+	l->root = p.root = boxes_make(d, &l->arena, size);
+	l->x = l->tied_x = scroll_x;
+	l->y = l->tied_y = scroll_y;
 	box_layout(&p, l->root, window_w, window_h, window_w, -1, NULL, 0, 0);
 	l->root->from = NULL;
 	for (i = 0; i < p.nlate; i++)
 		late_layout(&p, p.late[i], l->root);
 	free(p.late);
+	free(p.anchor);
 	layout_items(l, window_w, window_h);
 	return l;
+}
+
+bool
+layout_room(const struct node *n, float *w, float *h)
+{
+	const struct box *b = n->box;
+
+	if (b == NULL || b->kind == BOX_INLINE)
+		return false;
+	*w = fmaxf(b->w - box_extra_w(b), 0);
+	*h = fmaxf(b->h - box_extra_h(b), 0);
+	return true;
 }
 
 bool

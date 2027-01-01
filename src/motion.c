@@ -50,6 +50,10 @@ struct motion {
 	char way;		/* 'n' normal, 'r', 'a', or 'b' alternate-reverse */
 	bool before, after;	/* it counts then, too */
 	bool begun, over, seen;
+	char *line;		/* what it goes along with, or NULL: time */
+	char *from, *to;
+	float share;
+	bool keeps;		/* it's still shown until the end */
 	int round;
 	float at;		/* how far it is */
 };
@@ -57,19 +61,35 @@ struct motion {
 struct motions {
 	struct motion *first;
 	int n, ids;
+	bool calm;		/* nothing new begins */
 	int64_t now;
 	struct sheet *sheets[SHEETS_MOST];
 	int nsheets;
 	struct arena made;
 	struct moved *events;
 	int nevents, events_room;
+	share_fn share;
 	int64_t last;
 };
 
 struct motions *
-motions_new(void)
+motions_new(share_fn share)
 {
-	return xcalloc(1, sizeof(struct motions));
+	struct motions *all = xcalloc(1, sizeof(*all));
+
+	all->share = share;
+	return all;
+}
+
+bool
+motions_lines(const struct motions *all)
+{
+	const struct motion *m;
+
+	for (m = all->first; m != NULL; m = m->next)
+		if (m->line != NULL)
+			return true;
+	return false;
 }
 
 static void
@@ -78,6 +98,9 @@ motion_free(struct motion *m)
 	arena_free(&m->mem);
 	arena_free(&m->made);
 	free(m->props);
+	free(m->line);
+	free(m->from);
+	free(m->to);
 	free(m);
 }
 
@@ -299,6 +322,12 @@ place_of(struct motions *all, struct motion *m)
 	double rounds, x;
 	bool back;
 
+	if (m->line != NULL) {
+		if (!isfinite(m->share))
+			return -1;
+		end = isfinite(end) && end > 0 ? end : 1000;
+		t = (double)m->share * end;
+	}
 	if (t < 0)
 		return m->before ? (m->way == 'r' || m->way == 'b' ? 1 : 0) :
 		    -1;
@@ -342,6 +371,10 @@ put(struct ctx *c, struct motion *m, const struct style *base, float x)
 {
 	int i, k, a, b, n = css_count();
 
+	if (m->keeps) {			/* until it's over */
+		c->st->display = x < 1 ? m->f[0].st->display : base->display;
+		return;
+	}
 	if (m->kind == 't') {
 		css_mix(c, m->prop, m->f[0].st, base, eased(&m->ease, x));
 		return;
@@ -467,6 +500,13 @@ wanted(const char *list, const char *name, int *i)
 }
 
 /* Which of its values are different, so that they should get there slowly? */
+void
+motions_calm(struct motions *all, bool calm)
+{
+	if (all != NULL)
+		all->calm = calm;
+}
+
 static void
 transitions(struct motions *all, struct ctx *c, struct node *n, char pseudo,
     const struct style *was, const struct style *st)
@@ -474,16 +514,26 @@ transitions(struct motions *all, struct ctx *c, struct node *n, char pseudo,
 	const struct style *base = was->base != NULL ? was->base : was;
 	const char *props = st->trans_props != NULL ? st->trans_props : "all";
 	int i, k, count = css_count();
+	static int shown = -1;
 
+	if (shown < 0)
+		shown = css_property(intern("display", 7));
 	(void)c;
 	for (i = 0; i < count; i++) {
 		struct motion *m = NULL, *old;
 		struct span s;
 		float time, wait;
 
-		if (!css_moves(i) || !css_differs(i, base, st))
+		bool gone = i == shown && base->display != W_none &&
+		    st->display == W_none;
+
+		if (all->calm || (!gone && (!css_moves(i) || !css_differs(i,
+		    base, st))))
 			continue;
 		if (!wanted(props, css_name_of(i), &k))
+			continue;
+		if (gone && !span_is(nth_of(st->trans_ways, k, "normal"),
+		    "allow-discrete"))
 			continue;
 		s = nth_of(st->trans_times, k, "0s");
 		time = ms_of(s);
@@ -494,7 +544,7 @@ transitions(struct motions *all, struct ctx *c, struct node *n, char pseudo,
 				if (old->node == n && old->pseudo == pseudo &&
 				    old->kind == 't' && old->prop == i)
 					m = old;
-		if (time + wait <= 0 || time < 0 || !css_mixes(i, was, st) ||
+		if (time + wait <= 0 || time < 0 || (!gone && !css_mixes(i, was, st)) ||
 		    all->n > MOTIONS_MOST) {
 			if (m != NULL)
 				take_away(all, m);
@@ -520,7 +570,11 @@ transitions(struct motions *all, struct ctx *c, struct node *n, char pseudo,
 		m->f[0].st = arena_get(&m->mem, sizeof(struct style));
 		m->f[0].st->font_size = was->font_size;
 		m->f[0].st->color = was->color;
-		css_take(&m->mem, i, m->f[0].st, was);
+		m->keeps = gone;
+		if (gone)
+			m->f[0].st->display = was->display;
+		else
+			css_take(&m->mem, i, m->f[0].st, was);
 		say(all, m, "transitionrun", 0);
 	}
 }
@@ -625,6 +679,34 @@ stop(struct motions *all, struct motion *m, bool paused)
 	}
 }
 
+static char *
+text_of(struct span s)
+{
+	return xstrndup(s.s, s.n);
+}
+
+/* animation-timeline and its range */
+static void
+line_set(struct motion *m, const struct style *st, int i)
+{
+	struct span line = nth_of(st->anim_lines, i, "auto"), from = nth_of(
+	    st->anim_from, i, "normal"), to = nth_of(st->anim_to, i, "normal");
+	bool has = !span_is(line, "auto");
+
+	if (!has && m->line == NULL)
+		return;
+	if (has && m->line == NULL)
+		m->share = NAN;
+	free(m->line);
+	free(m->from);
+	free(m->to);
+	m->line = has ? text_of(line) : NULL;
+	m->from = has ? text_of(from) : NULL;
+	m->to = has ? text_of(to) : NULL;
+	if (has && m->time <= 0)
+		m->time = 1000;
+}
+
 static void
 animations(struct motions *all, struct ctx *c, struct node *n, char pseudo,
     const struct style *st)
@@ -667,6 +749,7 @@ animations(struct motions *all, struct ctx *c, struct node *n, char pseudo,
 		arena_free(&m->mem);
 		ease_read(nth_of(st->anim_eases, i, "ease"), &m->ease,
 		    &m->mem);
+		line_set(m, st, i);
 		stop(all, m, span_is(nth_of(st->anim_stops, i, "running"),
 		    "paused"));
 		frames_make(m, f, c, st);
@@ -706,8 +789,8 @@ motion_style(struct motions *all, struct ctx *c, struct node *n, char pseudo,
 
 	if (!n->moves && st->anim_names == NULL && st->trans_times == NULL)
 		return st;
-	if (was != NULL && was->display != W_none && st->display != W_none &&
-	    st->trans_times != NULL && strpbrk(st->trans_times, "123456789") !=
+	if (was != NULL && was->display != W_none && (st->display != W_none ||
+	    st->trans_ways != NULL) && st->trans_times != NULL && strpbrk(st->trans_times, "123456789") !=
 	    NULL)
 		transitions(all, c, n, pseudo, was, st);
 	else
@@ -811,9 +894,16 @@ motions_tick(struct motions *all, int64_t now, const struct surround *around,
 		return r;
 	memset(&all->made, 0, sizeof(all->made));
 	for (m = all->first; m != NULL; m = m->next) {
-		float at = m->f == NULL ? -1 : place_of(all, m);
+		float at;
 
-		m->seen = at != m->at;
+		if (m->line != NULL)
+			m->share = all->share(p, m->node, (struct span){
+			    m->line, strlen(m->line) }, (struct span){ m->from,
+			    strlen(m->from) }, (struct span){ m->to, strlen(
+			    m->to) });
+		at = m->f == NULL ? -1 : place_of(all, m);
+		m->seen = m->keeps ? (at < 0 || at >= 1) != (m->at < 0 ||
+		    m->at >= 1) : at != m->at;
 		m->at = at;
 	}
 	for (m = all->first; m != NULL; m = m->next) {
@@ -884,7 +974,7 @@ motions_when(const struct motions *all, int64_t now)
 	for (m = all->first; m != NULL; m = m->next) {
 		double at = time_of(all, m);
 
-		if (m->hold >= 0 || (m->over && at >= (double)m->wait +
+		if (m->line != NULL || m->hold >= 0 || (m->over && at >= (double)m->wait +
 		    (double)m->time * (double)m->count) || m->f == NULL)
 			continue;
 		t = all->last + 16;

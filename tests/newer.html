@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<title>Newer CSS</title>
+<!-- SPDX-License-Identifier: 0BSD
+     What came to CSS in the last years, measured where letters don't matter -->
+<style>
+body { margin: 0; height: 3000px }
+html { scroll-padding-top: 50px }
+.c { columns: 3; column-gap: 30px; width: 600px; column-rule: 2px solid red }
+.c i { display: block; height: 20px; break-inside: avoid }
+.c b { display: block; height: 10px; column-span: all }
+.g { display: grid; grid-template-columns: auto 1fr; width: 300px; gap: 10px }
+.g > div { display: grid; grid-template-columns: subgrid; grid-column: 1 / -1 }
+.g u, .q u { display: block; height: 10px }
+.d { display: grid; grid-template-columns: repeat(3, 50px);
+  grid-auto-flow: row dense; grid-auto-rows: 20px 30px }
+.co { container: room / inline-size; width: 200px }
+.co p { margin: 0; height: 10cqw; width: 50cqi }
+@container room (width < 250px) { .co p { border-top: 5px solid } }
+@container room (width > 250px) { .co p { border-top: 50px solid } }
+@scope (.sc) to (.no) { p { padding-left: 7px } }
+.a { anchor-name: --a; position: absolute; left: 100px; top: 700px;
+  width: 50px; height: 20px }
+.b { position: absolute; left: anchor(--a right); top: anchor(--a bottom);
+  width: anchor-size(--a width); height: 10px }
+.e { position: absolute; position-anchor: --a; position-area: top left;
+  width: 30px; height: 10px }
+.f { float: left; width: 100px; height: 100px; margin: 0;
+  shape-outside: polygon(0 0, 50px 0, 50px 100px, 0 100px) }
+.n { & u { width: 4px } > u { height: 8px } }
+.s { width: 300px; height: 100px; overflow: auto; display: flex;
+  scroll-snap-type: x mandatory }
+.s > * { flex: 0 0 200px; height: 50px; scroll-snap-align: start }
+#t { position: absolute; top: 2000px; height: 40px; width: 9px;
+  scroll-margin-top: 10px }
+@keyframes wide { from { width: 0 } to { width: 100px } }
+#w { position: fixed; animation: wide linear both;
+  animation-timeline: scroll() }
+#v { position: absolute; top: 1500px; height: 100px;
+  animation: wide linear both; animation-timeline: view();
+  animation-range: entry }
+#z { transition: opacity .2s, display .2s allow-discrete }
+#z.x { opacity: 0; display: none }
+@property --len { syntax: "<length>"; inherits: false; initial-value: 6px }
+</style>
+<div class=c id=c><i></i><i></i><i></i><i></i><b></b><i></i><i></i></div>
+<div class=g id=g><div><u style="width: 70px"></u><u></u></div>
+<div><u style="width: 90px"></u><u id=g2></u></div></div>
+<div class=d id=d><u></u><u style="grid-column: span 3"></u><u id=d3></u></div>
+<div class=co><p id=p></p></div>
+<div class=sc><p id=s1></p><div class=no><p id=s2></p></div></div>
+<div class=a></div><div class=b id=b></div><div class=e id=e></div>
+<div style="width: 300px"><div class=f></div><span id=f
+style="display: inline-block; width: 20px; height: 20px"></span></div>
+<div class=n style="clear: both"><u id=n style="display: block"></u></div>
+<div class=s id=s><div></div><div></div><div></div><div></div></div>
+<div id=t></div><div id=w></div><div id=v></div><div id=z>z</div>
+<details name=x open id=x1><summary>1</summary></details>
+<details name=x id=x2><summary>2</summary></details>
+<pre id=o></pre>
+<script>
+const box = e => {
+	const r = e.getBoundingClientRect();
+	return [r.x, r.y + scrollY, r.width, r.height].map(Math.round).join(' ');
+};
+const wait = ms => new Promise(r => setTimeout(r, ms));
+const style = (css, p = 'width') => {
+	const e = document.createElement('div');
+	e.style.cssText = css;
+	document.body.append(e);
+	const v = getComputedStyle(e)[p];
+	e.remove();
+	return v;
+};
+onload = async () => {
+	let lines = 0;
+	const say = (...a) => o.append(`${++lines} ${a.join(' ')}\n`);
+	say('columns', [...c.children].map(k => box(k)).join(' | '));
+	say('subgrid', box(g2));
+	say('dense', box(d3), d.offsetHeight);
+	say('container', p.offsetWidth, p.offsetHeight);
+	say('scope', getComputedStyle(s1).paddingLeft,
+		getComputedStyle(s2).paddingLeft);
+	say('anchor', box(b), '|', box(e));
+	say('shape', f.getBoundingClientRect().x);
+	say('nesting', n.offsetWidth, n.offsetHeight);
+	say('maths', style('width: calc(round(17px, 5px) + mod(18px, 5px))'),
+		style('width: calc(1px * pow(2, 3))'),
+		style('width: calc(10px * sin(30deg))'),
+		style('width: hypot(3px, 4px)'), style('width: var(--len)'));
+	say('colors', style('color: light-dark(red, blue)', 'color'));
+	say('supports', CSS.supports('selector(:has(a))'),
+		CSS.supports('selector(:nope)'),
+		CSS.supports('anchor-name: --x'), CSS.supports('nope: 1'));
+	s.scrollLeft = 130;
+	const near = s.scrollLeft;
+	s.scrollTo(330, 0);
+	say('snap', near, s.scrollLeft);
+	t.scrollIntoView();
+	const at = scrollY;
+	t.scrollIntoView({ block: 'end' });
+	say('into-view', at, scrollY - (2040 - innerHeight));
+	const most = document.documentElement.scrollHeight - innerHeight;
+	scrollTo(0, most / 4);
+	await wait(50);
+	const quarter = Math.round(w.offsetWidth);
+	scrollTo(0, 1550 - innerHeight);
+	await wait(50);
+	say('by-scrolling', quarter, v.offsetWidth);
+	z.className = 'x';
+	const then = getComputedStyle(z).display;
+	await wait(400);
+	say('goes-away', then, getComputedStyle(z).display);
+	x2.open = true;
+	say('only-one', x1.open, x2.open);
+};
+</script>

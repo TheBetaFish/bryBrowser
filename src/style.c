@@ -6,6 +6,7 @@
 #include "css.h"
 #include "cssint.h"
 #include "font.h"
+#include "layout.h"
 #include "motion.h"
 #include "colors.h"
 #include "letters.h"
@@ -130,6 +131,7 @@ struct value {
 	float n;			/* a plain number */
 	struct len l;
 	bool length;
+	bool angle;			/* n is in degrees */
 };
 
 struct calc {
@@ -208,7 +210,7 @@ unit(struct calc *c, float v, const char *u, size_t n, struct value *out)
 		return true;
 	}
 	if (U("px"))
-		by = a->zoom;
+		by = a->zoom * (c->st->zoom > 0 ? c->st->zoom : 1);
 	else if (U("em"))
 		by = size;
 	else if (U("rem"))
@@ -217,8 +219,22 @@ unit(struct calc *c, float v, const char *u, size_t n, struct value *out)
 		by = size * 0.5f;
 	else if (U("ch"))
 		by = zero_wide(c->st);
-	else if (U("lh") || U("rlh"))
-		by = size * 1.3f;
+	else if (U("cap"))
+		by = size * 0.7f;
+	else if (U("ic"))
+		by = size;
+	else if (U("lh"))
+		by = c->st->line_height.word == W_auto ? c->st->line_height.px *
+		    size : len_is(c->st->line_height) ? len_px(
+		    c->st->line_height, size) : size * 1.3f;
+	else if (U("rlh"))
+		by = c->root * 1.3f;
+	else if (U("rex") || U("rch"))
+		by = c->root * 0.5f;
+	else if (U("rcap"))
+		by = c->root * 0.7f;
+	else if (U("ric"))
+		by = c->root;
 	else if (n >= 2 && lower(u[n - 2]) == 'v' && lower(u[n - 1]) == 'w')
 		by = a->width / 100;	/* vw, svw, dvw, lvw */
 	else if (n >= 2 && lower(u[n - 2]) == 'v' && lower(u[n - 1]) == 'h')
@@ -227,8 +243,22 @@ unit(struct calc *c, float v, const char *u, size_t n, struct value *out)
 		by = a->width / 100;
 	else if (U("vb"))
 		by = a->height / 100;
-	else if (U("cqw") || U("cqi"))
-		by = a->width / 100;
+	else if (n > 2 && starts(u, "cq")) {
+		/* Of the container, or of the window if there's none */
+		float w = c->st->in_w > 0 ? c->st->in_w : a->width, h =
+		    c->st->in_h > 0 ? c->st->in_h : a->height;
+
+		if (U("cqw") || U("cqi"))
+			by = w / 100;
+		else if (U("cqh") || U("cqb"))
+			by = h / 100;
+		else if (U("cqmin"))
+			by = fminf(w, h) / 100;
+		else if (U("cqmax"))
+			by = fmaxf(w, h) / 100;
+		else
+			return false;
+	}
 	else if (U("vmin"))
 		by = fminf(a->width, a->height) / 100;
 	else if (U("vmax"))
@@ -248,6 +278,7 @@ unit(struct calc *c, float v, const char *u, size_t n, struct value *out)
 	else {
 		/* Angles and times are just numbers here. */
 		out->length = false;
+		out->angle = U("deg") || U("rad") || U("grad") || U("turn");
 		if (U("deg") || U("fr") || U("ms") || U("dppx") || U("x"))
 			return true;
 		if (U("s"))
@@ -326,6 +357,112 @@ pick(struct calc *c, struct value a, struct value b, char op)
 	return (op == '<') == (x < y) ? a : b;
 }
 
+/* All of them as numbers of the same kind: px if they're lengths. The first
+ * one may be a word, like in round(up, 7, 2). */
+static int
+calc_list(struct calc *c, double *v, int room, struct value *first,
+    struct span *word)
+{
+	int n = 0;
+
+	*word = (struct span){ "", 0 };
+	calc_blank(c);
+	if (c->p < c->end && is_alpha(*c->p)) {
+		const char *p = c->p;
+
+		while (p < c->end && (is_alpha(*p) || *p == '-'))
+			p++;
+		if (p < c->end && *css_scan(p, c->end, ",)") == ',' && *p !=
+		    '(') {
+			*word = (struct span){ c->p, (size_t)(p - c->p) };
+			c->p = css_scan(p, c->end, ",") + 1;
+		}
+	}
+	while (n < room) {
+		struct value x = calc_sum(c);
+
+		if (n == 0)
+			*first = x;
+		else if (x.length != first->length)
+			c->bad = true;
+		v[n++] = (double)(x.length ? len_px(x.l, c->around->width) :
+		    x.n);
+		calc_blank(c);
+		if (c->bad || c->p >= c->end || *c->p != ',')
+			break;
+		c->p++;
+	}
+	return n;
+}
+
+/* sin() and all the others. False if there's no such function */
+static bool
+calc_maths(struct calc *c, const char *name, size_t len, struct value *out)
+{
+	static const char *const names[] = { "sin", "cos", "tan", "asin",
+	    "acos", "atan", "atan2", "sqrt", "pow", "hypot", "exp", "log",
+	    "sign", "abs", "round", "mod", "rem" };
+	enum { SIN, COS, TAN, ASIN, ACOS, ATAN, ATAN2, SQRT, POW, HYPOT, EXP,
+	    LOG, SIGN, ABS, ROUND, MOD, REM };
+	double v[16] = { 0 }, r = 0, by;
+	struct value first = { 0 };
+	struct span word;
+	int i, n, k;
+
+	for (i = 0; i < COUNT(names) && !same_n(name, len, names[i]); i++)
+		;
+	if (i == COUNT(names))
+		return false;
+	n = calc_list(c, v, COUNT(v), &first, &word);
+	by = i <= TAN && first.angle ? M_PI / 180 : 1;
+	if ((first.length && (i < ATAN2 || (i > ATAN2 && i < HYPOT) || i ==
+	    EXP || i == LOG)) || (word.n > 0 && i != ROUND))
+		c->bad = true;
+	*out = (struct value){ 0 };
+	switch (i) {
+	case SIN: r = sin(v[0] * by); break;
+	case COS: r = cos(v[0] * by); break;
+	case TAN: r = tan(v[0] * by); break;
+	case ASIN: r = asin(v[0]) * 180 / M_PI; break;
+	case ACOS: r = acos(v[0]) * 180 / M_PI; break;
+	case ATAN: r = atan(v[0]) * 180 / M_PI; break;
+	case ATAN2: r = atan2(v[0], v[1]) * 180 / M_PI; break;
+	case SQRT: r = sqrt(v[0]); break;
+	case POW: r = pow(v[0], v[1]); break;
+	case HYPOT:
+		for (k = 0; k < n; k++)
+			r = hypot(r, v[k]);
+		break;
+	case EXP: r = exp(v[0]); break;
+	case LOG: r = n > 1 ? log(v[0]) / log(v[1]) : log(v[0]); break;
+	case SIGN: r = (v[0] > 0) - (v[0] < 0); break;
+	case ABS: r = fabs(v[0]); break;
+	case ROUND:
+		by = n > 1 ? fabs(v[1]) : 1;
+		r = by == 0 ? v[0] : span_is(word, "up") ? ceil(v[0] / by -
+		    1e-6) * by : span_is(word, "down") ? floor(v[0] / by +
+		    1e-6) * by : span_is(word, "to-zero") ? trunc(v[0] / by) *
+		    by : floor(v[0] / by + 0.5) * by;
+		break;
+	case MOD:
+		r = v[1] == 0 ? 0 : v[0] - v[1] * floor(v[0] / v[1]);
+		break;
+	case REM:
+		r = v[1] == 0 ? 0 : fmod(v[0], v[1]);
+		break;
+	}
+	if (isnan(r))
+		r = 0;
+	r = fmin(fmax(r, -1e9), 1e9);
+	if (first.length && i != SIGN && i != ATAN2) {
+		out->length = true;
+		out->l = px((float)r);
+	} else
+		out->n = (float)r;
+	out->angle = (i >= ASIN && i <= ATAN2) || (first.angle && i >= ABS);
+	return true;
+}
+
 static struct value
 calc_one(struct calc *c)
 {
@@ -339,7 +476,8 @@ calc_one(struct calc *c)
 		return v;
 	}
 	if ((*c->p == '-' || *c->p == '+') && c->p + 1 < c->end &&
-	    (is_alpha(c->p[1]) || c->p[1] == '('))
+	    (is_alpha(c->p[1]) || c->p[1] == '(') &&
+	    !starts(c->p, "-webkit-"))
 		minus = *c->p++ == '-';
 	c->deep++;
 	if (*c->p == '(') {
@@ -390,13 +528,7 @@ calc_one(struct calc *c)
 					c->p++;
 				high = calc_sum(c);
 				v = pick(c, pick(c, v, high, '<'), low, '>');
-			} else if (same_n(s, n, "abs")) {
-				v = calc_sum(c);
-				if (v.n < 0 || v.l.px < 0) {
-					v.n = -v.n;
-					v.l = len_scale(v.l, -1);
-				}
-			} else
+			} else if (!calc_maths(c, s, n, &v))
 				c->bad = true;
 			calc_blank(c);
 			if (c->p < c->end && *c->p == ')')
@@ -405,7 +537,11 @@ calc_one(struct calc *c)
 				c->bad = true;
 		} else if (same_n(s, n, "pi"))
 			v.n = (float)M_PI;
-		else
+		else if (same_n(s, n, "e"))
+			v.n = (float)M_E;
+		else if (same_n(s, n, "infinity"))
+			v.n = 1e9f;
+		else if (!same_n(s, n, "nan"))
 			c->bad = true;
 	} else {
 		float x = number(&c->p, c->end, &ok);
@@ -449,9 +585,10 @@ calc_product(struct calc *c)
 		else if (!v.length && w.length) {
 			w.l = len_scale(w.l, v.n);
 			v = w;
-		} else if (!v.length)
+		} else if (!v.length) {
 			v.n *= w.n;
-		else
+			v.angle = v.angle || w.angle;
+		} else
 			c->bad = true;
 	}
 }
@@ -655,14 +792,90 @@ mix_space(struct span s)
 {
 	return span_is(s, "oklab") || span_is(s, "lab") ? MIX_IN_OKLAB :
 	    span_is(s, "oklch") || span_is(s, "lch") ? MIX_IN_OKLCH :
-	    MIX_IN_RGB;
+	    span_is(s, "hsl") || span_is(s, "hwb") ? MIX_IN_HSL :
+	    span_is(s, "longer") ? MIX_LONGER : MIX_IN_RGB;
 }
+
+/* A color as the numbers that these functions take, and how much of it is
+ * there */
+enum color_kind { KIND_RGB, KIND_HSL, KIND_HWB, KIND_LAB, KIND_LCH, KIND_OKLAB,
+    KIND_OKLCH };
+
+static void
+color_split(uint32_t c, enum color_kind kind, float *v)
+{
+	float r = (float)(c >> 16 & 255) / 255, g = (float)(c >> 8 & 255) /
+	    255, b = (float)(c & 255) / 255, x, y, z, hi, lo, d;
+	int i;
+
+	v[3] = (float)(c >> 24) / 255;
+	switch (kind) {
+	case KIND_RGB:
+		v[0] = r * 255;
+		v[1] = g * 255;
+		v[2] = b * 255;
+		return;
+	case KIND_HSL:
+	case KIND_HWB:
+		hi = fmaxf(r, fmaxf(g, b));
+		lo = fminf(r, fminf(g, b));
+		d = hi - lo;
+		v[0] = d == 0 ? 0 : hi == r ? 60 * fmodf((g - b) / d + 6, 6) :
+		    hi == g ? 60 * ((b - r) / d + 2) : 60 * ((r - g) / d + 4);
+		if (kind == KIND_HWB) {
+			v[1] = lo * 100;
+			v[2] = (1 - hi) * 100;
+			return;
+		}
+		v[2] = (hi + lo) * 50;
+		v[1] = d == 0 ? 0 : d / (1 - fabsf(hi + lo - 1)) * 100;
+		return;
+	case KIND_LAB:
+	case KIND_LCH:
+		r = gamma_off(r);
+		g = gamma_off(g);
+		b = gamma_off(b);
+		x = (0.4360747f * r + 0.3850649f * g + 0.1430804f * b) /
+		    0.9642f;			/* D50 */
+		y = 0.2225045f * r + 0.7168786f * g + 0.0606169f * b;
+		z = (0.0139322f * r + 0.0971045f * g + 0.7141733f * b) /
+		    0.8251f;
+#define BENT(v) ((v) > 0.008856f ? cbrtf(v) : (903.3f * (v) + 16) / 116)
+		x = BENT(x);
+		y = BENT(y);
+		z = BENT(z);
+#undef BENT
+		v[0] = 116 * y - 16;
+		v[1] = 500 * (x - y);
+		v[2] = 200 * (y - z);
+		break;
+	case KIND_OKLAB:
+	case KIND_OKLCH:
+		to_oklab(c, v);
+		break;
+	}
+	/* Hardly any color is none at all. */
+	for (i = 1; i < 3; i++)
+		if (fabsf(v[i]) < (kind < KIND_OKLAB ? 0.02f : 0.0001f))
+			v[i] = 0;
+	if (kind == KIND_LCH || kind == KIND_OKLCH) {
+		float a = v[1], e = v[2];
+
+		v[1] = hypotf(a, e);
+		v[2] = atan2f(e, a) * 180 / (float)M_PI;
+		if (v[2] < 0)
+			v[2] += 360;
+	}
+}
+
+static uint32_t hsl(float h, float s, float l, float alpha);
 
 uint32_t
 css_blend(int space, uint32_t a, uint32_t b, float share_a, float share_b)
 {
 	float aa = (float)(a >> 24) / 255 * share_a, ab = (float)(b >> 24) /
 	    255 * share_b, all = aa + ab, v[3], w[3], r[3];
+	bool longer;
 	int i;
 
 	if (all <= 0)
@@ -672,6 +885,26 @@ css_blend(int space, uint32_t a, uint32_t b, float share_a, float share_b)
 			r[i] = ((float)(a >> (16 - 8 * i) & 255) * aa + (float)
 			    (b >> (16 - 8 * i) & 255) * ab) / 255 / all;
 		return rgb(r[0], r[1], r[2], all);
+	}
+	longer = space & MIX_LONGER;
+	space &= ~MIX_LONGER;
+	if (space == MIX_IN_HSL) {
+		float x[4], y[4], by, share = ab / all;
+
+		color_split(a, KIND_HSL, x);
+		color_split(b, KIND_HSL, y);
+		if (x[1] < 0.5f || a >> 24 == 0)
+			x[0] = y[0];
+		if (y[1] < 0.5f || b >> 24 == 0)
+			y[0] = x[0];
+		by = y[0] - x[0];
+		if (longer ? by > 0 && by < 180 : by > 180)
+			by -= 360;
+		else if (longer ? by <= 0 && by > -180 : by < -180)
+			by += 360;
+		return hsl(x[0] + by * share_b / (share_a + share_b), (x[1] +
+		    (y[1] - x[1]) * share) / 100, (x[2] + (y[2] - x[2]) *
+		    share) / 100, all);
 	}
 	to_oklab(a, v);
 	to_oklab(b, w);
@@ -685,9 +918,10 @@ css_blend(int space, uint32_t a, uint32_t b, float share_a, float share_b)
 		if (cb < 0.002f || b >> 24 == 0)
 			hb = ha;
 		by = hb - ha;
-		if (by > (float)M_PI)
+		if (longer ? by > 0 && by < (float)M_PI : by > (float)M_PI)
 			by -= 2 * (float)M_PI;
-		else if (by < -(float)M_PI)
+		else if (longer ? by <= 0 && by > -(float)M_PI : by <
+		    -(float)M_PI)
 			by += 2 * (float)M_PI;
 		c = (ca * aa + cb * ab) / all;
 		/* That one isn't made less by what's see-through. */
@@ -721,6 +955,114 @@ hue(float h, float s, float l, float n)
 	float k = fmodf(n + h / 30, 12), a = s * fminf(l, 1 - l);
 
 	return l - a * fmaxf(-1, fminf(fminf(k - 3, 9 - k), 1));
+}
+
+static uint32_t
+hsl(float h, float s, float l, float alpha)
+{
+	h = fmodf(fmodf(h, 360) + 360, 360);
+	return rgb(hue(h, s, l, 0), hue(h, s, l, 8), hue(h, s, l, 4), alpha);
+}
+
+static int color_numbers(struct span in, float *v, bool *pct);
+
+/* rgb(from red r g calc(b + 10)): with the numbers instead of the names */
+static bool
+color_from(struct span in, uint32_t c, enum color_kind kind, struct buf *out)
+{
+	static const char *const names[] = { "rgb", "hsl", "hwb", "lab", "lch",
+	    "lab", "lch" };
+	const char *p = in.s, *end = p + in.n;
+	float v[4];
+	int i;
+
+	color_split(c, kind, v);
+	buf_add(out, "", 0);
+	while (p < end) {
+		size_t n = 0;
+
+		while (p + n < end && is_alpha(p[n]))
+			n++;
+		if (n == 0) {
+			if (is_digit(*p) || *p == '.')	/* and its unit */
+				while (p + n + 1 < end && (is_digit(p[n + 1]) ||
+				    p[n + 1] == '.' || is_alpha(p[n + 1])))
+					n++;
+			buf_add(out, p, n + 1);
+			p += n + 1;
+			continue;
+		}
+		for (i = 0; i < 3 && (n != 1 || lower(*p) !=
+		    names[kind][i]); i++)
+			;
+		if (same_n(p, n, "alpha"))
+			i = 3;
+		else if (i == 3)
+			i = -1;
+		if (i >= 0)
+			buf_printf(out, "%.5f", (double)v[i]);
+		else
+			buf_add(out, p, n);
+		p += n;
+	}
+	return true;
+}
+
+/* color(display-p3 1 0 0): into sRGB, cut off where that has no such color */
+static bool
+color_named(struct span in, struct span space, uint32_t *out)
+{
+	/* From the linear numbers of each one, by way of XYZ */
+	static const struct {
+		const char *name;
+		char bend;	/* how its numbers aren't linear */
+		float m[9];
+	} spaces[] = {
+		{ "srgb", 's', { 1, 0, 0, 0, 1, 0, 0, 0, 1 } },
+		{ "srgb-linear", 0, { 1, 0, 0, 0, 1, 0, 0, 0, 1 } },
+		{ "display-p3", 's', { 1.2249402f, -0.2249402f, 0, -0.0420570f,
+		    1.0420570f, 0, -0.0196376f, -0.0786361f, 1.0982737f } },
+		{ "a98-rgb", 'a', { 1.3983558f, -0.3983558f, 0, 0, 1, 0, 0,
+		    -0.0429290f, 1.0429290f } },
+		{ "rec2020", 'r', { 1.6604910f, -0.5876411f, -0.0728499f,
+		    -0.1245505f, 1.1328999f, -0.0083494f, -0.0181508f,
+		    -0.1005789f, 1.1187297f } },
+		{ "prophoto-rgb", 'p', { 2.0343682f, -0.7275761f, -0.3067921f,
+		    -0.2288258f, 1.2317426f, -0.0029168f, -0.0085649f,
+		    -0.1532727f, 1.1618376f } },
+		{ "xyz", 0, { 3.2409699f, -1.5373832f, -0.4986108f,
+		    -0.9692436f, 1.8759675f, 0.0415551f, 0.0556301f,
+		    -0.2039770f, 1.0569715f } },
+		{ "xyz-d65", 0, { 3.2409699f, -1.5373832f, -0.4986108f,
+		    -0.9692436f, 1.8759675f, 0.0415551f, 0.0556301f,
+		    -0.2039770f, 1.0569715f } },
+		{ "xyz-d50", 0, { 3.1341359f, -1.6172206f, -0.4906601f,
+		    -0.9787684f, 1.9161415f, 0.0334540f, 0.0719453f,
+		    -0.2289914f, 1.4052427f } },
+	};
+	float v[5], r[3];
+	bool pct[5];
+	int i, k, n = color_numbers(in, v, pct);
+
+	for (i = 0; i < COUNT(spaces) && !span_is(space, spaces[i].name); i++)
+		;
+	if (i == COUNT(spaces) || n < 3)
+		return false;
+	for (k = 0; k < 3; k++) {
+		float a = pct[k] ? v[k] / 100 : v[k], b = fabsf(a);
+
+		b = spaces[i].bend == 's' ? gamma_off(b) : spaces[i].bend ==
+		    'a' ? powf(b, 563.0f / 256) : spaces[i].bend == 'r' ?
+		    (b < 0.08124286f ? b / 4.5f : powf((b + 0.09929683f) /
+		    1.09929683f, 1 / 0.45f)) : spaces[i].bend == 'p' ? (b <
+		    16.0f / 512 ? b / 16 : powf(b, 1.8f)) : b;
+		v[k] = a < 0 ? -b : b;
+	}
+	for (k = 0; k < 3; k++)
+		r[k] = gamma_on(spaces[i].m[k * 3] * v[0] + spaces[i].m[k * 3 +
+		    1] * v[1] + spaces[i].m[k * 3 + 2] * v[2]);
+	*out = rgb(r[0], r[1], r[2], n < 4 ? 1 : pct[3] ? v[3] / 100 : v[3]);
+	return true;
 }
 
 /* The numbers in rgb(1 2 3 / 50%) or rgba(1, 2, 3, .5) */
@@ -809,6 +1151,67 @@ color_read(struct span s, uint32_t current, bool dark, uint32_t *out, int deep)
 		return true;
 	}
 	if (s.s[s.n - 1] == ')') {
+		static const char *const kinds[] = { "rgb", "hsl", "hwb",
+		    "lab", "lch", "oklab", "oklch" };
+		const char *open = memchr(s.s, '(', s.n);
+		size_t len = open != NULL ? (size_t)(open - s.s) : 0;
+
+		if (len > 0 && starts(open + 1, "from ")) {
+			struct buf b = { 0 };
+			uint32_t c;
+			bool ok;
+
+			for (i = 0; i < COUNT(kinds) && !same_n(s.s, len,
+			    kinds[i]); i++)
+				;
+			in = (struct span){ open + 6, s.n - len - 7 };
+			if (!span_next(&in, &one, ' ') || !color_read(one,
+			    current, dark, &c, deep + 1))
+				return false;
+			if (i == COUNT(kinds)) {	/* color(from ...) */
+				struct span space;
+
+				if (!same_n(s.s, len, "color") || !span_next(
+				    &in, &space, ' '))
+					return false;
+				/* Only from sRGB into sRGB the names mean
+				 * something here. */
+				color_from(in, c, KIND_RGB, &b);
+				ok = color_numbers((struct span){ b.p, b.n },
+				    v, pct) >= 3 && span_is(space, "srgb");
+				if (ok)
+					*out = rgb(v[0] / 255, v[1] / 255,
+					    v[2] / 255, 1);
+				buf_free(&b);
+				return ok;
+			}
+			buf_printf(&b, "%s(", kinds[i]);
+			color_from(in, c, (enum color_kind)i, &b);
+			buf_char(&b, ')');
+			ok = color_read((struct span){ b.p, b.n }, current,
+			    dark, out, deep + 1);
+			buf_free(&b);
+			/* Without a word about it, it's as much there as the
+			 * one that it's from. */
+			if (ok && memchr(in.s, '/', in.n) == NULL)
+				*out = (*out & 0xffffff) | (c & 0xff000000);
+			return ok;
+		}
+		if (span_call(s, "color", &in))
+			return span_next(&in, &one, ' ') && color_named(in, one,
+			    out);
+		if (span_call(s, "contrast-color", &in)) {
+			uint32_t c;
+			float y;
+
+			if (!color_read(in, current, dark, &c, deep + 1))
+				return false;
+			y = 0.2126f * gamma_off((float)(c >> 16 & 255) / 255) +
+			    0.7152f * gamma_off((float)(c >> 8 & 255) / 255) +
+			    0.0722f * gamma_off((float)(c & 255) / 255);
+			*out = y > 0.179f ? 0xff000000 : 0xffffffff;
+			return true;
+		}
 		if (span_call(s, "rgb", &in) || span_call(s, "rgba", &in)) {
 			n = color_numbers(in, v, pct);
 			if (n < 3)
@@ -886,8 +1289,7 @@ color_read(struct span s, uint32_t current, bool dark, uint32_t *out, int deep)
 			if (!span_next(&in, &how, ','))	/* in srgb */
 				return false;
 			while (span_next(&how, &one, ' '))
-				if (mix_space(one) != MIX_IN_RGB)
-					space = mix_space(one);
+				space |= mix_space(one);
 			for (i = 0; i < 2; i++) {
 				struct span part, piece;
 				bool any = false;
@@ -962,8 +1364,22 @@ color_read(struct span s, uint32_t current, bool dark, uint32_t *out, int deep)
 		*out = dark ? 0xff8ab4ff : 0xff1a4fc4;
 	else if (strcmp(name, "-visited") == 0)
 		*out = dark ? 0xffc9a4f5 : 0xff6b2fa0;
-	else if (strcmp(name, "highlight") == 0)
+	else if (strcmp(name, "highlight") == 0 || strcmp(name,
+	    "selecteditem") == 0 || strcmp(name, "accentcolor") == 0)
 		*out = 0xff3b76d6;
+	else if (strcmp(name, "highlighttext") == 0 || strcmp(name,
+	    "selecteditemtext") == 0 || strcmp(name, "accentcolortext") == 0)
+		*out = 0xffffffff;
+	else if (strcmp(name, "mark") == 0)
+		*out = 0xffffff00;
+	else if (strcmp(name, "marktext") == 0)
+		*out = 0xff000000;
+	else if (strcmp(name, "buttonborder") == 0)
+		*out = dark ? 0xff6a6a6e : 0xff8a8a8e;
+	else if (strcmp(name, "visitedtext") == 0)
+		*out = dark ? 0xffc9a4f5 : 0xff6b2fa0;
+	else if (strcmp(name, "activetext") == 0)
+		*out = 0xffe00000;
 	else
 		return false;
 	return true;
@@ -1049,11 +1465,14 @@ gradient_start(const struct style *st, struct span v, struct gradient *g,
 		if (span_is(one, "in")) {	/* a way to mix, like oklch */
 			if (!span_next(&v, &one, ' '))
 				break;
-			g->space = mix_space(one);
+			g->space |= mix_space(one);
 		} else if (span_is(one, "at")) {
 			at = v;
 			break;
-		} else if (span_is(one, "from") || span_is(one, "to"))
+		} else if (span_is(one, "longer"))
+			g->space |= MIX_LONGER;
+		else if (span_is(one, "from") || span_is(one, "to") ||
+		    span_is(one, "shorter") || span_is(one, "hue"))
 			continue;
 		else if (!g->radial && span_is(one, "top"))
 			g->to_y = -by;
@@ -1186,7 +1605,8 @@ css_gradient(const struct style *st, struct span s, struct gradient *g)
 
 /* ---- Properties ---- */
 
-enum kind { K_WORD, K_LEN, K_COLOR, K_NUMBER, K_INT, K_TEXT, K_CALL };
+enum kind { K_WORD, K_LEN, K_COLOR, K_NUMBER, K_INT, K_TEXT, K_CALL,
+    K_HINT };
 
 struct prop {
 	const char *name;
@@ -1438,8 +1858,17 @@ call_font_size(struct ctx *c, const struct prop *p, struct span v)
 	else if (span_is(v, "larger"))
 		c->st->font_size = size * 1.2f;
 	else {
+		const struct style *em = c->parent;
+		struct style own;
+
 		/* An em is the parent's size here. */
-		if (!value_read(c->parent, c->around, c->root_size, v, &x) ||
+		if (c->st->in_w != em->in_w || c->st->in_h != em->in_h) {
+			own = *em;
+			own.in_w = c->st->in_w;
+			own.in_h = c->st->in_h;
+			em = &own;
+		}
+		if (!value_read(em, c->around, c->root_size, v, &x) ||
 		    (!x.length && x.n != 0))
 			return false;
 		c->st->font_size = x.length ? len_px(x.l, size) : 0;
@@ -1599,15 +2028,30 @@ call_font(struct ctx *c, const struct prop *p, struct span v)
 	return false;		/* like "menu" */
 }
 
+static bool set(struct ctx *c, int prop, struct span v);
+
 static bool
 call_deco(struct ctx *c, const struct prop *p, struct span v)
 {
 	struct span one;
-	uint8_t deco = 0;
+	uint8_t deco = 0, way = W_solid;
 	uint32_t color = COLOR_CURRENT;
+	struct len thick = word_len(W_auto);
+	int w;
 
 	(void)p;
 	while (span_next(&v, &one, ' ')) {
+		w = word_find(one, "solid double dotted dashed wavy");
+		if (w >= 0) {
+			way = (uint8_t)w;
+			continue;
+		}
+		if (is_digit(*one.s) || *one.s == '.') {
+			set(c, css_property(intern("text-decoration-thickness",
+			    25)), one);
+			thick = c->st->deco_thick;
+			continue;
+		}
 		if (span_is(one, "underline"))
 			deco |= DECO_UNDER;
 		else if (span_is(one, "overline"))
@@ -1618,7 +2062,11 @@ call_deco(struct ctx *c, const struct prop *p, struct span v)
 			color_read(one, COLOR_CURRENT, c->dark, &color, 0);
 	}
 	c->st->deco = deco;
+	if (p->name[15] == '-')		/* only the line */
+		return true;
 	c->st->deco_color = color;
+	c->st->deco_style = way;
+	c->st->deco_thick = thick;
 	return true;
 }
 
@@ -1825,9 +2273,18 @@ list_at(const char *list, int i)
 	return one;
 }
 
+static uint8_t
+box_named(struct span s, enum word other)
+{
+	return span_is(s, "content-box") ? W_content_box : span_is(s,
+	    "padding-box") ? W_padding_box : span_is(s, "border-box") ?
+	    W_border_box : (uint8_t)other;
+}
+
 static const struct back *
 back_list(struct ctx *c, const char *image, const char *place,
-    const char *sizes, const char *repeats, const char *clips, int *count)
+    const char *sizes, const char *repeats, const char *clips,
+    const char *origins, const char *stills, int *count)
 {
 	struct span all, one;
 	struct back *k;
@@ -1853,9 +2310,11 @@ back_list(struct ctx *c, const char *image, const char *place,
 		k[i].repeat = repeats != NULL ? repeat_read(list_at(repeats,
 		    i)) : W_repeat;
 		one = clips != NULL ? list_at(clips, i) : span_of("");
-		k[i].clip = span_is(one, "content-box") ? W_content_box :
-		    span_is(one, "padding-box") ? W_padding_box :
-		    W_border_box;
+		k[i].clip = box_named(one, W_border_box);
+		k[i].origin = box_named(origins != NULL ? list_at(origins, i) :
+		    span_of(""), W_padding_box);
+		k[i].still = stills != NULL && span_is(list_at(stills, i),
+		    "fixed");
 	}
 	return pooled(c->pool, c->a, k, sizeof(*k) * (size_t)n, false);
 }
@@ -1867,9 +2326,17 @@ backs(struct ctx *c)
 	struct style *st = c->st;
 
 	st->back = back_list(c, st->bg_image, st->bg_place, st->bg_sizes,
-	    st->bg_repeats, NULL, &st->nback);
+	    st->bg_repeats, st->bg_clips, st->bg_origins, st->bg_stills,
+	    &st->nback);
+	/* The color's is that of the last one. */
+	st->bg_clip = W_border_box;
+	if (st->bg_clips != NULL)
+		st->bg_clip = find_in(st->bg_clips, "text") != NULL ? W_text :
+		    box_named(list_at(st->bg_clips, st->nback > 0 ? st->nback -
+		    1 : 0), W_border_box);
 	st->mask = back_list(c, st->mask_image, st->mask_place,
-	    st->mask_sizes, st->mask_repeats, st->mask_clips, &st->nmask);
+	    st->mask_sizes, st->mask_repeats, st->mask_clips, NULL, NULL,
+	    &st->nmask);
 }
 
 /* url(...) or some-gradient(...) */
@@ -1887,9 +2354,9 @@ static bool
 call_background(struct ctx *c, const struct prop *p, struct span v)
 {
 	struct buf image = { 0 }, place = { 0 }, size = { 0 }, repeat = { 0 },
-	    clip = { 0 };
+	    clip = { 0 }, origin = { 0 }, still = { 0 };
 	struct span layer, one;
-	bool any = false, mask = p->words == NULL && strstr(p->name, "mask") !=
+	bool any = false, clips = false, mask = p->words == NULL && strstr(p->name, "mask") !=
 	    NULL;
 	const char *with = NULL;
 
@@ -1900,14 +2367,16 @@ call_background(struct ctx *c, const struct prop *p, struct span v)
 	else {
 		c->st->bg = 0;
 		c->st->bg_image = c->st->bg_place = c->st->bg_sizes =
-		    c->st->bg_repeats = NULL;
+		    c->st->bg_repeats = c->st->bg_clips = c->st->bg_origins =
+		    c->st->bg_stills = NULL;
 	}
 	buf_add(&place, "", 0);
 	buf_add(&size, "", 0);
 	buf_add(&repeat, "", 0);
 	while (span_next(&v, &layer, ',')) {
 		bool sized = false, has = false, placed = false, told = false,
-		    cut = false;
+		    cut = false, fixed = false;
+		size_t clip_at;
 
 		if (image.n > 0) {
 			buf_char(&image, ',');
@@ -1915,7 +2384,10 @@ call_background(struct ctx *c, const struct prop *p, struct span v)
 			buf_char(&size, ',');
 			buf_char(&repeat, ',');
 			buf_char(&clip, ',');
+			buf_char(&origin, ',');
+			buf_char(&still, ',');
 		}
+		clip_at = clip.n;
 		while (span_next(&layer, &one, ' ')) {
 			const char *slash;
 			uint32_t color;
@@ -1949,10 +2421,25 @@ call_background(struct ctx *c, const struct prop *p, struct span v)
 				cut = true;
 				continue;
 			}
+			if (!mask && word_find(one, "padding-box content-box "
+			    "border-box text") >= 0) {
+				/* One is for both, or origin and clip. */
+				if (!cut)
+					buf_add(&origin, one.s, one.n);
+				else
+					clip.n = clip_at;
+				buf_add(&clip, one.s, one.n);
+				cut = true;
+				continue;
+			}
+			if (!mask && span_is(one, "fixed")) {
+				buf_str(&still, "fixed");
+				fixed = true;
+				continue;
+			}
 			if (span_is(one, "none") || span_is(one, "scroll") ||
-			    span_is(one, "fixed") || span_is(one, "local") ||
-			    span_is(one, "padding-box") || span_is(one,
-			    "border-box") || span_is(one, "content-box"))
+			    span_is(one, "local") || span_is(one,
+			    "border-box"))
 				continue;
 			if (!mask && color_read(one, COLOR_CURRENT, c->dark,
 			    &color, 0)) {
@@ -1984,8 +2471,13 @@ call_background(struct ctx *c, const struct prop *p, struct span v)
 			buf_str(&size, "auto");
 		if (!told)
 			buf_str(&repeat, "repeat");
-		if (!cut)
+		if (!cut) {
 			buf_str(&clip, "border-box");
+			buf_str(&origin, "padding-box");
+		}
+		clips = clips || cut;
+		if (!fixed)
+			buf_str(&still, "scroll");
 	}
 	if (any && mask) {
 		c->st->mask_image = text_in(c, image.p, image.n);
@@ -1999,7 +2491,14 @@ call_background(struct ctx *c, const struct prop *p, struct span v)
 		c->st->bg_place = text_in(c, place.p, place.n);
 		c->st->bg_sizes = text_in(c, size.p, size.n);
 		c->st->bg_repeats = text_in(c, repeat.p, repeat.n);
+		c->st->bg_stills = text_in(c, still.p, still.n);
 	}
+	if (!mask && clips) {
+		c->st->bg_clips = text_in(c, clip.p, clip.n);
+		c->st->bg_origins = text_in(c, origin.p, origin.n);
+	}
+	buf_free(&origin);
+	buf_free(&still);
 	buf_free(&image);
 	buf_free(&place);
 	buf_free(&size);
@@ -2450,13 +2949,15 @@ call_motion(struct ctx *c, const struct prop *p, struct span v)
 	    "normal", "none", "running" };
 	bool anim = p->name[0] == 'a' || p->name[1] == 'w' || strstr(p->name,
 	    "animation") != NULL;
-	struct buf b[8] = { { 0 } };
+	struct buf b[8] = { { 0 } }, ways = { 0 };
 	int n = anim ? 8 : 4, i;
+	bool any = false;
 	struct span one, piece, in;
 
 	while (span_next(&v, &one, ',')) {
 		struct span is[8] = { { 0 } };
 		int times_read = 0;
+		bool whole = false;
 
 		while (span_next(&one, &piece, ' ')) {
 			int c0 = *piece.s, last = lower(piece.s[piece.n - 1]);
@@ -2469,8 +2970,9 @@ call_motion(struct ctx *c, const struct prop *p, struct span v)
 			    "linear", &in) || in_list(piece, eases))
 				is[3] = piece;
 			else if (!anim) {
-				if (!span_is(piece, "allow-discrete") &&
-				    !span_is(piece, "normal"))
+				if (span_is(piece, "allow-discrete"))
+					any = whole = true;
+				else if (!span_is(piece, "normal"))
 					is[0] = piece;
 			} else if (is_digit(c0) || span_is(piece, "infinite"))
 				is[4] = piece;
@@ -2494,7 +2996,15 @@ call_motion(struct ctx *c, const struct prop *p, struct span v)
 				buf_str(&b[i], i > 0 ? first[i] : anim ?
 				    "none" : "all");
 		}
+		buf_printf(&ways, "%s%s", ways.n > 0 ? ", " : "", whole ?
+		    "allow-discrete" : "normal");
 	}
+	/* These aren't said here, but begin anew. */
+	if (anim)
+		c->st->anim_lines = c->st->anim_from = c->st->anim_to = NULL;
+	else
+		c->st->trans_ways = any ? text_in(c, ways.p, ways.n) : NULL;
+	buf_free(&ways);
 	for (i = 0; i < n; i++) {
 		if (b[i].n > 0)
 			set_part(c, p, i, (struct span){ b[i].p, b[i].n });
@@ -2621,13 +3131,198 @@ call_opacity(struct ctx *c, const struct prop *p, struct span v)
 	return true;
 }
 
+/* columns: 3 12em, or one of them: a number is how many there are. */
 static bool
 call_columns(struct ctx *c, const struct prop *p, struct span v)
 {
-	(void)c;
+	struct span one;
+	struct value x;
+	int many = 0;
+	struct len w = word_len(W_auto);
+	bool only = p->name[6] == '-';		/* column-count */
+
+	while (span_next(&v, &one, ' ')) {
+		if (span_is(one, "auto"))
+			continue;
+		if (!value_read(c->st, c->around, c->root_size, one, &x))
+			return false;
+		if (x.length && !only && x.l.px >= 0)
+			w = x.l;
+		else if (!x.length && x.n >= 1)
+			many = (int)fminf(x.n, 1000);
+		else
+			return false;
+	}
+	c->st->columns = many;
+	if (!only)
+		c->st->column_w = w;
+	return true;
+}
+
+static bool
+call_rule(struct ctx *c, const struct prop *p, struct span v)
+{
+	struct span one;
+	uint32_t color = COLOR_CURRENT;
+	int way = W_none, w;
+	struct len wide = px(3 * c->around->zoom);
+
 	(void)p;
-	(void)v;
-	return true;		/* known, but it's all one column */
+	while (span_next(&v, &one, ' ')) {
+		struct value x;
+
+		if ((w = word_find(one, "none hidden solid dashed dotted "
+		    "double groove ridge inset outset")) >= 0)
+			way = w;
+		else if (span_is(one, "thin"))
+			wide = px(c->around->zoom);
+		else if (span_is(one, "thick"))
+			wide = px(5 * c->around->zoom);
+		else if (span_is(one, "medium"))
+			;
+		else if (value_read(c->st, c->around, c->root_size, one, &x) &&
+		    x.length)
+			wide = x.l;
+		else if (!color_read(one, COLOR_CURRENT, c->dark, &color, 0))
+			return false;
+	}
+	c->st->rule_w = wide;
+	c->st->rule_style = (uint8_t)way;
+	c->st->rule_color = color;
+	return true;
+}
+
+/* scroll-timeline: --name x, and animation-range: entry 0% exit 50% */
+static bool
+call_named(struct ctx *c, const struct prop *p, struct span v)
+{
+	struct span one, rest;
+
+	if (p->words[0] == 'a') {
+		struct span a = v, b;
+		const char *mid = NULL;
+		int n = 0;
+
+		for (rest = v; span_next(&rest, &one, ' '); n++)
+			if (n > 0 && mid == NULL && (is_alpha(*one.s) || n ==
+			    2 || (n == 1 && !is_alpha(*v.s))))
+				mid = one.s;
+		b = v;
+		if (mid != NULL) {
+			a.n = (size_t)(mid - v.s);
+			while (a.n > 0 && is_space(a.s[a.n - 1]))
+				a.n--;
+			b = (struct span){ mid, (size_t)(v.s + v.n - mid) };
+		}
+		set_part(c, p, 0, a);
+		set_part(c, p, 1, mid != NULL ? b : is_alpha(*v.s) &&
+		    memchr(v.s, ' ', v.n) == NULL ? v : span_of("normal"));
+		return true;
+	}
+	if (!span_next(&v, &one, ' '))
+		return false;
+	set_part(c, p, 0, one);
+	set_part(c, p, 1, span_next(&v, &one, ' ') ? one : span_of("block"));
+	return true;
+}
+
+/* container: name / type */
+static bool
+call_holder(struct ctx *c, const struct prop *p, struct span v)
+{
+	struct span name;
+
+	(void)p;
+	if (!span_next(&v, &name, '/'))
+		return false;
+	while (v.n > 0 && is_space(*v.s))
+		v.s++, v.n--;
+	set(c, css_property(intern("container-name", 14)), name);
+	c->st->holder = W_normal;
+	return v.n == 0 || set(c, css_property(intern("container-type", 14)),
+	    v);
+}
+
+/* text-wrap and the like are parts of white-space. */
+static bool
+call_wrap(struct ctx *c, const struct prop *p, struct span v)
+{
+	uint8_t *is = &c->st->white_space;
+	struct span one;
+	int w;
+
+	(void)p;
+	while (span_next(&v, &one, ' ')) {
+		if (span_is(one, "wrap"))
+			*is = *is == W_nowrap ? W_normal : *is == W_pre ?
+			    W_pre_wrap : *is;
+		else if (span_is(one, "nowrap"))
+			*is = *is == W_normal ? W_nowrap : *is == W_pre_wrap ?
+			    W_pre : *is;
+		else if (span_is(one, "collapse"))
+			*is = *is == W_pre ? W_nowrap : *is == W_nowrap ?
+			    W_nowrap : W_normal;
+		else if (span_is(one, "preserve"))
+			*is = *is == W_nowrap || *is == W_pre ? W_pre :
+			    W_pre_wrap;
+		else if (span_is(one, "preserve-breaks"))
+			*is = W_pre_line;
+		else if (span_is(one, "break-spaces"))
+			*is = W_break_spaces;
+		else if ((w = word_find(one, "auto balance pretty stable")) >=
+		    0)
+			c->st->wrap_style = (uint8_t)w;
+		else
+			return false;
+	}
+	return true;
+}
+
+/* So many spaces, or a length */
+static bool
+call_tab(struct ctx *c, const struct prop *p, struct span v)
+{
+	struct value x;
+
+	(void)p;
+	if (!value_read(c->st, c->around, c->root_size, v, &x) || x.n < 0 ||
+	    x.l.px < 0)
+		return false;
+	c->st->tab = x.length ? -x.l.px : x.n;
+	return true;
+}
+
+static bool
+call_clamp(struct ctx *c, const struct prop *p, struct span v)
+{
+	struct value x = { 0 };
+
+	(void)p;
+	if (!span_is(v, "none") && (!value_read(c->st, c->around, c->root_size,
+	    v, &x) || x.length || x.n < 1))
+		return false;
+	c->st->clamp = (int)fminf(x.n, 10000);
+	return true;
+}
+
+static bool
+call_zoom(struct ctx *c, const struct prop *p, struct span v)
+{
+	struct value x = { .n = 1 };
+
+	(void)p;
+	if (!span_is(v, "normal") && !span_is(v, "reset") && !value_read(c->st,
+	    c->around, c->root_size, v, &x))
+		return false;
+	if (x.length)
+		x.n = x.l.pct / 100;
+	if (x.n <= 0)
+		return false;
+	x.n = fminf(fmaxf(x.n, 0.05f), 20);
+	/* The letters came from outside, where it was another one. */
+	c->st->font_size *= x.n * c->parent->zoom / c->st->zoom;
+	c->st->zoom = c->parent->zoom * x.n;
+	return true;
 }
 
 #define AT(f) offsetof(struct style, f), sizeof(((struct style *)0)->f)
@@ -2651,6 +3346,10 @@ call_all(struct ctx *c, const struct prop *p, struct span v)
 	{ name, K_CALL, AT(f), down, words, fn, early }
 #define PARTS(name, fn, words) \
 	{ name, K_CALL, 0, 0, false, words, fn, false }
+#define DOWN(name, f) { name, K_TEXT, AT(f), true, NULL, NULL, 0 }
+/* What there's nothing to do about here */
+#define HINT(name, words) { name, K_HINT, 0, 0, false, words, NULL, 0 }
+#define PAINT(name, f) { name, K_COLOR, AT(f), true, "auto", NULL, 0 }
 #define SIZES "auto none min-content max-content fit-content"
 
 static const struct prop props[] = {
@@ -2658,10 +3357,10 @@ static const struct prop props[] = {
 	CALL("color-scheme", ruby, true, call_scheme, NULL, true),
 	COLOR("color", color, true, true),
 	COLOR("-webkit-text-fill-color", fill, true, false),
-	WORD("background-clip", bg_clip, false, "border-box padding-box "
-	    "content-box text"),
-	WORD("-webkit-background-clip", bg_clip, false, "border-box "
-	    "padding-box content-box text"),
+	TEXT("background-clip", bg_clips),
+	TEXT("-webkit-background-clip", bg_clips),
+	TEXT("background-origin", bg_origins),
+	TEXT("background-attachment", bg_stills),
 	TEXT("filter", filter),
 	TEXT("isolation", isolation),
 	TEXT("will-change", will_change),
@@ -2706,14 +3405,14 @@ static const struct prop props[] = {
 	WORD("list-style-position", list_place, true, "inside outside"),
 	PARTS("list-style", call_list, "list-style-position list-style-type"),
 	WORD("break-before", break_before, false, "auto avoid avoid-page always "
-	    "all page left right recto verso"),
+	    "all page left right recto verso column avoid-column"),
 	WORD("page-break-before", break_before, false, "auto avoid always left "
 	    "right"),
 	WORD("break-after", break_after, false, "auto avoid avoid-page always "
-	    "all page left right recto verso"),
+	    "all page left right recto verso column avoid-column"),
 	WORD("page-break-after", break_after, false, "auto avoid always left "
 	    "right"),
-	WORD("break-inside", break_inside, false, "auto avoid avoid-page"),
+	WORD("break-inside", break_inside, false, "auto avoid avoid-page avoid-column"),
 	WORD("page-break-inside", break_inside, false, "auto avoid"),
 	WORD("box-sizing", box_sizing, false, "content-box border-box"),
 	WORD("flex-direction", flex_direction, false,
@@ -2952,6 +3651,8 @@ static const struct prop props[] = {
 	TEXT("grid-template-columns", grid_columns),
 	TEXT("grid-template-rows", grid_rows),
 	TEXT("grid-template-areas", grid_areas),
+	TEXT("grid-auto-columns", auto_columns),
+	TEXT("grid-auto-rows", auto_rows),
 	PARTS("grid-template", call_template, NULL),
 	PARTS("grid", call_template, NULL),
 	WORD("grid-auto-flow", grid_flow, false, "row column dense"),
@@ -2963,6 +3664,119 @@ static const struct prop props[] = {
 	PARTS("grid-row", call_lines, "grid-row-start grid-row-end"),
 	PARTS("grid-area", call_area, NULL),
 	PARTS("columns", call_columns, NULL),
+	CALL("column-count", columns, false, call_columns, NULL, false),
+	LEN("column-width", column_w, false, "+auto"),
+	PARTS("column-rule", call_rule, NULL),
+	LEN("column-rule-width", rule_w, false, "+"),
+	WORD("column-rule-style", rule_style, false, LINES),
+	COLOR("column-rule-color", rule_color, false, false),
+	WORD("column-span", span_all, false, "none all"),
+	WORD("column-fill", column_fill, false, "balance auto balance-all"),
+	WORD("container-type", holder, false, "normal size inline-size"),
+	TEXT("container-name", holder_name),
+	PARTS("container", call_holder, NULL),
+	TEXT("backdrop-filter", behind),
+	TEXT("-webkit-backdrop-filter", behind),
+	WORD("text-wrap-style", wrap_style, true, "auto balance pretty stable"),
+	PARTS("text-wrap", call_wrap, NULL),
+	PARTS("text-wrap-mode", call_wrap, NULL),
+	PARTS("white-space-collapse", call_wrap, NULL),
+	WORD("text-decoration-style", deco_style, false,
+	    "solid double dotted dashed wavy"),
+	LEN("text-decoration-thickness", deco_thick, false, "auto"),
+	LEN("text-underline-offset", deco_off, true, "auto"),
+	LEN("word-spacing", word_gap, true, "normal"),
+	CALL("tab-size", tab, true, call_tab, NULL, false),
+	PARTS("-moz-tab-size", call_same, "tab-size"),
+	CALL("-webkit-line-clamp", clamp, false, call_clamp, NULL, false),
+	PARTS("line-clamp", call_same, "-webkit-line-clamp"),
+	HINT("-webkit-box-orient", "horizontal vertical"),
+	WORD("text-align-last", last_align, true,
+	    "auto left right center justify start end"),
+	CALL("object-position", spot, false, call_origin, NULL, false),
+	PAINT("accent-color", accent),
+	PAINT("caret-color", caret),
+	WORD("user-select", choose, true, "auto none text all contain"),
+	PARTS("-webkit-user-select", call_same, "user-select"),
+	PARTS("-moz-user-select", call_same, "user-select"),
+	WORD("appearance", appearance, false, "auto none"),
+	PARTS("-webkit-appearance", call_same, "appearance"),
+	PARTS("-moz-appearance", call_same, "appearance"),
+	WORD("image-rendering", crisp, true, "auto pixelated crisp-edges "
+	    "smooth high-quality"),
+	WORD("field-sizing", field_size, false, "fixed content"),
+	CALL("zoom", zoom, true, call_zoom, NULL, true),
+	/* Scrolling */
+	WORD("scroll-behavior", glides, false, "auto smooth"),
+	TEXT("scroll-snap-type", snap_type),
+	TEXT("scroll-snap-align", snap_align),
+	WORD("scroll-snap-stop", snap_stop, false, "normal always"),
+	LEN("scroll-padding-top", scroll_pad[TOP], false, "+auto"),
+	LEN("scroll-padding-right", scroll_pad[RIGHT], false, "+auto"),
+	LEN("scroll-padding-bottom", scroll_pad[BOTTOM], false, "+auto"),
+	LEN("scroll-padding-left", scroll_pad[LEFT], false, "+auto"),
+	PARTS("scroll-padding", call_sides, "scroll-padding-top "
+	    "scroll-padding-right scroll-padding-bottom scroll-padding-left"),
+	PARTS("scroll-padding-inline", call_pair,
+	    "scroll-padding-left scroll-padding-right"),
+	PARTS("scroll-padding-block", call_pair,
+	    "scroll-padding-top scroll-padding-bottom"),
+	LEN("scroll-margin-top", scroll_margin[TOP], false, NULL),
+	LEN("scroll-margin-right", scroll_margin[RIGHT], false, NULL),
+	LEN("scroll-margin-bottom", scroll_margin[BOTTOM], false, NULL),
+	LEN("scroll-margin-left", scroll_margin[LEFT], false, NULL),
+	PARTS("scroll-margin", call_sides, "scroll-margin-top "
+	    "scroll-margin-right scroll-margin-bottom scroll-margin-left"),
+	PARTS("scroll-margin-inline", call_pair,
+	    "scroll-margin-left scroll-margin-right"),
+	PARTS("scroll-margin-block", call_pair,
+	    "scroll-margin-top scroll-margin-bottom"),
+	WORD("overscroll-behavior-x", over_x, false, "auto contain none"),
+	WORD("overscroll-behavior-y", over_y, false, "auto contain none"),
+	PARTS("overscroll-behavior", call_pair,
+	    "overscroll-behavior-x overscroll-behavior-y"),
+	WORD("scrollbar-width", bar_width, false, "auto thin none"),
+	DOWN("scrollbar-color", bar_color),
+	/* What's placed by something else */
+	TEXT("anchor-name", anchor_name),
+	TEXT("position-anchor", anchor),
+	TEXT("position-area", anchor_area),
+	TEXT("position-try-fallbacks", anchor_tries),
+	PARTS("position-try", call_same, "position-try-fallbacks"),
+	TEXT("shape-outside", shape_outside),
+	LEN("shape-margin", shape_margin, false, "+"),
+	/* Animations by how far something is scrolled */
+	TEXT("animation-timeline", anim_lines),
+	TEXT("animation-range-start", anim_from),
+	TEXT("animation-range-end", anim_to),
+	PARTS("animation-range", call_named,
+	    "animation-range-start animation-range-end"),
+	TEXT("scroll-timeline-name", line_name),
+	TEXT("scroll-timeline-axis", line_axis),
+	PARTS("scroll-timeline", call_named,
+	    "scroll-timeline-name scroll-timeline-axis"),
+	TEXT("view-timeline-name", seen_name),
+	TEXT("view-timeline-axis", seen_axis),
+	PARTS("view-timeline", call_named,
+	    "view-timeline-name view-timeline-axis"),
+	TEXT("transition-behavior", trans_ways),
+	PARTS("border-start-start-radius", call_same,
+	    "border-top-left-radius"),
+	PARTS("border-start-end-radius", call_same, "border-top-right-radius"),
+	PARTS("border-end-end-radius", call_same,
+	    "border-bottom-right-radius"),
+	PARTS("border-end-start-radius", call_same,
+	    "border-bottom-left-radius"),
+	HINT("touch-action", "auto"),
+	HINT("text-rendering", "auto"),
+	HINT("text-size-adjust", "auto"),
+	HINT("-webkit-text-size-adjust", "auto"),
+	HINT("-webkit-tap-highlight-color", "rgba(0, 0, 0, 0)"),
+	HINT("-webkit-font-smoothing", "auto"),
+	HINT("print-color-adjust", "economy"),
+	HINT("-webkit-print-color-adjust", "economy"),
+	HINT("forced-color-adjust", "auto"),
+	HINT("font-optical-sizing", "auto"),
 };
 
 static struct { const char *name; int prop; } prop_table[1024];
@@ -3059,6 +3873,25 @@ first_make(void)
 	s->origin.z = px(0);
 	s->eye_at = s->origin;
 	s->eye = word_len(W_none);
+	s->holder = s->snap_stop = W_normal;
+	s->wrap_style = s->last_align = s->choose = s->crisp = s->appearance =
+	    s->glides = s->bar_width = s->over_x = s->over_y = W_auto;
+	s->deco_style = W_solid;
+	s->rule_style = s->span_all = W_none;
+	s->column_fill = W_balance;
+	s->field_size = W_fixed;
+	s->tab = 8;
+	s->zoom = 1;
+	s->rule_color = COLOR_CURRENT;
+	s->deco_off = s->deco_thick = s->column_w = word_len(W_auto);
+	s->word_gap = word_len(W_normal);
+	s->rule_w = px(3);
+	s->shape_margin = px(0);
+	for (i = 0; i < 4; i++) {
+		s->scroll_pad[i] = word_len(W_auto);
+		s->scroll_margin[i] = px(0);
+	}
+	s->spot = s->origin;
 }
 
 /* What isn't handed down is as it was in the beginning. */
@@ -3080,7 +3913,32 @@ inherit(struct style *st, const struct style *parent)
 	st->vars = parent->vars;
 	st->deco_all = parent->deco_all;
 	st->deco_color = parent->deco_color;
+	st->deco_style = parent->deco_style;
+	st->deco_thick = parent->deco_thick;
 	st->clip_from = parent->clip_from;
+	st->in_w = parent->in_w;
+	st->in_h = parent->in_h;
+}
+
+/* Lengths with anchor() in them wait until it's known where that is. What they
+ * say, or NULL; from: take that one's instead */
+static void
+by_anchor(struct style *st, const struct prop *p, const char *said,
+    const struct style *from)
+{
+	size_t at = p->at;
+
+	if (at >= offsetof(struct style, inset) && at < offsetof(struct style,
+	    inset) + sizeof(st->inset)) {
+		at = (at - offsetof(struct style, inset)) /
+		    sizeof(st->inset[0]);
+		st->by_anchor[at] = from != NULL ? from->by_anchor[at] : said;
+	} else if (at == offsetof(struct style, width) || at == offsetof(struct
+	    style, height)) {
+		at = at == offsetof(struct style, height);
+		st->size_anchor[at] = from != NULL ? from->size_anchor[at] :
+		    said;
+	}
 }
 
 static bool
@@ -3113,6 +3971,31 @@ set_from(struct ctx *c, const struct prop *p, const struct style *from)
 		}
 		else if (p->call == call_translate)
 			c->st->also_y = from->also_y;
+		if (p->kind == K_LEN)
+			by_anchor(c->st, p, NULL, from);
+		return true;
+	}
+	if (p->kind == K_HINT)
+		return true;
+	if (p->call == call_wrap) {
+		c->st->white_space = from->white_space;
+		c->st->wrap_style = from->wrap_style;
+		return true;
+	}
+	if (p->call == call_rule) {
+		c->st->rule_w = from->rule_w;
+		c->st->rule_style = from->rule_style;
+		c->st->rule_color = from->rule_color;
+		return true;
+	}
+	if (p->call == call_holder) {
+		c->st->holder = from->holder;
+		c->st->holder_name = from->holder_name;
+		return true;
+	}
+	if (p->call == call_columns) {
+		c->st->columns = from->columns;
+		c->st->column_w = from->column_w;
 		return true;
 	}
 	if (p->call == call_border) {
@@ -3136,6 +4019,12 @@ set_from(struct ctx *c, const struct prop *p, const struct style *from)
 	} else if (p->words == NULL && p->call != call_flex) {
 		c->st->bg = from->bg;
 		c->st->bg_image = from->bg_image;
+		c->st->bg_place = from->bg_place;
+		c->st->bg_sizes = from->bg_sizes;
+		c->st->bg_repeats = from->bg_repeats;
+		c->st->bg_clips = from->bg_clips;
+		c->st->bg_origins = from->bg_origins;
+		c->st->bg_stills = from->bg_stills;
 	} else if (p->call == call_flex) {
 		c->st->grow = from->grow;
 		c->st->shrink = from->shrink;
@@ -3183,6 +4072,16 @@ set(struct ctx *c, int prop, struct span v)
 		}
 		if (span_is(v, "overlay"))
 			v = span_of("auto");
+		if (p->at == offsetof(struct style, display))
+			c->st->old_box = span_is(v, "box") || span_is(v,
+			    "inline-box");
+		if (p->at == offsetof(struct style, floating) || p->at ==
+		    offsetof(struct style, clear))
+			v = span_is(v, "inline-start") ? span_of("left") :
+			    span_is(v, "inline-end") ? span_of("right") : v;
+		if (p->at == offsetof(struct style, appearance) && !span_is(v,
+		    "none"))
+			v = span_of("auto");
 		if (span_is(v, "box") || span_is(v, "-ms-flexbox"))
 			v = span_of("flex");
 		if (span_is(v, "inline-box"))
@@ -3198,9 +4097,9 @@ set(struct ctx *c, int prop, struct span v)
 			v.n -= 7;
 		}
 		w = word_find(v, p->words);
-		if (w < 0 && p->at == offsetof(struct style, grid_flow) &&
-		    starts(v.s, "column"))
-			w = W_column;
+		if (w < 0 && p->at == offsetof(struct style, grid_flow))
+			w = starts(v.s, "column") ? W_column : find_in(v.s,
+			    "dense") != NULL ? W_dense : -1;
 		if (w < 0)
 			return false;
 		*(uint8_t *)to = (uint8_t)w;
@@ -3218,6 +4117,7 @@ set(struct ctx *c, int prop, struct span v)
 			v = one;
 		w = words != NULL ? word_find(v, words) : -1;
 		if (w >= 0) {
+			by_anchor(c->st, p, NULL, NULL);
 			*(struct len *)to = word_len((enum word)w);
 			return true;
 		}
@@ -3226,6 +4126,20 @@ set(struct ctx *c, int prop, struct span v)
 		    span_is(v, "-moz-available"))) {
 			*(struct len *)to = (struct len){ .pct = 100,
 			    .word = W_length };
+			return true;
+		}
+		by_anchor(c->st, p, NULL, NULL);
+		if (v.s[v.n - 1] == ')' && find_in(v.s, "anchor") != NULL &&
+		    find_in(v.s, "anchor") < v.s + v.n) {
+			bool side = p->at >= offsetof(struct style, inset) &&
+			    p->at < offsetof(struct style, inset) +
+			    sizeof(c->st->inset);
+
+			if (!side && p->at != offsetof(struct style, width) &&
+			    p->at != offsetof(struct style, height))
+				return false;
+			by_anchor(c->st, p, keep(c, v), NULL);
+			*(struct len *)to = side ? px(0) : word_len(W_auto);
 			return true;
 		}
 		if (span_call(v, "fit-content", &in)) {
@@ -3261,7 +4175,13 @@ set(struct ctx *c, int prop, struct span v)
 		*(struct len *)to = x.l;
 		return true;
 	}
+	case K_HINT:
+		return true;
 	case K_COLOR:
+		if (p->words != NULL && span_is(v, p->words)) {
+			*(uint32_t *)to = 0;
+			return true;
+		}
 		if (!color_read(v, p->early ? c->parent->color : COLOR_CURRENT,
 		    c->dark, &color, 0))
 			return false;
@@ -3378,6 +4298,14 @@ var_get(const struct vars *vars, const char *name, const struct style *st)
 				return *vars->v[h].value == '\1' && value !=
 				    NULL ? value : vars->v[h].value;
 	return value;
+}
+
+const char *
+css_var(const struct style *st, const char *name)
+{
+	const char *v = var_get(st->vars, name, st);
+
+	return v != NULL && *v == '\1' ? NULL : v;
 }
 
 /* From all sheets */
@@ -3716,18 +4644,7 @@ old_ways(struct ctx *c, const struct node *n)
 				set_name(c, "border", "1px inset #999");
 		}
 	}
-	if (t == TAG_textarea) {
-		char size[32];
-		int rows = (v = node_attr(n, "rows")) != NULL ? atoi(v) : 2;
-		int cols = (v = node_attr(n, "cols")) != NULL ? atoi(v) : 20;
 
-		rows = rows < 1 ? 2 : rows > 200 ? 200 : rows;
-		cols = cols < 1 ? 20 : cols > 400 ? 400 : cols;
-		snprintf(size, sizeof(size), "%.1fem", rows * 1.3 + 0.8);
-		set_name(c, "height", size);
-		snprintf(size, sizeof(size), "%.1fem", cols * 0.6 + 1);
-		set_name(c, "width", size);
-	}
 }
 
 /* The variables that these rules set, on top of the ones from outside */
@@ -3829,6 +4746,10 @@ finish(struct ctx *c, const struct node *n, bool pseudo)
 	    s->display == W_inline_flex || s->display == W_inline_table)
 		s->deco_all = 0;
 	s->deco_all |= s->deco;
+	if (s->clamp > 0 && s->old_box)
+		s->display = s->inline_level ? W_inline_block : W_flow_root;
+	else
+		s->clamp = 0;
 	backs(c);
 	css_settle(s);
 	if (s->bg_clip == W_text)
@@ -3913,6 +4834,20 @@ field_room(struct job *j, const struct decl *own, int nown, int nfound)
 	    zoom;
 }
 
+/* The room in the nearest container, for lengths like 50cqw */
+static void
+holder_room(struct style *st, const struct node *n)
+{
+	const struct node *up = flat_up(n);
+
+	if (up == NULL || up->style == NULL || up->style->holder == W_normal ||
+	    up->hold_w <= 0)
+		return;
+	st->in_w = up->hold_w;
+	if (up->style->holder == W_size)
+		st->in_h = up->hold_h;
+}
+
 static struct style *
 make(struct job *j, const struct node *n, const struct style *parent,
     int nusual, int nfound, char pseudo, const struct style *was)
@@ -3921,11 +4856,13 @@ make(struct job *j, const struct node *n, const struct style *parent,
 	struct style *st = arena_get(c->a, sizeof(*st));
 	struct decl *own = NULL;
 	const char *text;
-	int nown = 0, i, k, early;
+	int nown = 0, i, k, early, from, to;
 
 	c->st = st;
 	c->parent = parent;
 	inherit(st, parent);
+	if (pseudo == 0)
+		holder_room(st, n);
 	if (pseudo == 0 && (text = node_attr(n, "style")) != NULL)
 		own = css_inline(text, c->a, &nown);
 	vars_make(j, st, j->found, nfound, own, nown, pseudo);
@@ -3955,13 +4892,21 @@ make(struct job *j, const struct node *n, const struct style *parent,
 		for (k = 0; k < nown; k++)
 			if (!own[k].important)
 				apply(c, &own[k], early);
-		for (i = 0; i < nfound; i++) {
-			if (j->found[i].pseudo != pseudo)
-				continue;
-			c->base = j->found[i].base;
-			for (k = 0; k < j->found[i].n; k++)
-				if (j->found[i].decls[k].important)
-					apply(c, &j->found[i].decls[k], early);
+		/* With !important, the layers count the other way around. */
+		for (to = nfound; to > 0; to = from) {
+			for (from = to; from > 0 && j->found[from - 1].layer ==
+			    j->found[to - 1].layer; from--)
+				;
+			for (i = from; i < to; i++) {
+				const struct found *f = &j->found[i];
+
+				if (f->pseudo != pseudo)
+					continue;
+				c->base = f->base;
+				for (k = 0; k < f->n; k++)
+					if (f->decls[k].important)
+						apply(c, &f->decls[k], early);
+			}
 		}
 		c->base = j->d->base;
 		for (k = 0; k < nown; k++)
@@ -3986,6 +4931,37 @@ make(struct job *j, const struct node *n, const struct style *parent,
 
 static struct sheet *usual_sheet;
 static bool page_dark;
+
+/* ::selection is often for all elements, so the last one made is likely to be
+ * the right one. Its color is COLOR_CURRENT if it doesn't say one. */
+struct chosen {
+	uint64_t from;
+	const struct vars *vars;
+	struct style *st;
+};
+
+static struct style *
+chosen_look(struct job *j, const struct node *n, int nfound,
+    struct chosen *last)
+{
+	struct style blank = first_style;
+	uint64_t h = 1;
+	int i;
+
+	for (i = 0; i < nfound; i++)
+		if (j->found[i].pseudo == 's')
+			h = (h ^ (uintptr_t)j->found[i].decls) *
+			    11400714819323198485u;
+	if (last->st != NULL && last->from == h && last->vars ==
+	    n->style->vars)
+		return last->st;
+	blank.color = COLOR_CURRENT;
+	blank.vars = n->style->vars;
+	last->st = make(j, n, &blank, 0, nfound, 's', NULL);
+	last->from = h;
+	last->vars = n->style->vars;
+	return last->st;
+}
 
 /* The index of its root says which one it is: + 1, or 0. */
 struct scope {
@@ -4136,7 +5112,8 @@ all_new(struct kept *k, const struct doc *d, struct sheet *const *sheets,
  * around them. */
 static int
 rules_find(struct kept *k, const struct job *j, const struct crowd *around,
-    const struct node *n, const struct node *root, struct found *out)
+    const struct node *n, const struct node *root, bool starting,
+    struct found *out)
 {
 	const struct node *s;
 	int count = 0;
@@ -4145,8 +5122,8 @@ rules_find(struct kept *k, const struct job *j, const struct crowd *around,
 	const struct node *at = (r); \
 	if (at != NULL && at->index > 0) \
 		count += finder_find(k->scopes[at->index - 1].f, j->d, \
-		    j->visited, around, n, at->host, way, out + count, \
-		    FOUND_MOST - count); \
+		    j->visited, around, n, at->host, way, starting, out + \
+		    count, FOUND_MOST - count); \
 } while (0)
 	for (s = n->slot; s != NULL; s = s->slot) {
 		const struct node *r = s;
@@ -4160,7 +5137,7 @@ rules_find(struct kept *k, const struct job *j, const struct crowd *around,
 		SCOPE(root, 0);
 	else
 		count += finder_find(k->own, j->d, j->visited, around, n, NULL,
-		    0, out + count, FOUND_MOST - count);
+		    0, starting, out + count, FOUND_MOST - count);
 	if (root != NULL && node_attr(n, "part") != NULL) {
 		for (s = root->host; s->parent != NULL; s = s->parent)
 			;
@@ -4168,10 +5145,20 @@ rules_find(struct kept *k, const struct job *j, const struct crowd *around,
 			SCOPE(s, '|');
 		else
 			count += finder_find(k->own, j->d, j->visited, around,
-			    n, NULL, '|', out + count, FOUND_MOST - count);
+			    n, NULL, '|', starting, out + count, FOUND_MOST -
+			    count);
 	}
 #undef SCOPE
 	return count;
+}
+
+/* Is there any @starting-style that could be about it? */
+static bool
+may_start(const struct kept *k, const struct node *n, const struct node *root)
+{
+	(void)n;
+	return root != NULL ? root->index > 0 && finder_starts(k->scopes[
+	    root->index - 1].f) : finder_starts(k->own);
 }
 
 static uint64_t
@@ -4215,6 +5202,8 @@ css_style(struct doc *d, struct sheet *const *sheets,
 	struct job *j = xcalloc(1, sizeof(*j));
 	struct arena old = { 0 };
 	struct kept *kept;
+	struct chosen chosen = { 0 };
+	const struct style *start;
 	struct node *n;
 	const char *v;
 	uint32_t last;
@@ -4227,7 +5216,7 @@ css_style(struct doc *d, struct sheet *const *sheets,
 		first_style.border_width[i] = 3 * around->zoom;
 	if (usual_sheet == NULL)
 		usual_sheet = css_parse(usual_css, sizeof(usual_css) - 1, "",
-		    NULL);
+		    NULL, NULL);
 	if (*keep == NULL)
 		*keep = xcalloc(1, sizeof(**keep));
 	kept = *keep;
@@ -4277,11 +5266,14 @@ css_style(struct doc *d, struct sheet *const *sheets,
 		const struct style *was = n->style, *was_before = n->before,
 		    *was_after = n->after;
 		const struct crowd none = { 0 };
-		uint64_t from, start = (uint64_t)typecase_turn() << 1 |
+		bool looks[LOOKS] = { false };
+		uint64_t from, seed = (uint64_t)typecase_turn() << 1 |
 		    j->c.dark;
+		int k;
 
 		if (n->type != NODE_ELEMENT) {
 			n->style = n->before = n->after = n->backdrop = NULL;
+			memset(n->looks, 0, sizeof(n->looks));
 			continue;
 		}
 		over = flat_up(n);
@@ -4306,12 +5298,12 @@ css_style(struct doc *d, struct sheet *const *sheets,
 		kept->above[up].root = root;
 		kept->above[up].c = up > 0 ? kept->above[up - 1].c : none;
 		nusual = finder_find(kept->usual, d, visited,
-		    &kept->above[up].c, n, NULL, 0, j->usual_found,
+		    &kept->above[up].c, n, NULL, 0, false, j->usual_found,
 		    COUNT(j->usual_found));
 		nfound = rules_find(kept, j, &kept->above[up].c, n, root,
-		    j->found);
+		    false, j->found);
 		crowd_add(&kept->above[up++].c, n);
-		from = found_mix(found_mix(start, j->usual_found, nusual),
+		from = found_mix(found_mix(seed, j->usual_found, nusual),
 		    j->found, nfound);
 		/* There may be frames for an animation now. */
 		if (!fresh && was != NULL && !n->moves && was->anim_names ==
@@ -4321,6 +5313,9 @@ css_style(struct doc *d, struct sheet *const *sheets,
 		    (was_before == NULL || was_before->anim_names == NULL) &&
 		    (was_after == NULL || was_after->anim_names == NULL)) {
 			n->styled = kept->run;
+			if (n->held)
+				n->remade = kept->run;
+			n->held = false;
 			j->c.dark = n->dark;
 			if (n->tag == TAG_html) {
 				j->c.root_size = root_size = was->font_size;
@@ -4332,25 +5327,65 @@ css_style(struct doc *d, struct sheet *const *sheets,
 		n->made_from = from;
 		n->before = n->after = n->backdrop = NULL;
 		n->style = NULL;
-		n->style = make(j, n, parent, nusual, nfound, 0, was);
+		memset(n->looks, 0, sizeof(n->looks));
+		start = NULL;
+		if (moving != NULL && (was == NULL || was->display == W_none) &&
+		    may_start(kept, n, root)) {
+			/* What it's like before it comes */
+			int some = rules_find(kept, j, &kept->above[up - 1].c, n, root,
+			    true, j->found);
+
+			if (some > nfound) {
+				j->moving = NULL;
+				start = make(j, n, parent, nusual, some, 0,
+				    NULL);
+				j->moving = moving;
+				nfound = rules_find(kept, j, &kept->above[up - 1].c, n,
+				    root, false, j->found);
+			}
+		}
+		n->style = make(j, n, parent, nusual, nfound, 0, start != NULL
+		    && start->display != W_none ? start : was);
 		n->dark = j->c.dark;
 		for (i = 0; i < nusual; i++) {
 			before = before || j->usual_found[i].pseudo == 'b';
 			after = after || j->usual_found[i].pseudo == 'a';
 		}
 		for (i = 0; i < nfound; i++) {
-			before = before || j->found[i].pseudo == 'b';
-			after = after || j->found[i].pseudo == 'a';
+			char is = j->found[i].pseudo;
+
+			before = before || is == 'b';
+			after = after || is == 'a';
+			for (k = 0; k < LOOKS; k++)
+				looks[k] = looks[k] || is == "mpslr"[k];
 		}
 		if (!fresh && was != NULL && !n->moves && still(n->style, was)) {
 			n->style = (struct style *)was;
-			n->remade = 0;
+			n->remade = n->held ? kept->run : 0;
 		}
+		n->held = false;
 		if (n->style->display == W_none)
 			continue;
 		if (n->over != 0)
 			n->backdrop = make(j, n, n->style, nusual, nfound, 'd',
 			    NULL);
+		if (looks[LOOK_MARKER] && n->style->display == W_list_item)
+			n->looks[LOOK_MARKER] = make(j, n, n->style, 0, nfound,
+			    'm', NULL);
+		if (looks[LOOK_HINT] && (n->tag == TAG_input || n->tag ==
+		    TAG_textarea))
+			n->looks[LOOK_HINT] = make(j, n, n->style, 0, nfound,
+			    'p', NULL);
+		if (looks[LOOK_LETTER])
+			n->looks[LOOK_LETTER] = make(j, n, n->style, 0, nfound,
+			    'l', NULL);
+		if (looks[LOOK_BAR] && (n->style->overflow_x != W_visible ||
+		    n->style->overflow_y != W_visible))
+			n->looks[LOOK_BAR] = make(j, n, n->style, 0, nfound,
+			    'r', NULL);
+		if (looks[LOOK_CHOSEN])
+			n->looks[LOOK_CHOSEN] = chosen_look(j, n, nfound,
+			    &chosen);
 		if (before) {
 			n->before = make(j, n, n->style, nusual, nfound, 'b',
 			    was_before);
@@ -4576,8 +5611,14 @@ css_value(const struct style *st, const char *name, float zoom,
 			len_say(b, st->spacing_y, zoom);
 		}
 		return true;
+	case K_HINT:
+		buf_str(b, p->words);
+		return true;
 	case K_COLOR:
-		color_say(b, st, *(const uint32_t *)at);
+		if (p->words != NULL && *(const uint32_t *)at == 0)
+			buf_str(b, p->words);
+		else
+			color_say(b, st, *(const uint32_t *)at);
 		return true;
 	case K_NUMBER:
 		number_say(b, *(const float *)at);
@@ -4695,6 +5736,40 @@ css_value(const struct style *st, const char *name, float zoom,
 			buf_printf(b, "%d", st->z);
 	} else if (p->call == call_opacity)
 		number_say(b, st->opacity);
+	else if (p->call == call_zoom)
+		number_say(b, st->zoom);
+	else if (p->call == call_tab) {
+		number_say(b, st->tab < 0 ? -st->tab / zoom : st->tab);
+		buf_str(b, st->tab < 0 ? "px" : "");
+	} else if (p->call == call_clamp) {
+		if (st->clamp > 0)
+			buf_printf(b, "%d", st->clamp);
+		else
+			buf_str(b, "none");
+	} else if (p->call == call_columns) {
+		if (st->columns > 0)
+			buf_printf(b, "%d", st->columns);
+		else if (p->size > 0)
+			buf_str(b, "auto");
+		if (p->size > 0)
+			return true;
+		buf_str(b, st->columns > 0 ? " " : "");
+		len_say(b, st->column_w, zoom);
+	} else if (p->call == call_rule) {
+		len_say(b, st->rule_w, zoom);
+		buf_printf(b, " %s ", word_say(st->rule_style));
+		color_say(b, st, st->rule_color);
+	} else if (p->call == call_holder)
+		buf_printf(b, "%s%s%s", st->holder_name != NULL ?
+		    st->holder_name : "none", st->holder != W_normal ? " / " :
+		    "", st->holder != W_normal ? word_say(st->holder) : "");
+	else if (p->call == call_wrap)
+		buf_str(b, strstr(name, "collapse") != NULL ?
+		    (st->white_space == W_pre || st->white_space == W_pre_wrap ?
+		    "preserve" : "collapse") : st->white_space == W_nowrap ||
+		    st->white_space == W_pre ? "nowrap" : st->wrap_style !=
+		    W_auto && strstr(name, "mode") == NULL ?
+		    word_say(st->wrap_style) : "wrap");
 	else if (p->call == call_valign) {
 		if (st->valign == W_length)
 			len_say(b, st->valign_by, zoom);
@@ -4729,7 +5804,8 @@ css_value(const struct style *st, const char *name, float zoom,
 		if (s == NULL)
 			buf_str(b, "none");
 	} else if ((p->call == call_sides || p->call == call_pair ||
-	    p->call == call_same || p->call == call_radius) && p->words !=
+	    p->call == call_same || p->call == call_radius || p->call ==
+	    call_named) && p->words !=
 	    NULL) {
 		struct span all = span_of(p->words), one;
 		struct buf part[4] = { { 0 } };
@@ -4835,6 +5911,8 @@ css_weight(int i)
 
 	if (p->call == call_svg)
 		return 0;
+	if (p->at == offsetof(struct style, display))
+		return 2;
 	if (p->handed_down && !(p->kind == K_COLOR && p->early) && p->at !=
 	    offsetof(struct style, visibility))
 		return 2;
@@ -4923,6 +6001,8 @@ css_take(struct arena *a, int i, struct style *to, const struct style *from)
 	set_from(&c, p, from);
 	if (p->kind == K_COLOR)
 		*(uint32_t *)((char *)to + p->at) = color_at(p, from);
+	if (p->kind == K_LEN)
+		by_anchor(to, p, NULL, NULL);
 	if (s != NULL)
 		s = arena_text(a, s, strlen(s));
 	if ((p->call == call_font_family || p->call == call_font) &&
@@ -5313,5 +6393,30 @@ css_settle(struct style *s)
 	    names(s->isolation, "isolate") ||
 	    names(s->will_change, "transform opacity filter position top") ||
 	    names(s->contain, "strict content paint layout") ||
-	    s->mix != BLEND_NOT;
+	    s->mix != BLEND_NOT || s->behind != NULL;
+}
+
+/* After a layout: is there more or less room in some container than its rules
+ * were made for? */
+bool
+css_holders(struct doc *d)
+{
+	struct node *n;
+	float w, h;
+	bool other = false;
+
+	for (n = d->root; n != NULL; n = flat_next(n, NULL)) {
+		if (n->type != NODE_ELEMENT || n->style == NULL ||
+		    n->style->holder == W_normal)
+			continue;
+		if (!layout_room(n, &w, &h))
+			continue;
+		if (fabsf(w - n->hold_w) < 0.5f && (n->style->holder != W_size
+		    || fabsf(h - n->hold_h) < 0.5f))
+			continue;
+		n->hold_w = w;
+		n->hold_h = h;
+		n->held = other = true;
+	}
+	return other;
 }

@@ -27,6 +27,7 @@ void edit_click(struct edit *e, float x, float y, float w, float h,
     const struct style *st, bool more, int clicks);
 /* Scroll so that the cursor can be seen. */
 void edit_show(struct edit *e, float w, float h, const struct style *st);
+extern const struct style *edit_hint;	/* for the hint, or NULL */
 void edit_draw(struct image *im, const struct edit *e, float x, float y,
     float w, float h, const struct style *st, uint32_t color, uint32_t chosen,
     bool cursor, const char *hint, uint32_t hint_color);

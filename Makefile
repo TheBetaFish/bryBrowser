@@ -21,9 +21,9 @@ MEDIA	= src/box.o src/webm.o src/mp4.o src/sound.o src/wave.o src/flac.o \
 OBJS	= src/base.o src/url.o src/inflate.o src/net.o src/shelf.o src/h2.o src/sock.o \
 	  src/tls.o src/cert.o \
 	  src/hash.o src/cipher.o src/public.o src/picture.o src/jpeg.o \
-	  src/webp.o src/bmp.o src/shape.o src/blend.o src/svg.o src/brotli.o src/typeface.o src/cff.o src/letters.o src/html.o src/css.o src/style.o src/boxes.o \
-	  src/layout.o src/lines.o src/flex.o src/grid.o src/table.o src/font.o \
-	  src/edit.o src/paint.o src/seen.o src/page.o src/choose.o src/jsdom.o src/world.o src/motion.o src/canvas.o src/jsmedia.o \
+	  src/webp.o src/bmp.o src/shape.o src/blend.o src/svg.o src/effect.o src/brotli.o src/typeface.o src/cff.o src/letters.o src/html.o src/css.o src/style.o src/boxes.o \
+	  src/layout.o src/lines.o src/flex.o src/columns.o src/grid.o src/table.o src/font.o \
+	  src/edit.o src/paint.o src/seen.o src/page.o src/scroll.o src/choose.o src/jsdom.o src/world.o src/motion.o src/canvas.o src/jsmedia.o \
 	  src/keeper.o src/hands.o src/fence.o src/wire.o src/cell.o src/cookies.o src/fetch.o \
 	  src/recall.o src/wasm.o src/wasmrun.o src/wasmfast.o src/jswasm.o src/ads.o src/logins.o src/pack.o src/pdf.o src/print.o src/own.o src/view.o src/tab.o src/downs.o src/kin.o src/vault.o src/inner.o $(MEDIA) $(JS)
 HDRS	= src/base.h src/blend.h src/cert.h src/colors.h src/crypto.h src/css.h src/cssint.h \

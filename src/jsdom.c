@@ -1729,7 +1729,7 @@ css_name(js *J, jsv key)
 	    "animation-direction animation-duration animation-fill-mode "
 	    "animation-iteration-count animation-name animation-play-state "
 	    "animation-timing-function appearance backdrop-filter "
-	    "backface-visibility background-attachment background-origin "
+	    "backface-visibility "
 	    "background-blend-mode "
 	    "border-image break-inside caret-color clip clip-path column-count "
 	    "column-width content-visibility cursor direction filter "
@@ -2059,6 +2059,24 @@ looks_value(js *J, struct js_host *h, const char *name)
 		buf_str(&b, "px");
 		return js_text_buf(J, &b);
 	}
+	if (starts(name, "grid-template-") && (strcmp(name + 14, "rows") == 0 ||
+	    strcmp(name + 14, "columns") == 0) && h->v == JS_UNDEF) {
+		bool rows = name[14] == 'r';
+		int i;
+
+		page_flush(w->p, true);
+		for (i = 0; e->box != NULL && e->box->kind == BOX_GRID && i <
+		    e->box->ntracks[rows]; i++) {
+			buf_str(&b, i > 0 ? " " : "");
+			number_say(&b, roundf(e->box->tracks[rows][i] / zoom *
+			    1000) / 1000);
+			buf_str(&b, "px");
+		}
+		if (b.n > 0)
+			return js_text_buf(J, &b);
+		if ((st = page_style(w->p, e)) == NULL)
+			return js_text(J, "");
+	}
 	if (strcmp(name, "transform") == 0 && st->transform != NULL) {
 		struct style only;
 		float bw = 0, bh = 0;
@@ -2247,7 +2265,7 @@ FN(fn_animate)
 
 	(void)self;
 	if (w->p->moves == NULL)
-		w->p->moves = motions_new();
+		w->p->moves = motions_new(page_share);
 	motions_time(w->p->moves, now_ms());
 	w->p->need_style = w->p->soon = true;
 	return js_num(motion_add(w->p->moves, e, frames, way));
@@ -2360,7 +2378,7 @@ FN(fn_size)
 	    round(v) : v);
 }
 
-/* scroll(element or null for the page, x, y) */
+/* scroll(element or null for the page, x, y, "smooth" or "instant") */
 FN(fn_scroll)
 {
 	W;
@@ -2368,6 +2386,9 @@ FN(fn_scroll)
 	struct page *p = w->p;
 	double x = js_to_num(J, ARG(1)), y = js_to_num(J, ARG(2));
 	float fx, fy;
+	size_t len;
+	const char *how = js_utf8(J, js_to_str(J, ARG(3)), &len);
+	char c = *how == 's' ? 's' : *how == 'i' ? 'i' : 0;
 
 	(void)self;
 	if (x != x)
@@ -2379,9 +2400,9 @@ FN(fn_scroll)
 	page_flush(p, true);
 	if (e == NULL || e->tag == TAG_html || (e->tag == TAG_body &&
 	    p->doc->quirks))
-		page_scroll(p, fx, fy);
+		page_go(p, NULL, fx, fy, c);
 	else
-		page_scroll_in(p, e, fx, fy);
+		page_go(p, e, fx, fy, c);
 	return JS_UNDEF;
 }
 
@@ -2916,6 +2937,8 @@ FN(fn_supports)
 	    js_utf8(J, js_to_str(J, ARG(1)), &len);
 
 	(void)self;
+	if (n < 2)		/* as it's in @supports */
+		return js_bool(css_supports(name, strlen(name)));
 	return js_bool(starts(name, "--") || css_knows(intern_lower(name,
 	    strlen(name)), (struct span){ v, len }));
 }

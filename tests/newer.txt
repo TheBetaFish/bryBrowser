@@ -1,0 +1,16 @@
+1 columns 0 0 180 20 | 0 20 180 20 | 210 0 180 20 | 210 20 180 20 | 0 40 600 10 | 0 50 180 20 | 210 50 180 20
+2 subgrid 100 90 200 10
+3 dense 50 100 50 20 50
+4 container 100 25
+5 scope 7px 0px
+6 anchor 150 720 50 10 | 70 690 30 10
+7 shape 50
+8 nesting 4 8
+9 maths 18px 8px 5px 5px 6px
+10 colors rgb(255, 0, 0)
+11 supports true false true false
+12 snap 200 400
+13 into-view 1940 0
+14 by-scrolling 25 50
+15 goes-away block none
+16 only-one false true

@@ -28,6 +28,13 @@ struct piece {
 	bool dots;		/* cut off, and ends in "..." */
 };
 
+/* column-rule: lines between columns, for each part of a box that has some */
+struct rules {
+	struct rules *next;
+	float x, step, y, h;	/* the first one; from the inside of the box */
+	int n;
+};
+
 struct box {
 	enum box_kind kind;
 	bool in_line;		/* it's in a line of the box around it */
@@ -50,6 +57,7 @@ struct box {
 	float below;		/* the margin that sticks out at the bottom */
 	float stuck_x, stuck_y;	/* position: sticky, for now */
 	float full_w, full_h;	/* of what's in it, if it scrolls */
+	float flow_h;		/* with the last margin */
 	const char *text;
 	int text_len;
 	struct piece *pieces;
@@ -57,6 +65,15 @@ struct box {
 	int number;		/* of a list item */
 	int span_x, span_y;	/* of a cell */
 	int column, row;	/* where a cell or a grid's item begins */
+	struct rules *rules;	/* between columns, or NULL */
+	/* For a grid in another one that has the same columns or rows: how
+	 * large those are, or NULL; how many; and what its own would be */
+	const float *lent[2];
+	int nlent[2];
+	float *own_rows;
+	float *tracks[2];	/* a grid's: how large they came to be */
+	int ntracks[2], tracks_room[2];
+	bool tied;		/* fixed, but next to something that scrolls */
 	float want_h;		/* the height it was told to have, or -1 */
 	bool done;
 	bool mixes;		/* something in it mixes with what's below */
@@ -67,7 +84,8 @@ struct box {
 enum item_kind { ITEM_BOX, ITEM_AREA, ITEM_TEXT, ITEM_THING, ITEM_MARK,
 	ITEM_BREAK,
 	/* What's in between is drawn on its own first, and then turned... */
-	ITEM_OPEN, ITEM_SHUT };
+	ITEM_OPEN, ITEM_SHUT,
+	ITEM_BAR };		/* the scroll bars of a box */
 struct item {
 	enum item_kind kind;
 	bool fixed;
@@ -114,6 +132,7 @@ struct layout {
 	struct rounded *rounds;
 	int nrounds, rounds_room;
 	float x, y;		/* how far the page is scrolled */
+	float tied_x, tied_y;	/* the same when it was laid out */
 	bool sticks;		/* something moves along with that */
 	int ngroups, groups_room;
 	float w, h;		/* of the whole page */
@@ -127,13 +146,15 @@ typedef bool (*size_fn)(struct node *n, const struct style *st, float *w,
     float *h, float *ratio);
 
 /* The styles have to be there. The window is what fixed things are placed in. */
+bool layout_bar(const struct box *b, bool aside, float *r);
 struct layout *layout_make(struct doc *d, float window_w, float window_h,
-    float zoom, size_fn size);
+    float zoom, size_fn size, float scroll_x, float scroll_y);
 /* Collect the items again, after something was scrolled. */
 void layout_items(struct layout *l, float window_w, float window_h);
 /* Where an element is on the page. False if it isn't shown */
 /* iv, d, 12 and so on: up to 40 bytes */
 void number_text(enum word type, int v, char *out, size_t room);
+bool layout_room(const struct node *n, float *w, float *h);	/* inside */
 bool layout_where(const struct node *n, float *x, float *y);
 /* The same, but scrolled along with what it's in. Fixed: it's in the window */
 bool layout_seen(const struct node *n, float *x, float *y, bool *fixed);

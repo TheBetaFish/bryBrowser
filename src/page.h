@@ -35,7 +35,7 @@ enum { WHAT_PAGE, WHAT_CSS, WHAT_PICTURE, WHAT_FONT, WHAT_ASK = 50,
 struct slot {			/* a place where a style sheet goes */
 	struct entry *entry;	/* or NULL for a <style> */
 	struct sheet *sheet;
-	char *media;
+	char *media, *layer;
 	int parent;		/* the one that imports it, or -1; -2: unused */
 	int deep;
 	struct node *node;	/* the <style> or <link> */
@@ -137,6 +137,17 @@ struct page {
 	struct range *found;	/* what's searched for */
 	int nfound, found_at;
 	int64_t next;		/* when a picture moves */
+	struct effect_kept *effects;	/* each <filter> that's used */
+	uint32_t effects_at;	/* goes up when one changes */
+	bool lines;		/* what goes along with scrolling has to */
+	int64_t rests;		/* it says that it isn't scrolled any more, */
+	struct node *rests_at;	/* then, and where (NULL: the page) */
+	struct going {		/* what's being scrolled gently */
+		bool on;
+		struct node *n;		/* or NULL: the page */
+		float to_x, to_y, at_x, at_y;
+		int64_t then;
+	} going;
 };
 
 struct wire;
@@ -209,6 +220,19 @@ bool page_edits(const struct page *p);	/* the focus is on what's edited */
 void page_find(struct page *p, const char *what);
 void page_found(struct page *p, int by);	/* the next one */
 void page_show(struct page *p, const struct node *n);
+/* In scroll.c: to there, 's'moothly or 'i'nstantly, or 0: as its style says.
+ * n is NULL for the page itself. */
+void page_go(struct page *p, struct node *n, float x, float y, char how);
+int64_t page_goes(struct page *p, int64_t now);	/* the next step */
+/* Scroll everything around it so that it can be seen: 's'tart, 'c'enter, 'e'nd,
+ * 'n'earest, or 'i'f it can't be seen now */
+void page_bring(struct page *p, struct node *n, char down, char across,
+    char how);
+float page_share(struct page *p, const struct node *n, struct span line,
+    struct span from, struct span to);	/* see motion.h */
+/* Where scrolling should stop, with the page's snap points */
+float page_snap(const struct page *p, const struct node *in, bool aside,
+    float from, float to);
 /* Send a form. False if there's nothing to send it to */
 bool page_send(struct page *p, struct node *form, struct node *button,
     char **url, char **body, size_t *len, char **type);
@@ -244,6 +268,8 @@ const struct style *page_style(struct page *p, struct node *n);
 bool page_where(const struct page *p, const struct node *n, float *x,
     float *y);				/* in the window */
 void page_scroll_in(struct page *p, struct node *n, float x, float y);
+/* Open or close a <details>: of those with the same name only one is open. */
+void page_details(struct page *p, struct node *n, bool open);
 void page_attr(struct page *p, struct node *n, const char *name,
     const char *was);			/* an attribute is different */
 void page_nodes(struct page *p, struct node *in);	/* new from HTML */

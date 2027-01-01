@@ -5,6 +5,7 @@
 #include "font.h"
 #include "picture.h"
 #include "shape.h"
+#include "svgint.h"
 
 #include <math.h>
 #include <stdlib.h>
@@ -30,10 +31,13 @@ struct look {
 	float dash[8], dash_at;
 	int ndash;
 	float m[6];
+	/* Only its own: what hides parts of it, and a <filter> */
+	char mask[64], clip[64], effect[64];
 };
 
-/* A masked part: OP_MASK, the mask itself, OP_MASKED, the part, OP_END */
-enum op_kind { OP_DRAW, OP_MASK, OP_CLIP, OP_MASKED, OP_END };
+/* A masked part: OP_MASK, the mask itself, OP_MASKED, the part, OP_END.
+ * OP_EFFECT also goes up to an OP_END. */
+enum op_kind { OP_DRAW, OP_MASK, OP_CLIP, OP_MASKED, OP_EFFECT, OP_END };
 
 struct op {
 	enum op_kind kind;
@@ -41,7 +45,8 @@ struct op {
 	struct shape shape;
 	struct look look;
 	char *text;		/* instead of a shape */
-	float x, y, length;
+	struct picture *pic;	/* or this, as large as w and h */
+	float x, y, length, w, h;
 	float path_length;	/* what dashes are measured with */
 };
 
@@ -68,19 +73,11 @@ struct svg {
 	int nops, room;
 	struct blend *blend;
 	int nblends;
-};
-
-struct bit {
-	const char *name, *value;
-	size_t name_n, value_n;
-};
-
-struct mark {
-	const char *name;
-	size_t name_n;
-	struct bit attr[48];
-	int n;
-	bool end, alone;
+	struct {
+		char id[64];
+		struct effect *is;
+	} *effect;
+	int neffects;
 };
 
 struct reader {
@@ -111,8 +108,8 @@ times(const float *a, const float *b, float *out)
 /* ---- Reading ---- */
 
 /* The next tag. What was before it is in text. */
-static bool
-tag_next(const char **p, const char *end, struct mark *t, struct span *text)
+bool
+svg_tag(const char **p, const char *end, struct mark *t, struct span *text)
 {
 	const char *s = *p, *from = s;
 
@@ -159,7 +156,7 @@ tag_next(const char **p, const char *end, struct mark *t, struct span *text)
 		t->name_n -= 4;
 	}
 	while (s < end && *s != '>') {
-		struct bit a = { 0 };
+		struct mark_bit a = { 0 };
 
 		if (is_space(*s) || *s == '/') {
 			t->alone = *s == '/';
@@ -205,8 +202,8 @@ tag_next(const char **p, const char *end, struct mark *t, struct span *text)
 	return true;
 }
 
-static struct span
-get(const struct mark *t, const char *name)
+struct span
+svg_get(const struct mark *t, const char *name)
 {
 	int i;
 
@@ -217,15 +214,15 @@ get(const struct mark *t, const char *name)
 	return (struct span){ "", 0 };
 }
 
-static bool
-is(const struct mark *t, const char *name)
+bool
+svg_is(const struct mark *t, const char *name)
 {
 	return same_n(t->name, t->name_n, name);
 }
 
 /* Up to n numbers. Returns how many there were. */
-static int
-numbers(struct span s, float *v, int n)
+int
+svg_numbers(struct span s, float *v, int n)
 {
 	const char *p = s.s, *end = s.s + s.n;
 	int i = 0;
@@ -259,10 +256,10 @@ numbers(struct span s, float *v, int n)
 static float
 size(const struct mark *t, const char *name, float of, float other)
 {
-	struct span s = get(t, name);
+	struct span s = svg_get(t, name);
 	float v;
 
-	if (numbers(s, &v, 1) == 0)
+	if (svg_numbers(s, &v, 1) == 0)
 		return other;
 	if (s.s[s.n - 1] == '%')
 		return v * of / 100;
@@ -298,7 +295,7 @@ turn(struct span s, float *m)
 		if (p >= end)
 			return;
 		close = p++;
-		n = numbers((struct span){ open + 1, (size_t)(close - open -
+		n = svg_numbers((struct span){ open + 1, (size_t)(close - open -
 		    1) }, v, 6);
 		if (starts(name, "matrix") && n == 6)
 			memcpy(k, v, sizeof(k));
@@ -380,7 +377,7 @@ say(struct look *l, struct span name, struct span v)
 		v = trim((struct span){ v.s, v.n - 10 });
 	if (v.n == 0 || same_n(v.s, v.n, "inherit"))
 		return;
-	has = numbers(v, &n, 1) == 1;
+	has = svg_numbers(v, &n, 1) == 1;
 #define IS(x) same_n(name.s, name.n, x)
 	if (IS("fill"))
 		paint_read(v, &l->fill);
@@ -402,7 +399,7 @@ say(struct look *l, struct span name, struct span v)
 	else if (IS("text-anchor"))
 		l->anchor = v.s[0];
 	else if (IS("stroke-dasharray")) {
-		l->ndash = v.n > 0 && *v.s != 'n' ? numbers(v, l->dash,
+		l->ndash = v.n > 0 && *v.s != 'n' ? svg_numbers(v, l->dash,
 		    COUNT(l->dash)) : 0;
 		n = 0;
 		for (int i = 0; i < l->ndash; i++)
@@ -416,6 +413,14 @@ say(struct look *l, struct span name, struct span v)
 	else if (IS("font-family"))
 		l->mono = find_in(v.s, "mono") != NULL && find_in(v.s, "mono") <
 		    v.s + v.n;
+	else if (IS("mask") || IS("clip-path") || IS("filter")) {
+		char *to = IS("mask") ? l->mask : IS("filter") ? l->effect :
+		    l->clip;
+
+		if (v.n < 5 || !starts(v.s, "url(") || !name_of(v, to,
+		    sizeof(l->mask)))
+			*to = '\0';
+	}
 	else if (!has)
 		return;
 	else if (IS("fill-opacity"))
@@ -509,23 +514,24 @@ say_rules(const struct reader *r, struct look *l, struct span want, char mark)
 static void
 look_read(const struct reader *r, const struct mark *t, struct look *l)
 {
-	struct span all, one, more = get(t, "-look");
+	struct span all, one, more = svg_get(t, "-look");
 	float before = l->opacity;
 	int i;
 
+	*l->mask = *l->clip = *l->effect = '\0';
 	for (i = 0; i < t->n; i++)
 		say(l, (struct span){ t->attr[i].name, t->attr[i].name_n },
 		    (struct span){ t->attr[i].value, t->attr[i].value_n });
 	if (r->css != NULL) {
 		say_rules(r, l, (struct span){ t->name, t->name_n }, 0);
-		all = get(t, "class");
+		all = svg_get(t, "class");
 		while (span_next(&all, &one, ' '))
 			say_rules(r, l, one, '.');
-		one = get(t, "id");
+		one = svg_get(t, "id");
 		if (one.n > 0)
 			say_rules(r, l, one, '#');
 	}
-	say_all(l, get(t, "style"));
+	say_all(l, svg_get(t, "style"));
 	/* What the page says of it goes before all that. */
 	if (more.n > 9 && starts(more.s, "-opacity:")) {
 		l->opacity = before * strtof(more.s + 9, NULL);
@@ -538,7 +544,7 @@ look_read(const struct reader *r, const struct mark *t, struct look *l)
 		turn((struct span){ more.s + 6, (size_t)(one.s - more.s) - 6 },
 		    l->m);
 	} else
-		turn(get(t, "transform"), l->m);
+		turn(svg_get(t, "transform"), l->m);
 	say_all(l, more);
 }
 
@@ -562,11 +568,11 @@ shape_read(struct svg *s, const struct mark *t, struct shape *p)
 {
 	float w = s->w, h = s->h, x, y, rx, ry, v[2];
 
-	if (is(t, "path")) {
-		struct span d = get(t, "d");
+	if (svg_is(t, "path")) {
+		struct span d = svg_get(t, "d");
 
 		shape_path(p, d.s, d.n);
-	} else if (is(t, "rect")) {
+	} else if (svg_is(t, "rect")) {
 		x = size(t, "x", w, 0);
 		y = size(t, "y", h, 0);
 		w = size(t, "width", w, 0);
@@ -594,11 +600,11 @@ shape_read(struct svg *s, const struct mark *t, struct shape *p)
 		if (rx > 0)
 			shape_arc(p, rx, ry, 0, false, true, x + rx, y);
 		shape_close(p);
-	} else if (is(t, "circle") || is(t, "ellipse")) {
+	} else if (svg_is(t, "circle") || svg_is(t, "ellipse")) {
 		x = size(t, "cx", w, 0);
 		y = size(t, "cy", h, 0);
-		rx = size(t, is(t, "circle") ? "r" : "rx", w, 0);
-		ry = is(t, "circle") ? rx : size(t, "ry", h, rx);
+		rx = size(t, svg_is(t, "circle") ? "r" : "rx", w, 0);
+		ry = svg_is(t, "circle") ? rx : size(t, "ry", h, rx);
 		if (rx <= 0 || ry <= 0)
 			return true;
 		shape_move(p, x + rx, y);
@@ -607,11 +613,11 @@ shape_read(struct svg *s, const struct mark *t, struct shape *p)
 		shape_arc(p, rx, ry, 0, false, true, x, y - ry);
 		shape_arc(p, rx, ry, 0, false, true, x + rx, y);
 		shape_close(p);
-	} else if (is(t, "line")) {
+	} else if (svg_is(t, "line")) {
 		shape_move(p, size(t, "x1", w, 0), size(t, "y1", h, 0));
 		shape_line(p, size(t, "x2", w, 0), size(t, "y2", h, 0));
-	} else if (is(t, "polygon") || is(t, "polyline")) {
-		struct span d = get(t, "points");
+	} else if (svg_is(t, "polygon") || svg_is(t, "polyline")) {
+		struct span d = svg_get(t, "points");
 		const char *q = d.s, *end = d.s + d.n;
 		bool first = true;
 
@@ -629,7 +635,7 @@ shape_read(struct svg *s, const struct mark *t, struct shape *p)
 				while (q < end && !is_space(*q) && *q != ',' &&
 				    (*q != '-' || lower(q[-1]) == 'e'))
 					q++;
-				if (q == from || numbers((struct span){ from,
+				if (q == from || svg_numbers((struct span){ from,
 				    (size_t)(q - from) }, &v[k], 1) != 1)
 					break;
 				k++;
@@ -642,7 +648,7 @@ shape_read(struct svg *s, const struct mark *t, struct shape *p)
 				shape_line(p, v[0], v[1]);
 			first = false;
 		}
-		if (is(t, "polygon"))
+		if (svg_is(t, "polygon"))
 			shape_close(p);
 	} else
 		return false;
@@ -654,7 +660,7 @@ blend_read(struct reader *r, const struct mark *t, bool radial)
 {
 	struct svg *s = r->s;
 	struct blend *b;
-	struct span id = get(t, "id"), from;
+	struct span id = svg_get(t, "id"), from;
 	float one;
 
 	if (id.n == 0 || s->nblends >= 1000)
@@ -663,15 +669,15 @@ blend_read(struct reader *r, const struct mark *t, bool radial)
 	b = &s->blend[s->nblends++];
 	memset(b, 0, sizeof(*b));
 	memcpy(b->id, id.s, id.n < 63 ? id.n : 63);
-	from = get(t, "href");
+	from = svg_get(t, "href");
 	if (from.n == 0)
-		from = get(t, "xlink:href");
+		from = svg_get(t, "xlink:href");
 	name_of(from, b->from, sizeof(b->from));
 	b->radial = radial;
-	b->page = same_n(get(t, "gradientUnits").s, get(t, "gradientUnits").n,
+	b->page = same_n(svg_get(t, "gradientUnits").s, svg_get(t, "gradientUnits").n,
 	    "userSpaceOnUse");
 	b->m[0] = b->m[3] = 1;
-	turn(get(t, "gradientTransform"), b->m);
+	turn(svg_get(t, "gradientTransform"), b->m);
 	one = b->page ? s->w : 1;
 	if (radial) {
 		b->v[0] = size(t, "cx", one, one / 2);
@@ -691,22 +697,22 @@ stop_read(struct reader *r, const struct mark *t, struct blend *b)
 {
 	struct look l = { .fill = { PAINT_COLOR, 0xff000000, "" },
 	    .fill_opacity = 1, .opacity = 1, .m = { 1, 0, 0, 1, 0, 0 } };
-	struct span o = get(t, "offset"), v, name;
+	struct span o = svg_get(t, "offset"), v, name;
 	const char *p, *end;
 	float at = 0;
 	int i;
 
 	if (b->n == COUNT(b->stop))
 		return;
-	if (numbers(o, &at, 1) == 1 && o.s[o.n - 1] == '%')
+	if (svg_numbers(o, &at, 1) == 1 && o.s[o.n - 1] == '%')
 		at /= 100;
 	for (i = 0; i < 2; i++) {
-		name = i == 0 ? get(t, "stop-color") : get(t, "stop-opacity");
+		name = i == 0 ? svg_get(t, "stop-color") : svg_get(t, "stop-opacity");
 		if (name.n > 0)
 			say(&l, i == 0 ? (struct span){ "fill", 4 } :
 			    (struct span){ "fill-opacity", 12 }, name);
 	}
-	v = get(t, "style");
+	v = svg_get(t, "style");
 	for (p = v.s, end = v.s + v.n; p < end; p++) {
 		if (starts(p, "stop-color:") || starts(p, "stop-opacity:")) {
 			bool color = lower(p[5]) == 'c';
@@ -733,10 +739,10 @@ stop_read(struct reader *r, const struct mark *t, struct blend *b)
 static bool
 no_show(const struct mark *t)
 {
-	return is(t, "defs") || is(t, "symbol") || is(t, "clipPath") ||
-	    is(t, "mask") || is(t, "pattern") || is(t, "marker") ||
-	    is(t, "filter") || is(t, "title") || is(t, "desc") ||
-	    is(t, "metadata") || is(t, "foreignObject") || is(t, "script");
+	return svg_is(t, "defs") || svg_is(t, "symbol") || svg_is(t, "clipPath") ||
+	    svg_is(t, "mask") || svg_is(t, "pattern") || svg_is(t, "marker") ||
+	    svg_is(t, "filter") || svg_is(t, "title") || svg_is(t, "desc") ||
+	    svg_is(t, "metadata") || svg_is(t, "foreignObject") || svg_is(t, "script");
 }
 
 /* How far: to the end, one element, or what's in the one around it */
@@ -744,53 +750,56 @@ enum far { READ_ALL, READ_ONE, READ_INSIDE };
 static void read_some(struct reader *r, const char *p, const char *end,
     const struct look *look, enum far far, int deep);
 
-/* If the element is masked or clipped, begin that. */
+/* Something is masked or clipped: begin that. */
 static bool
-mask_begin(struct reader *r, const struct mark *t, const struct look *l,
+mask_begin(struct reader *r, const struct look *l, const char *id, bool clip,
     int deep)
 {
 	struct look plain = { .fill = { PAINT_COLOR, 0xff000000, "" },
 	    .fill_opacity = 1, .stroke_opacity = 1, .opacity = 1, .width = 1,
 	    .font_size = 16, .anchor = 's' };
-	bool clip = false;
-	struct span v = get(t, "mask"), text;
+	struct span text;
 	const char *p;
 	struct mark *k;
-	char id[64];
 
-	if (v.n == 0) {
-		v = get(t, "clip-path");
-		clip = true;
-	}
-	if (v.n < 5 || !starts(v.s, "url(") || !name_of(v, id, sizeof(id)) ||
-	    deep > 4 || r->uses++ > 500)
+	if (*id == '\0' || deep > 4 || r->uses++ > 500)
 		return false;
 	memcpy(plain.m, l->m, sizeof(plain.m));
 	k = xmalloc(sizeof(*k));
-	for (p = r->all; tag_next(&p, r->end, k, &text);) {
-		struct span name = get(k, "id"), type;
+	for (p = r->all; svg_tag(&p, r->end, k, &text);) {
+		struct span name = svg_get(k, "id"), type;
 		struct op *o;
 		bool alpha;
+		int from;
 
 		if (k->end || name.n != strlen(id) || memcmp(name.s, id,
-		    name.n) != 0 || (!is(k, "mask") && !is(k, "clipPath")))
+		    name.n) != 0 || (!svg_is(k, "mask") && !svg_is(k, "clipPath")))
 			continue;
-		type = get(k, is(k, "mask") ? "maskContentUnits" :
+		type = svg_get(k, svg_is(k, "mask") ? "maskContentUnits" :
 		    "clipPathUnits");
 		if (same_n(type.s, type.n, "objectBoundingBox"))
 			break;		/* not done */
-		type = get(k, "style");
+		type = svg_get(k, "style");
 		alpha = clip || (type.n > 14 && find_in(type.s,
-		    "mask-type:alpha") == type.s) || same_n(get(k,
-		    "mask-type").s, get(k, "mask-type").n, "alpha");
+		    "mask-type:alpha") == type.s) || same_n(svg_get(k,
+		    "mask-type").s, svg_get(k, "mask-type").n, "alpha");
 		o = op_add(r->s, &plain);
 		o->kind = clip ? OP_CLIP : OP_MASK;
+		from = r->s->nops;
 		o->by_alpha = alpha;
 		if (!k->alone) {
 			look_read(r, k, &plain);
 			/* Its children, up to its own end */
 			read_some(r, p, r->end, &plain, READ_INSIDE,
 			    deep + 1);
+		}
+		/* How it would look doesn't matter for clipping. */
+		for (; clip && from < r->s->nops; from++) {
+			struct look *q = &r->s->op[from].look;
+
+			q->fill = (struct paint){ PAINT_COLOR, 0xff000000, "" };
+			q->stroke.kind = PAINT_NONE;
+			q->fill_opacity = q->opacity = 1;
 		}
 		op_add(r->s, &plain)->kind = OP_MASKED;
 		free(k);
@@ -800,10 +809,162 @@ mask_begin(struct reader *r, const struct mark *t, const struct look *l,
 	return false;
 }
 
+/* All that has to be begun for an element. Returns how many it ends with. */
+static int
+layers_begin(struct reader *r, const struct look *l, int deep)
+{
+	int n = mask_begin(r, l, l->clip, true, deep);
+
+	n += mask_begin(r, l, l->mask, false, deep);
+	if (*l->effect != '\0') {
+		struct op *o = op_add(r->s, l);
+
+		o->kind = OP_EFFECT;
+		o->text = xstrdup(l->effect);
+		n++;
+	}
+	return n;
+}
+
+static void
+layers_end(struct svg *s, const struct look *l, int *n)
+{
+	for (; *n > 0; --*n)
+		op_add(s, l)->kind = OP_END;
+}
+
+/* An <svg> in an <svg>: a part with units of its own, and cut off */
+static int
+inner_begin(struct reader *r, const struct mark *t, struct look *l)
+{
+	float x = size(t, "x", r->s->w, 0), y = size(t, "y", r->s->h, 0), w =
+	    size(t, "width", r->s->w, r->s->w), h = size(t, "height", r->s->h,
+	    r->s->h), v[4], m[6] = { 1, 0, 0, 1, x, y };
+	struct look plain = *l;
+	struct span keep = svg_get(t, "preserveAspectRatio"), over = svg_get(t,
+	    "overflow");
+	struct op *o;
+	int n = 0;
+
+	if (!same_n(over.s, over.n, "visible")) {
+		plain.fill = (struct paint){ PAINT_COLOR, 0xff000000, "" };
+		plain.stroke.kind = PAINT_NONE;
+		plain.fill_opacity = plain.opacity = 1;
+		o = op_add(r->s, &plain);
+		o->kind = OP_CLIP;
+		o->by_alpha = true;
+		o = op_add(r->s, &plain);
+		shape_move(&o->shape, x, y);
+		shape_line(&o->shape, x + fmaxf(w, 0), y);
+		shape_line(&o->shape, x + fmaxf(w, 0), y + fmaxf(h, 0));
+		shape_line(&o->shape, x, y + fmaxf(h, 0));
+		op_add(r->s, &plain)->kind = OP_MASKED;
+		n = 1;
+	}
+	if (svg_numbers(svg_get(t, "viewBox"), v, 4) == 4 && v[2] > 0 && v[3] >
+	    0) {
+		m[0] = w / v[2];
+		m[3] = h / v[3];
+		if (!same_n(keep.s, keep.n, "none"))
+			m[0] = m[3] = fminf(m[0], m[3]);
+		m[4] += (w - v[2] * m[0]) / 2 - v[0] * m[0];
+		m[5] += (h - v[3] * m[3]) / 2 - v[1] * m[3];
+	}
+	times(l->m, m, l->m);
+	return n;
+}
+
+static void
+effect_add(struct reader *r, const struct mark *t, const char *p)
+{
+	struct svg *s = r->s;
+	struct span id = svg_get(t, "id");
+
+	if (id.n == 0 || id.n >= sizeof(s->effect->id) || s->neffects == 64)
+		return;
+	s->effect = xrealloc(s->effect, sizeof(*s->effect) *
+	    (size_t)(s->neffects + 1));
+	memcpy(s->effect[s->neffects].id, id.s, id.n);
+	s->effect[s->neffects].id[id.n] = '\0';
+	s->effect[s->neffects++].is = effect_read(t, p, r->end);
+}
+
+/* <image>, if the picture is in there, as a data: address */
+static void
+image_read(struct reader *r, const struct mark *t, const struct look *l)
+{
+	struct span s = svg_get(t, "href"), keep = svg_get(t,
+	    "preserveAspectRatio");
+	const char *comma;
+	struct buf b = { 0 };
+	struct picture *pic;
+	struct op *o;
+	float w, h, by;
+	char *raw;
+	size_t n, i;
+
+	if (s.n == 0)
+		s = svg_get(t, "xlink:href");
+	if (s.n < 6 || !starts(s.s, "data:") || (comma = memchr(s.s, ',',
+	    s.n)) == NULL || r->uses++ > 500)
+		return;
+	raw = xstrndup(comma + 1, s.n - (size_t)(comma + 1 - s.s));
+	if (comma - s.s > 7 && memcmp(comma - 7, ";base64", 7) == 0) {
+		uint32_t hold = 0;
+		int bits = 0;
+
+		n = strlen(raw);
+		for (i = 0; i < n; i++) {
+			char c = raw[i];
+			int v = c >= 'A' && c <= 'Z' ? c - 'A' : c >= 'a' &&
+			    c <= 'z' ? c - 'a' + 26 : is_digit(c) ? c - '0' +
+			    52 : c == '+' ? 62 : c == '/' ? 63 : -1;
+
+			if (v < 0)
+				continue;
+			hold = hold << 6 | (uint32_t)v;
+			if ((bits += 6) >= 8)
+				buf_char(&b, (char)(hold >> (bits -= 8)));
+		}
+	} else {
+		char *plain = url_unescape(raw, strlen(raw), &n);
+
+		buf_add(&b, plain, n);
+		free(plain);
+	}
+	free(raw);
+	pic = b.n > 0 ? picture_decode((const uint8_t *)b.p, b.n) : NULL;
+	buf_free(&b);
+	if (pic == NULL || pic->w <= 0 || pic->h <= 0) {
+		picture_free(pic);
+		return;
+	}
+	w = size(t, "width", r->s->w, (float)pic->w);
+	h = size(t, "height", r->s->h, (float)pic->h);
+	o = op_add(r->s, l);
+	o->pic = pic;
+	o->x = size(t, "x", r->s->w, 0);
+	o->y = size(t, "y", r->s->h, 0);
+	o->w = fmaxf(w, 0);
+	o->h = fmaxf(h, 0);
+	if (!same_n(keep.s, keep.n, "none")) {
+		by = fminf(o->w / (float)pic->w, o->h / (float)pic->h);
+		o->w = (float)pic->w * by;
+		o->h = (float)pic->h * by;
+		o->x += (w - o->w) / 2;
+		o->y += (h - o->h) / 2;
+	}
+	/* Its outline, to know how large it is */
+	shape_move(&o->shape, o->x, o->y);
+	shape_line(&o->shape, o->x + o->w, o->y);
+	shape_line(&o->shape, o->x + o->w, o->y + o->h);
+	shape_line(&o->shape, o->x, o->y + o->h);
+}
+
 static void
 use_find(struct reader *r, const struct mark *t, struct look *l, int deep)
 {
-	struct span link = get(t, "href");
+	struct span link = svg_get(t, "href");
 	char id[64];
 	const char *p, *was;
 	struct mark k;
@@ -811,7 +972,7 @@ use_find(struct reader *r, const struct mark *t, struct look *l, int deep)
 	float move[6] = { 1, 0, 0, 1, 0, 0 };
 
 	if (link.n == 0)
-		link = get(t, "xlink:href");
+		link = svg_get(t, "xlink:href");
 	if (!name_of(link, id, sizeof(id)) || deep > 6 || r->uses++ > 500)
 		return;
 	move[4] = size(t, "x", r->s->w, 0);
@@ -823,16 +984,16 @@ use_find(struct reader *r, const struct mark *t, struct look *l, int deep)
 		r->all = r->other;
 		r->end = r->all + strlen(r->all);
 	}
-	for (p = was = r->all; tag_next(&p, r->end, &k, &text); was = p) {
-		struct span name = get(&k, "id");
+	for (p = was = r->all; svg_tag(&p, r->end, &k, &text); was = p) {
+		struct span name = svg_get(&k, "id");
 
 		if (k.end || name.n != strlen(id) || memcmp(name.s, id,
 		    name.n) != 0)
 			continue;
-		if (is(&k, "symbol")) {
+		if (svg_is(&k, "symbol")) {
 			float v[4], m[6] = { 1, 0, 0, 1, 0, 0 };
 
-			if (numbers(get(&k, "viewBox"), v, 4) == 4 && v[2] >
+			if (svg_numbers(svg_get(&k, "viewBox"), v, 4) == 4 && v[2] >
 			    0 && v[3] > 0) {
 				float w = size(t, "width", r->s->w, r->s->w),
 				    h = size(t, "height", r->s->h, r->s->h);
@@ -871,7 +1032,8 @@ read_some(struct reader *r, const char *p, const char *end,
     const struct look *look, enum far far, int deep)
 {
 	struct look stack[DEEP], *l;
-	bool hidden[DEEP] = { false }, masked[DEEP] = { false };
+	bool hidden[DEEP] = { false };
+	int layers[DEEP] = { 0 };
 	struct svg *s = r->s;
 	struct mark *t = xmalloc(sizeof(*t));
 	struct span text;
@@ -879,16 +1041,14 @@ read_some(struct reader *r, const char *p, const char *end,
 	int at = 0, skip = 0, first = -1;
 
 	stack[0] = *look;
-	while (s->nops < OPS_MOST && tag_next(&p, end, t, &text)) {
+	while (s->nops < OPS_MOST && svg_tag(&p, end, t, &text)) {
 		if (t->end) {
 			if (skip > 0) {
 				skip--;
 				continue;
 			}
 			if (at > 0) {
-				if (masked[at])
-					op_add(s, &stack[at])->kind = OP_END;
-				masked[at] = false;
+				layers_end(s, &stack[at], &layers[at]);
 				at--;
 			} else if (far != READ_ALL)
 				break;
@@ -900,29 +1060,29 @@ read_some(struct reader *r, const char *p, const char *end,
 			skip += !t->alone;
 			continue;
 		}
-		if (is(t, "linearGradient") || is(t, "radialGradient")) {
+		if (svg_is(t, "linearGradient") || svg_is(t, "radialGradient")) {
 			if (deep == 0) {
 				int n = s->nblends;
 
-				blend_read(r, t, is(t, "radialGradient"));
+				blend_read(r, t, svg_is(t, "radialGradient"));
 				blend = s->nblends > n ? &s->blend[n] : NULL;
 			}
 			if (!t->alone && at < DEEP - 1) {
 				stack[at + 1] = stack[at];
 				hidden[at + 1] = hidden[at];
-				masked[at + 1] = false;
+				layers[at + 1] = 0;
 				at++;
 			} else if (!t->alone)
 				skip = 1;
 			continue;
 		}
-		if (is(t, "stop")) {
+		if (svg_is(t, "stop")) {
 			if (blend != NULL && deep == 0)
 				stop_read(r, t, blend);
 			skip = !t->alone;
 			continue;
 		}
-		if (is(t, "style")) {
+		if (svg_is(t, "style")) {
 			const char *q = p;
 
 			if (r->css == NULL && !t->alone) {
@@ -944,18 +1104,20 @@ read_some(struct reader *r, const char *p, const char *end,
 		*l = stack[at];
 		hidden[at + 1] = hidden[at] || no_show(t);
 		look_read(r, t, l);
-		masked[at + 1] = r->begun && !hidden[at + 1] && !l->hidden &&
-		    mask_begin(r, t, l, deep);
-		if (is(t, "svg") && !r->begun) {
+		if (svg_is(t, "filter") && deep == 0)
+			effect_add(r, t, p);
+		layers[at + 1] = r->begun && !hidden[at + 1] && !l->hidden ?
+		    layers_begin(r, l, deep) : 0;
+		if (svg_is(t, "svg") && !r->begun) {
 			if (r->extra.n > 0)
 				say_all(l, r->extra);
 			static const char *const rooms[] = { "-zoom:", "-wide:",
 			    "-high:" };
 			float v[4], room[3];
 			int i;
-			struct span box = get(t, "viewBox"), keep_ratio =
-			    get(t, "preserveAspectRatio"), w = get(t, "width"),
-			    h = get(t, "height");
+			struct span box = svg_get(t, "viewBox"), keep_ratio =
+			    svg_get(t, "preserveAspectRatio"), w = svg_get(t, "width"),
+			    h = svg_get(t, "height");
 
 			r->begun = true;
 			for (i = 0; i < COUNT(room); i++)
@@ -965,7 +1127,7 @@ read_some(struct reader *r, const char *p, const char *end,
 			s->h = h.n > 0 && h.s[h.n - 1] != '%' ? size(t,
 			    "height", 0, 0) : 0;
 			r->pic->no_size = s->w <= 0 && s->h <= 0;
-			if (numbers(box, v, 4) == 4 && v[2] > 0 && v[3] > 0) {
+			if (svg_numbers(box, v, 4) == 4 && v[2] > 0 && v[3] > 0) {
 				if (s->w <= 0 && s->h > 0)
 					s->w = s->h * v[2] / v[3];
 				else if (s->h <= 0 && s->w > 0)
@@ -1001,9 +1163,13 @@ read_some(struct reader *r, const char *p, const char *end,
 		} else if (!hidden[at + 1] && !l->hidden) {
 			struct shape shape = { 0 };
 
-			if (is(t, "use"))
+			if (svg_is(t, "use"))
 				use_read(r, t, l, deep);
-			else if (is(t, "text") || is(t, "tspan")) {
+			else if (svg_is(t, "image"))
+				image_read(r, t, l);
+			else if (svg_is(t, "svg"))
+				layers[at + 1] += inner_begin(r, t, l);
+			else if (svg_is(t, "text") || svg_is(t, "tspan")) {
 				/* Up to the next tag */
 				const char *q = p, *e;
 				struct op *o;
@@ -1054,19 +1220,18 @@ read_some(struct reader *r, const char *p, const char *end,
 					shape_free(&shape);
 			}
 		}
-		if (t->alone && masked[at + 1])
-			op_add(s, l)->kind = OP_END;
+		if (t->alone)
+			layers_end(s, l, &layers[at + 1]);
 		if (!t->alone) {
 			at++;
 			if (first < 0 && far == READ_ONE)
 				first = at - 1;
 		} else if (far == READ_ONE && at == 0 && first < 0 && deep >
-		    0 && !is(t, "svg"))
+		    0 && !svg_is(t, "svg"))
 			break;
 	}
 	for (; at > 0; at--)
-		if (masked[at])
-			op_add(s, &stack[at])->kind = OP_END;
+		layers_end(s, &stack[at], &layers[at]);
 	free(t);
 }
 
@@ -1179,7 +1344,11 @@ svg_free(struct svg *s)
 	for (i = 0; i < s->nops; i++) {
 		shape_free(&s->op[i].shape);
 		free(s->op[i].text);
+		picture_free(s->op[i].pic);
 	}
+	for (i = 0; i < s->neffects; i++)
+		effect_free(s->effect[i].is);
+	free(s->effect);
 	free(s->op);
 	free(s->blend);
 	free(s);
@@ -1312,31 +1481,178 @@ op_fill(const struct svg *s, const struct op *o, struct image *im,
 	    o->look.fill_opacity, 0), 1));
 }
 
-enum { MASKS_DEEP = 4 };
+enum { LAYERS_DEEP = 8 };
 
 struct layer {
 	uint32_t *under, *mask, *part;
 	bool by_alpha;
+	const struct op *effect;
 };
+
+/* A picture, wherever m puts it */
+static void
+op_image(const struct op *o, struct image *im, const float *m, uint32_t color)
+{
+	float det = m[0] * m[3] - m[1] * m[2], x0 = 1e9f, y0 = 1e9f, x1 =
+	    -1e9f, y1 = -1e9f, much = fminf(fmaxf(o->look.opacity, 0), 1);
+	float wide = o->w * hypotf(m[0], m[1]), high = o->h * hypotf(m[2],
+	    m[3]);
+	const uint32_t *px;
+	int w, h, i, x, y, xa, xb, ya, yb;
+
+	if (!isfinite(det) || fabsf(det) < 1e-12f || !(wide > 0) || !(high >
+	    0) || !isfinite(wide) || !isfinite(high))
+		return;
+	/* As large as it'll be, but not more than makes sense */
+	w = (int)fminf(fmaxf(roundf(wide), 1), fmaxf((float)im->w,
+	    (float)o->pic->w) * 2);
+	h = (int)fminf(fmaxf(roundf(high), 1), fmaxf((float)im->h,
+	    (float)o->pic->h) * 2);
+	if ((int64_t)w * h > 40000000 || (px = picture_at(o->pic, 0, w, h,
+	    color)) == NULL)
+		return;
+	for (i = 0; i < 4; i++) {
+		const struct corner *c = &o->shape.p[i];
+		float a = m[0] * c->x + m[2] * c->y + m[4], b = m[1] * c->x +
+		    m[3] * c->y + m[5];
+
+		x0 = fminf(x0, a);
+		x1 = fmaxf(x1, a);
+		y0 = fminf(y0, b);
+		y1 = fmaxf(y1, b);
+	}
+	xa = (int)fminf(fmaxf(x0, 0), (float)im->w);
+	xb = (int)fminf(fmaxf(ceilf(x1), 0), (float)im->w);
+	ya = (int)fminf(fmaxf(y0, 0), (float)im->h);
+	yb = (int)fminf(fmaxf(ceilf(y1), 0), (float)im->h);
+	for (y = ya; y < yb; y++) {
+		uint32_t *to = im->px + (size_t)y * (size_t)im->stride;
+
+		for (x = xa; x < xb; x++) {
+			float a = (float)x + 0.5f - m[4], b = (float)y + 0.5f -
+			    m[5], u = ((m[3] * a - m[2] * b) / det - o->x) /
+			    o->w * (float)w, v = ((m[0] * b - m[1] * a) / det -
+			    o->y) / o->h * (float)h;
+
+			if (u < 0 || v < 0 || u >= (float)w || v >= (float)h)
+				continue;
+			to[x] = over(to[x], px[(size_t)v * (size_t)w +
+			    (size_t)u], (uint32_t)(much * 255 + 0.5f));
+		}
+	}
+}
+
+/* How large what's from here to its end is, in the units of o */
+static void
+layer_box(const struct op *o, const struct op *end, float *box)
+{
+	const float *m = o->look.m;
+	float det = m[0] * m[3] - m[1] * m[2], r[4] = { 1e9f, 1e9f, -1e9f,
+	    -1e9f }, back[6];
+	const struct op *q;
+	int deep = 0, hide = 0, i;
+
+	memset(box, 0, sizeof(*box) * 4);
+	if (!isfinite(det) || fabsf(det) < 1e-12f)
+		return;
+	back[0] = m[3] / det;
+	back[1] = -m[1] / det;
+	back[2] = -m[2] / det;
+	back[3] = m[0] / det;
+	back[4] = -(back[0] * m[4] + back[2] * m[5]);
+	back[5] = -(back[1] * m[4] + back[3] * m[5]);
+	for (q = o + 1; q < end; q++) {
+		float k[6];
+
+		if (q->kind == OP_END && --deep < 0)
+			break;
+		deep += q->kind == OP_MASK || q->kind == OP_CLIP || q->kind ==
+		    OP_EFFECT;
+		/* What hides parts of it doesn't count. */
+		hide += q->kind == OP_MASK || q->kind == OP_CLIP;
+		hide -= q->kind == OP_MASKED;
+		if (q->kind != OP_DRAW || hide > 0)
+			continue;
+		times(back, q->look.m, k);
+		if (q->text != NULL) {
+			struct style st = { .font_size = q->look.font_size,
+			    .bold = q->look.bold, .mono = q->look.mono };
+			float w = font_width(q->text, (int)strlen(q->text),
+			    &st), x = q->x - (q->look.anchor == 'm' ? w / 2 :
+			    q->look.anchor == 'e' ? w : 0);
+
+			for (i = 0; i < 4; i++) {
+				float a = x + (i & 1 ? w : 0), b = q->y +
+				    q->look.font_size * (i & 2 ? 0.3f : -0.9f),
+				    c = k[0] * a + k[2] * b + k[4], d = k[1] *
+				    a + k[3] * b + k[5];
+
+				r[0] = fminf(r[0], c);
+				r[1] = fminf(r[1], d);
+				r[2] = fmaxf(r[2], c);
+				r[3] = fmaxf(r[3], d);
+			}
+			continue;
+		}
+		for (i = 0; i < q->shape.n; i++) {
+			const struct corner *p = &q->shape.p[i];
+			float c = k[0] * p->x + k[2] * p->y + k[4], d = k[1] *
+			    p->x + k[3] * p->y + k[5];
+
+			r[0] = fminf(r[0], c);
+			r[1] = fminf(r[1], d);
+			r[2] = fmaxf(r[2], c);
+			r[3] = fmaxf(r[3], d);
+		}
+	}
+	if (r[2] < r[0])
+		return;
+	box[0] = r[0];
+	box[1] = r[1];
+	box[2] = r[2] - r[0];
+	box[3] = r[3] - r[1];
+}
+
+static void
+layer_effect(const struct svg *s, const struct op *o, struct image *im,
+    const float *fit, uint32_t color)
+{
+	float m[6], box[4];
+	int i;
+
+	for (i = 0; i < s->neffects && strcmp(s->effect[i].id, o->text) != 0;
+	    i++)
+		;
+	if (i == s->neffects)
+		return;
+	layer_box(o, s->op + s->nops, box);
+	times(fit, o->look.m, m);
+	effect_run(s->effect[i].is, im->px, im->w, im->h, m, box,
+	    o->look.has_color ? o->look.color : color);
+}
 
 /* Begin a mask, go on to what's masked, or put it together. */
 static void
-mask_step(const struct op *o, struct image *im, struct layer *lay, int *nlays,
-    const struct op *all, int n, int *at)
+layer_step(const struct svg *s, int *at, struct image *im, struct layer *lay,
+    int *nlays, const float *fit, uint32_t color)
 {
+	const struct op *all = s->op, *o = &all[*at];
+	int n = s->nops;
 	size_t size = (size_t)im->w * (size_t)im->h, i;
 	struct layer *l;
 
 	switch (o->kind) {
 	case OP_MASK:
 	case OP_CLIP:
-		if (*nlays == MASKS_DEEP) {
+	case OP_EFFECT:
+		if (*nlays == LAYERS_DEEP) {
 			/* Too deep: without the mask, and its end */
 			int deep = 0;
 
 			for (; *at < n; ++*at) {
 				deep += all[*at].kind == OP_MASK || all[*at]
-				    .kind == OP_CLIP;
+				    .kind == OP_CLIP || all[*at].kind ==
+				    OP_EFFECT;
 				if (all[*at].kind == OP_END && --deep == 0)
 					break;
 			}
@@ -1345,9 +1661,12 @@ mask_step(const struct op *o, struct image *im, struct layer *lay, int *nlays,
 		l = &lay[(*nlays)++];
 		l->under = im->px;
 		l->by_alpha = o->by_alpha;
-		l->mask = xcalloc(size, 4);
-		l->part = NULL;
-		im->px = l->mask;
+		l->mask = l->part = NULL;
+		l->effect = o->kind == OP_EFFECT ? o : NULL;
+		if (l->effect != NULL)
+			im->px = l->part = xcalloc(size, 4);
+		else
+			im->px = l->mask = xcalloc(size, 4);
 		break;
 	case OP_MASKED:
 		if (*nlays == 0)
@@ -1360,9 +1679,12 @@ mask_step(const struct op *o, struct image *im, struct layer *lay, int *nlays,
 		if (*nlays == 0)
 			break;
 		l = &lay[--*nlays];
+		if (l->effect != NULL)
+			layer_effect(s, l->effect, im, fit, color);
 		im->px = l->under;
 		for (i = 0; l->part != NULL && i < size; i++) {
-			uint32_t c = l->mask[i], v = c >> 24;
+			uint32_t c = l->mask != NULL ? l->mask[i] : 0xffffffff,
+			    v = c >> 24;
 
 			if (l->part[i] == 0 || v == 0)
 				continue;
@@ -1397,7 +1719,7 @@ svg_draw(struct svg *s, uint32_t *px, int w, int h, uint32_t color)
 {
 	struct image im = { px, w, h, w };
 	float fit[6] = { 1, 0, 0, 1, 0, 0 }, m[6];
-	struct layer lay[MASKS_DEEP];
+	struct layer lay[LAYERS_DEEP];
 	int i, nlays = 0;
 
 	fit[0] = (float)w / s->w;
@@ -1416,10 +1738,14 @@ svg_draw(struct svg *s, uint32_t *px, int w, int h, uint32_t color)
 		const struct look *l = &o->look;
 
 		if (o->kind != OP_DRAW) {
-			mask_step(o, &im, lay, &nlays, s->op, s->nops, &i);
+			layer_step(s, &i, &im, lay, &nlays, fit, color);
 			continue;
 		}
 		times(fit, l->m, m);
+		if (o->pic != NULL) {
+			op_image(o, &im, m, color);
+			continue;
+		}
 		if (o->text != NULL) {
 			float by = sqrtf(fabsf(m[0] * m[3] - m[1] * m[2])),
 			    x = m[0] * o->x + m[2] * o->y + m[4], y = m[1] *

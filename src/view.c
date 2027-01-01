@@ -79,6 +79,9 @@ static struct {
 	} glide;
 	bool on_bar;			/* the scroll bar of a frame is held */
 	float grab;			/* and where */
+	struct node *bar_of;		/* the same for a part of the page */
+	bool bar_aside;
+	int bar_doc;
 
 	/* What was typed to sign in, until it's clear that it was sent */
 	char *login_name, *login_word;	/* the word can be NULL */
@@ -581,7 +584,8 @@ hover(int x, int y)
 	link = n != NULL ? page_link(me.p, n) : NULL;
 	words = link == NULL && t != NULL && (t->kind == ITEM_TEXT ||
 	    is_text(t->box->node));
-	if (n != NULL && words && node_up(n, TAG_button) != NULL)
+	if (n != NULL && words && (node_up(n, TAG_button) != NULL || (t->piece
+	    != NULL && t->piece->box->style->choose == W_none)))
 		words = false;
 	over_tell(link, words);
 }
@@ -652,6 +656,8 @@ glide(struct node *n, bool aside, float by, float most)
 	float at = glide_at(n, aside), to = roundf(fminf(fmaxf((goes ? g->to :
 	    at) + by, 0), fmaxf(most, 0)));
 
+	to = page_snap(me.p, n, aside, goes ? g->to : at, to);
+	me.p->going.on = false;
 	if (to == at && !goes)
 		return false;
 	if (me.dump >= 0 || about.jumps) {
@@ -1150,7 +1156,7 @@ use(struct node *at, bool tab)
 		}
 		if (n->tag == TAG_summary && n->parent != NULL &&
 		    n->parent->tag == TAG_details) {
-			n->parent->open = !n->parent->open;
+			page_details(p, n->parent, !n->parent->open);
 			p->need_style = true;
 			p->later = 0;
 			return true;
@@ -1770,6 +1776,12 @@ press(const struct bde_event *e)
 		return;
 	}
 	s = page_sight(p);
+	/* user-select: none */
+	if ((t = item_at(e->x, e->y)) != NULL && (t->piece != NULL ?
+	    t->piece->box : t->box)->style->choose == W_none) {
+		p->selected = false;
+		return;
+	}
 	if (paint_spot(&s, (float)e->x, (float)e->y,
 	    &p->sel_a)) {
 		p->sel_b = p->sel_a;
@@ -1936,8 +1948,13 @@ wheel(const struct bde_event *e)
 		at = aside ? &n->scroll_x : &n->scroll_y;
 		most = aside ? b->full_w - b->w : b->full_h - b->h;
 		if (most < 1 || (by < 0 && *at <= 0) || (by > 0 && *at >= most -
-		    0.5f))
+		    0.5f)) {
+			/* What's around it may not be meant to move then. */
+			if (most >= 1 && (aside ? st->over_x : st->over_y) !=
+			    W_auto)
+				return;
 			continue;
+		}
 		glide(n, aside, by, most);
 		return;
 	}
@@ -1989,12 +2006,69 @@ bar_draw(struct image *im)
 	}
 }
 
+/* The same for something in the page that scrolls */
+static bool
+bar_inside(int what, const struct bde_event *e)
+{
+	struct page *p = me.p;
+	struct node *n = me.bar_of;
+	struct box *b;
+	float r[4], x, y, at, room, most;
+	bool aside = me.bar_aside, fixed;
+	struct sight s;
+
+	if (p->doc == NULL || p->layout == NULL || me.bar_doc != p->doc_id)
+		n = NULL;
+	if (what == MOUSE_DOWN && e->button == 1) {
+		s = page_sight(p);
+		b = paint_bar(&s, (float)e->x, (float)e->y, &aside);
+		n = b != NULL ? b->node : NULL;
+		me.grab = -1;
+	}
+	me.bar_of = NULL;
+	if (n == NULL || n->box == NULL || !layout_bar(n->box, aside, r) ||
+	    !layout_seen(n, &x, &y, &fixed))
+		return false;
+	b = n->box;
+	at = aside ? (float)e->x - x - r[0] : (float)e->y - y - r[1];
+	if (!fixed)
+		at += aside ? p->x : p->y;
+	most = aside ? b->full_w - b->w : b->full_h - b->h;
+	room = aside ? b->w - b->border[LEFT] - b->border[RIGHT] - 4 - r[2] :
+	    b->h - b->border[TOP] - b->border[BOTTOM] - 4 - r[3];
+	if (what == MOUSE_DOWN) {
+		float high = aside ? r[2] : r[3], size = aside ? b->w : b->h;
+
+		if (at < 0 || at > high)
+			glide(n, aside, (at < 0 ? -size : size) * 0.9f, most);
+		else
+			me.grab = at;
+	} else if (what == MOUSE_MOVE && me.grab >= 0 && room > 0) {
+		float to = (aside ? n->scroll_x : n->scroll_y) + (at -
+		    me.grab) * most / room;
+
+		page_scroll_in(p, n, aside ? to : n->scroll_x, aside ?
+		    n->scroll_y : to);
+	}
+	if (what != MOUSE_UP) {
+		me.bar_of = n;
+		me.bar_aside = aside;
+		me.bar_doc = p->doc_id;
+	} else if (me.grab >= 0)
+		page_go(p, n, n->scroll_x, n->scroll_y, 0);
+	return true;
+}
+
 /* True if that was for the bar. */
 static bool
 bar_mouse(int what, const struct bde_event *e)
 {
 	struct page *p = me.p;
 	float at, high, h = (float)me.h;
+
+	if (!me.on_bar && (what == MOUSE_DOWN || me.bar_of != NULL) &&
+	    bar_inside(what, e))
+		return true;
 
 	if (!bar_place(&at, &high)) {
 		me.on_bar = false;
@@ -2737,6 +2811,7 @@ work(void)
 	if (p->doc == NULL)
 		return 0;
 	glide_on(now);
+	page_goes(p, now);
 	if (me.shown) {
 		if (page_ready(p, now)) {
 			me.dirty = true;
@@ -2838,6 +2913,8 @@ work(void)
 		when = sooner(when, p->next);
 	if (me.glide.on)
 		when = sooner(when, me.glide.then + 10);
+	if (p->going.on)
+		when = sooner(when, p->going.then + 10);
 	if (me.focus_doc != p->doc_id)
 		autofocus();
 	when = sooner(when, login_look(now_ms()));

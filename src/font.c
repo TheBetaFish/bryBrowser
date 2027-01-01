@@ -360,6 +360,14 @@ font_high(const struct style *st, float *up, float *down, float *gap)
 
 /* ---- Both ---- */
 
+/* word-spacing */
+static float
+word_gap(const struct style *st, uint32_t ch)
+{
+	return (ch == ' ' || ch == 0xa0) && st->word_gap.word == W_length ?
+	    st->word_gap.px + st->word_gap.pct / 100 * st->font_size : 0;
+}
+
 float
 font_width(const char *s, int n, const struct style *st)
 {
@@ -377,7 +385,7 @@ font_width(const char *s, int n, const struct style *st)
 		    st->faces != NULL ? 0 : char_width(ch, size, style);
 
 		if (one > 0)
-			w += one + more;
+			w += one + more + word_gap(st, ch);
 	}
 	return w;
 }
@@ -450,8 +458,8 @@ upright(struct image *im, float x, float y, const char *s, int n,
 				break;
 			}
 			buf_utf8(&b, d);
-			w += one + more;
-			if (more != 0)
+			w += one + more + word_gap(st, ch);
+			if (more != 0 || word_gap(st, ch) != 0)
 				break;
 		}
 		if (b.n > 0 && x < (float)im->w)
@@ -550,7 +558,8 @@ font_draw(struct image *im, float x, float y, const char *s, int n,
 			x += font_width(run, (int)(was - run), st);
 		}
 		page_draw_one(im, &g, size, x, y, color);
-		x += typeface_wide(g.font, g.glyph) * size + more;
+		x += typeface_wide(g.font, g.glyph) * size + more +
+		    word_gap(st, ch);
 		run = p;
 	}
 	if (end > run)

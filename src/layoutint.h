@@ -10,6 +10,10 @@
 struct side {
 	float x0, x1, y0, y1;		/* with the margins */
 	bool left;
+	const float *shape;		/* text goes around this: x, y, x, y..
+					 * from x0, y0 on */
+	int nshape;
+	float around;			/* and this far from it */
 };
 
 struct flow {
@@ -25,6 +29,10 @@ struct place {				/* where layout is at */
 	bool tight;			/* as the page's kind wants it */
 	struct box **late;		/* placed when all else is done */
 	int nlate, late_room;
+	struct box **anchor;		/* those with a name, in order */
+	int nanchors;			/* -1 before anyone asked */
+	struct box *root;
+	float scroll_x, scroll_y;	/* of the page */
 };
 
 struct box *boxes_make(struct doc *d, struct arena *a, size_fn size);
@@ -54,6 +62,12 @@ float box_size_h(const struct box *b, struct len l, float space_h);
 float box_limit_w(struct place *p, struct box *b, float w, float space_w);
 float box_limit_h(const struct box *b, float h, float space_h);
 
+float blocks_layout(struct place *p, struct box *b, float w, float h,
+    struct flow *flow, float x, float y);
+bool columns_has(const struct box *b);
+float columns_layout(struct place *p, struct box *b, float w, float h);
+/* From what one column wants to what all of them do */
+void columns_measure_in(const struct box *b, float *least, float *most);
 float lines_layout(struct place *p, struct box *b, float w, struct flow *flow,
     float x, float y);
 void lines_measure(struct place *p, struct box *b, float *least, float *most);

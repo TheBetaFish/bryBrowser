@@ -18,6 +18,7 @@ struct picture {
 	struct svg *svg;	/* drawn at the size that's needed */
 	bool no_size;		/* an SVG that doesn't say how big it is */
 	uint64_t id;		/* from seen.c: addresses can come again */
+	bool scaled_crisp;
 	bool film;		/* it's another one soon, so it has to be
 				 * scaled fast; and nothing shines through */
 	/* The last one that was scaled */
@@ -32,6 +33,7 @@ struct picture *picture_decode(const uint8_t *data, size_t n);
 void picture_free(struct picture *p);
 /* A frame at another size. It belongs to the picture. The color is what an SVG
  * calls currentColor. */
+extern bool picture_crisp;		/* large pixels stay square */
 const uint32_t *picture_at(struct picture *p, int frame, int w, int h,
     uint32_t color);
 

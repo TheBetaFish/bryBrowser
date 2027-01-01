@@ -1334,17 +1334,30 @@ class Element extends Node {
 	scrollTo(x, y) {
 		if (typeof x === 'object')
 			$.scroll(this, x?.left ?? this.scrollLeft, x?.top ??
-				this.scrollTop);
+				this.scrollTop, text(x?.behavior ?? 'auto'));
 		else
 			$.scroll(this, x, y);
 	}
 	scrollBy(x, y) {
+		let how = 'auto';
+
 		if (typeof x === 'object')
-			[x, y] = [x?.left ?? 0, x?.top ?? 0];
-		$.scroll(this, this.scrollLeft + x, this.scrollTop + y);
+			[x, y, how] = [x?.left ?? 0, x?.top ?? 0, text(
+				x?.behavior ?? 'auto')];
+		$.scroll(this, this.scrollLeft + +x, this.scrollTop + +y, how);
 	}
-	scrollIntoView() { if (this.isConnected) $.show(this); }
-	scrollIntoViewIfNeeded() { this.scrollIntoView(); }
+	scrollIntoView(how) {
+		const o = typeof how === 'object' && how !== null ? how : {};
+		const block = how === false ? 'end' : o.block ?? 'start';
+
+		if (this.isConnected)
+			$.show(this, text(block), text(o.inline ?? 'nearest'),
+				text(o.behavior ?? 'auto'));
+	}
+	scrollIntoViewIfNeeded() {
+		if (this.isConnected)
+			$.show(this, 'if', 'nearest', 'auto');
+	}
 	attachShadow(how) {
 		if (how === null || typeof how !== 'object' || (how.mode !==
 			'open' && how.mode !== 'closed'))
@@ -2277,8 +2290,23 @@ element('HTMLSlotElement', 'slot', HTMLElement, {
 	get name() { return this.getAttribute('name') ?? ''; },
 	set name(v) { this.setAttribute('name', v); },
 });
-const Details = element('HTMLDetailsElement', 'details');
-boolean(Details, 'open');
+const Details = element('HTMLDetailsElement', 'details', HTMLElement, {
+	get open() { return this.hasAttribute('open'); },
+	set open(v) {
+		v = !!v;
+		if (v === this.open)
+			return;
+		/* Of those with the same name, only one is open. */
+		const all = v && this.name ? [...this.getRootNode()
+			.querySelectorAll('details[open]')].filter(d => d !==
+			this && d.name === this.name) : [];
+		this.toggleAttribute('open', v);
+		for (const d of [...all, this])
+			later(() => dispatch(d, new ToggleEvent('toggle', {
+				oldState: d.open ? 'closed' : 'open',
+				newState: d.open ? 'open' : 'closed' }), true));
+	},
+});
 string(Details, 'name');
 const Dialog = element('HTMLDialogElement', 'dialog', HTMLElement, {
 	get returnValue() { return this[KEEP]?.value ?? ''; },
@@ -5080,12 +5108,8 @@ function press(el, e, trusted, checked) {
 	}
 	if (f.localName === 'summary') {
 		const d = f.parentElement;
-		if (d?.localName === 'details') {
+		if (d?.localName === 'details')
 			d.open = !d.open;
-			later(() => dispatch(d, new ToggleEvent('toggle', {
-				oldState: d.open ? 'closed' : 'open',
-				newState: d.open ? 'open' : 'closed' }), true));
-		}
 		return false;
 	}
 	if (/^(a|area)$/.test(f.localName) && !trusted)
@@ -5672,12 +5696,7 @@ const CSS = {
 	supports(a, b) {
 		if (b !== undefined)
 			return $.supports(a, b);
-		const parts = text(a).split(/\)\s+and\s+\(/);
-		return parts.every(p => {
-			const m = /^\s*\(?\s*([-\w]+)\s*:\s*([^]*?)\)?\s*$/
-				.exec(p);
-			return !!m && $.supports(m[1], m[2]);
-		});
+		return $.supports(text(a));
 	},
 	px: v => `${v}px`, rem: v => `${v}rem`, percent: v => `${v}%`,
 };
@@ -13237,17 +13256,22 @@ const functions = {
 	},
 	getSelection() { return selection; },
 	scrollTo(x, y) {
+		let how = 'auto';
+
 		if (typeof x === 'object')
-			[x, y] = [x?.left ?? window.scrollX, x?.top ??
-				window.scrollY];
-		$.scroll(null, x, y);
+			[x, y, how] = [x?.left ?? window.scrollX, x?.top ??
+				window.scrollY, text(x?.behavior ?? 'auto')];
+		$.scroll(null, x, y, how);
 	},
 	scroll(x, y) { functions.scrollTo(x, y); },
 	scrollBy(x, y) {
+		let how = 'auto';
+
 		if (typeof x === 'object')
-			[x, y] = [x?.left ?? 0, x?.top ?? 0];
+			[x, y, how] = [x?.left ?? 0, x?.top ?? 0, text(
+				x?.behavior ?? 'auto')];
 		const w = $.window(true);
-		$.scroll(null, w[2] + +x, w[3] + +y);
+		$.scroll(null, w[2] + +x, w[3] + +y, how);
 	},
 	alert(s = '') { $.ask(0, text(s), ''); },
 	confirm(s = '') { return $.ask(1, text(s), '') !== null; },

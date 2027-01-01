@@ -17,6 +17,7 @@ struct found {
 	int n;
 	uint32_t weight;
 	int layer, order;
+	int near;		/* how far away the root of its @scope is */
 	char pseudo;
 	const char *base;
 };
@@ -70,7 +71,11 @@ uint64_t sheet_id(const struct sheet *s);	/* no two have the same */
 int finder_find(const struct finder *f, const struct doc *d,
     bool (*visited)(const char *), const struct crowd *around,
     const struct node *n, const struct node *host, char way,
-    struct found *out, int room);
+    bool starting, struct found *out, int room);
+bool finder_starts(const struct finder *f);
+
+/* What a variable stands for there, or NULL */
+const char *css_var(const struct style *st, const char *name);
 
 const char *css_scan(const char *p, const char *end, const char *stop);
 struct decl *css_inline(const char *text, struct arena *a, int *n);

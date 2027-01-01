@@ -372,6 +372,9 @@ rect(struct image *im, float x, float y, float w, float h, uint32_t color)
 	    (int)whole(h), color);
 }
 
+/* ::placeholder */
+const struct style *edit_hint;
+
 void
 edit_draw(struct image *im, const struct edit *e, float x, float y, float w,
     float h, const struct style *st, uint32_t color, uint32_t chosen,
@@ -385,6 +388,7 @@ edit_draw(struct image *im, const struct edit *e, float x, float y, float w,
 	float line = row_height(st), top, base;
 	size_t from = 0, end, next, a, b;
 	bool last = false;
+	uint32_t mark = st->caret != 0 ? st->caret : color;
 
 	if (x1 <= x0 || y1 <= y0)
 		goto out;
@@ -397,12 +401,12 @@ edit_draw(struct image *im, const struct edit *e, float x, float y, float w,
 	if (!e->lines)
 		x -= e->scroll;
 	if (e->text.n == 0 && hint != NULL)
-		font_draw(&part, x, top + base, hint, (int)strlen(hint), st,
-		    hint_color);
+		font_draw(&part, x, top + base, hint, (int)strlen(hint),
+		    edit_hint != NULL ? edit_hint : st, hint_color);
 	a = low(&m);
 	b = high(&m);
 	if (m.text.n == 0 && cursor)
-		rect(&part, x, top + 1, 1, line - 2, color);
+		rect(&part, x, top + 1, 1, line - 2, mark);
 	while (m.text.n > 0 && !last && top < (float)part.h) {
 		end = row_end(&m, from, w, st, &next);
 		last = next >= m.text.n;
@@ -421,9 +425,9 @@ edit_draw(struct image *im, const struct edit *e, float x, float y, float w,
 		    end)))
 			rect(&part, x + font_width(m.text.p + from, (int)((m.at
 			    < end ? m.at : end) - from), st), top + 1, 1, line -
-			    2, color);
+			    2, mark);
 		else if (cursor && last && next > end)
-			rect(&part, x, top + line + 1, 1, line - 2, color);
+			rect(&part, x, top + line + 1, 1, line - 2, mark);
 		top += line;
 		from = next;
 	}
@@ -648,6 +652,19 @@ bool
 css_checked(const struct node *n)
 {
 	return n->field != NULL && n->field->checked;
+}
+
+const char *
+css_entered(const struct node *n)
+{
+	if (n->field != NULL && n->tag != TAG_select)
+		return n->field->edit.text.p;
+	if (n->tag == TAG_select)
+		return n->field != NULL && n->field->option != NULL &&
+		    node_attr(n->field->option, "value") != NULL ? node_attr(
+		    n->field->option, "value") : "1";
+	return n->tag == TAG_textarea ? (n->first != NULL ? n->first->text :
+	    NULL) : node_attr(n, "value");
 }
 
 bool
@@ -885,10 +902,48 @@ thing_size(struct node *n, const struct style *st, float *w, float *h,
 		*h *= thing_zoom;
 		return true;
 	case TAG_textarea:
-		*w = 180 * thing_zoom;
-		*h = line * 2;
+		if (st->field_size == W_content) {
+			struct field *f = field_get(n);
+			const char *s = f->edit.text.p, *end = s +
+			    f->edit.text.n;
+			const char *hint = node_attr(n, "placeholder");
+
+			if (f->edit.text.n == 0 && hint != NULL) {
+				s = hint;
+				end = s + strlen(s);
+			}
+			for (*h = line; s != NULL && s < end; s++) {
+				const char *to = memchr(s, '\n', (size_t)(end -
+				    s));
+
+				to = to != NULL ? to : end;
+				*w = fmaxf(*w, font_width(s, (int)(to - s),
+				    st));
+				*h += to < end ? line : 0;
+				s = to;
+			}
+			*w += 2;
+			return true;
+		}
+		v = node_attr(n, "cols");
+		k = v != NULL ? atoi(v) : 20;
+		*w = (float)(k < 1 ? 20 : k > 400 ? 400 : k) * st->font_size *
+		    0.6f;
+		v = node_attr(n, "rows");
+		k = v != NULL ? atoi(v) : 2;
+		*h = (float)(k < 1 ? 2 : k > 200 ? 200 : k) * line;
 		return true;
 	case TAG_select:
+		if (st->field_size == W_content) {
+			char *t = options_text(n);
+
+			*w = font_width(t, (int)strlen(t), st) + (
+			    st->appearance == W_none ? 0 : st->font_size *
+			    1.4f);
+			*h = line;
+			free(t);
+			return true;
+		}
 		k = 0;
 		for (o = option_next(n, NULL); o != NULL && k < 3000; o =
 		    option_next(n, o), k++) {
@@ -942,6 +997,19 @@ thing_size(struct node *n, const struct style *st, float *w, float *h,
 		*h = 22 * thing_zoom;
 		return true;
 	default:
+		if (st->field_size == W_content) {
+			struct field *f = field_get(n);
+			const char *hint = node_attr(n, "placeholder");
+
+			*h = line;
+			if (f->edit.text.n > 0)
+				*w = font_width(f->edit.text.p, (int)
+				    f->edit.text.n, st);
+			else if (hint != NULL)
+				*w = font_width(hint, (int)strlen(hint), st);
+			*w += 2;	/* for the cursor */
+			return true;
+		}
 		v = node_attr(n, "size");
 		k = v != NULL ? atoi(v) : 20;
 		k = k < 1 ? 20 : k > 500 ? 500 : k;

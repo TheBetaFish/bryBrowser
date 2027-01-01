@@ -35,6 +35,16 @@ struct grid {
 	int used_rows;
 };
 
+/* grid-template-columns: subgrid. It has the ones of the grid that it's in. */
+static bool
+is_sub(const struct box *b, bool rows)
+{
+	const char *said = rows ? b->style->grid_rows : b->style->grid_columns;
+
+	return b->kind == BOX_GRID && said != NULL && starts(said,
+	    "subgrid") && b->parent != NULL && b->parent->kind == BOX_GRID;
+}
+
 static float
 gap_of(struct len l, float w)
 {
@@ -311,7 +321,48 @@ take(struct grid *g, struct cell *c)
 		g->rows = c->y + c->h;
 }
 
+/* Those that come after what's said: grid-auto-rows */
+static void
+more_tracks(const struct style *st, const char *said, float space,
+    struct track *t, int from, int n)
+{
+	struct track some[TRACKS];
+	int i, many = 0;
+
+	if (said != NULL && from < n)
+		many = tracks_read(st, (struct span){ said, strlen(said) },
+		    space, 0, some, 0, NULL);
+	for (i = from; i < n; i++)
+		t[i] = many > 0 ? some[(i - from) % many] : (struct track){
+		    .least = -1, .most = -1 };
+}
+
+/* Its columns or rows are the ones around it: as large as those are, or as
+ * they'd be for what's in it if that isn't known yet */
+static int
+lend(const struct box *b, bool rows, struct track *t)
+{
+	int i, n = b->nlent[rows] < 1 ? 1 : b->nlent[rows];
+	const float *edge = b->padding, *line = b->border;
+	float start = rows ? edge[TOP] + line[TOP] + b->margin[TOP] :
+	    edge[LEFT] + line[LEFT] + b->margin[LEFT], end = rows ?
+	    edge[BOTTOM] + line[BOTTOM] + b->margin[BOTTOM] : edge[RIGHT] +
+	    line[RIGHT] + b->margin[RIGHT];
+
+	for (i = 0; i < n; i++) {
+		t[i] = (struct track){ .least = -1, .most = -1 };
+		if (b->lent[rows] == NULL)
+			continue;
+		t[i].least = b->lent[rows][i] - (i == 0 ? start : 0) -
+		    (i == n - 1 ? end : 0);
+		t[i].least = t[i].most = fmaxf(t[i].least, 0);
+	}
+	return n;
+}
+
 /* Read what the grid is and give everything a place. */
+static void grid_free(struct grid *g);
+
 static struct grid *
 grid_new(struct place *p, struct box *b, float w, float h, bool late)
 {
@@ -323,11 +374,15 @@ grid_new(struct place *p, struct box *b, float w, float h, bool late)
 	    W_dense;
 
 	g->areas = areas_apart(p, st->grid_areas);
-	if (st->grid_columns != NULL)
+	if (is_sub(b, false))
+		g->cols = lend(b, false, g->col);
+	else if (st->grid_columns != NULL)
 		g->cols = tracks_read(st, (struct span){ st->grid_columns,
 		    strlen(st->grid_columns) }, w, gap_of(st->gap_column, w),
 		    g->col, 0, &g->fits);
-	if (st->grid_rows != NULL)
+	if (is_sub(b, true))
+		g->rows = lend(b, true, g->row);
+	else if (st->grid_rows != NULL)
 		g->rows = tracks_read(st, (struct span){ st->grid_rows,
 		    strlen(st->grid_rows) }, h, gap_of(st->gap_row, h > 0 ? h :
 		    0), g->row, 0, NULL);
@@ -460,10 +515,14 @@ grid_new(struct place *p, struct box *b, float w, float h, bool late)
 				c->h = TRACKS - c->y;
 		}
 	}
-	for (i = g->said_cols; i < g->cols; i++)
-		g->col[i] = (struct track){ .least = -1, .most = -1 };
-	for (i = g->said_rows; i < g->rows; i++)
-		g->row[i] = (struct track){ .least = -1, .most = -1 };
+	more_tracks(st, st->auto_columns, w, g->col, g->said_cols, g->cols);
+	more_tracks(st, st->auto_rows, h, g->row, g->said_rows, g->rows);
+	for (i = 0; i < g->ncells; i++) {
+		struct cell *c = &g->cell[i];
+
+		c->b->nlent[0] = c->w;
+		c->b->nlent[1] = c->h;
+	}
 	return g;
 }
 
@@ -602,6 +661,32 @@ columns_measure(struct place *p, struct grid *g, float gap)
 
 			if (c->w != wide)
 				continue;
+			if (is_sub(c->b, false)) {
+				/* What's in it makes ours wider. */
+				struct grid *in;
+				float edge;
+				int k;
+
+				box_edges(c->b, 0);
+				in = grid_new(p, c->b, -1, -1, false);
+				columns_measure(p, in, gap);
+				for (k = 0; k < c->w && k < in->cols; k++) {
+					edge = (k == 0 ? c->b->margin[LEFT] +
+					    c->b->border[LEFT] +
+					    c->b->padding[LEFT] : 0) + (k ==
+					    c->w - 1 ? c->b->margin[RIGHT] +
+					    c->b->border[RIGHT] +
+					    c->b->padding[RIGHT] : 0);
+					widen(&g->col[c->x + k], 1,
+					    in->col[k].size + edge, gap,
+					    false);
+					widen(&g->col[c->x + k], 1, fmaxf(
+					    in->col[k].limit, in->col[k].size)
+					    + edge, gap, true);
+				}
+				grid_free(in);
+				continue;
+			}
 			box_measure(p, c->b, &lo, &hi);
 			widen(&g->col[c->x], c->w, lo, gap, false);
 			widen(&g->col[c->x], c->w, g->col[c->x].max_words ?
@@ -661,13 +746,68 @@ tracks_place(struct track *t, int n, float space, float gap, enum word how)
 	return fmaxf(sum, 0);
 }
 
+/* Tell the grids in this one how large their columns or rows are. */
+static void
+lend_out(struct place *p, struct grid *g, bool rows)
+{
+	struct track *t = rows ? g->row : g->col;
+	float *all = NULL;
+	int i, n = rows ? g->rows : g->cols;
+
+	for (i = 0; i < g->ncells; i++) {
+		struct cell *c = &g->cell[i];
+
+		if (!is_sub(c->b, rows))
+			continue;
+		if (all == NULL) {
+			int k;
+
+			all = arena_get(p->a, sizeof(*all) * (size_t)(n + 1));
+			for (k = 0; k < n; k++)
+				all[k] = t[k].size;
+		}
+		c->b->lent[rows] = all + (rows ? c->y : c->x);
+	}
+}
+
+/* Scripts can ask how large they are. */
+static void
+tracks_keep(struct place *p, const struct grid *g, struct box *b, bool rows)
+{
+	const struct track *t = rows ? g->row : g->col;
+	int n = rows ? g->rows : g->cols, i;
+
+	if (n > b->tracks_room[rows]) {
+		b->tracks[rows] = arena_get(p->a, sizeof(float) * (size_t)n);
+		b->tracks_room[rows] = n;
+	}
+	b->ntracks[rows] = n;
+	for (i = 0; i < n; i++)
+		b->tracks[rows][i] = t[i].size;
+}
+
+/* The gap of the grid around it, unless it has its own */
+static float
+sub_gap(const struct box *b, bool rows, float w)
+{
+	const struct len *l = rows ? &b->style->gap_row :
+	    &b->style->gap_column;
+
+	while (is_sub(b, rows) && !len_is(*l)) {
+		b = b->parent;
+		l = rows ? &b->style->gap_row : &b->style->gap_column;
+	}
+	return gap_of(*l, w);
+}
+
 float
 grid_layout(struct place *p, struct box *b, float w, float h)
 {
-	struct grid *g = grid_new(p, b, w, h, true);
+	struct grid *g = grid_new(p, b, w, h, b->want_h < 0 || !is_sub(b, true)
+	    || b->lent[1] != NULL);
 	const struct style *st = b->style;
-	float gap = gap_of(st->gap_column, w), row_gap = gap_of(st->gap_row,
-	    h > 0 ? h : 0), r;
+	float gap = sub_gap(b, false, w), row_gap = sub_gap(b, true, h > 0 ?
+	    h : 0), r;
 	int i, high;
 
 	if (g->fits)			/* empty columns are no columns */
@@ -683,6 +823,7 @@ grid_layout(struct place *p, struct box *b, float w, float h)
 	tracks_fit(g->col, g->cols, w, gap, st->justify_content == W_normal ||
 	    st->justify_content == W_stretch);
 	tracks_place(g->col, g->cols, w, gap, st->justify_content);
+	lend_out(p, g, false);
 	for (i = 0; i < g->ncells; i++) {
 		struct cell *c = &g->cell[i];
 		struct box *k = c->b;
@@ -707,6 +848,7 @@ grid_layout(struct place *p, struct box *b, float w, float h)
 				    space), hi) - m, space);
 			}
 		}
+		k->lent[1] = NULL;
 		box_layout(p, k, space, -1, tell, -1, NULL, 0, 0);
 		k->from = b;
 		left = space - k->w - k->margin[LEFT] - k->margin[RIGHT];
@@ -728,6 +870,26 @@ grid_layout(struct place *p, struct box *b, float w, float h)
 
 			if (c->h != high)
 				continue;
+			if (is_sub(c->b, true) && c->b->own_rows != NULL) {
+				int k;
+
+				for (k = 0; k < c->h; k++) {
+					want = c->b->own_rows[k];
+					if (k == 0)
+						want += c->b->margin[TOP] +
+						    c->b->border[TOP] +
+						    c->b->padding[TOP];
+					if (k == c->h - 1)
+						want += c->b->margin[BOTTOM] +
+						    c->b->border[BOTTOM] +
+						    c->b->padding[BOTTOM];
+					widen(&g->row[c->y + k], 1, want,
+					    row_gap, false);
+					widen(&g->row[c->y + k], 1, want,
+					    row_gap, true);
+				}
+				continue;
+			}
 			want = c->b->h + c->b->margin[TOP] +
 			    c->b->margin[BOTTOM];
 			widen(&g->row[c->y], c->h, want, row_gap, false);
@@ -736,6 +898,13 @@ grid_layout(struct place *p, struct box *b, float w, float h)
 	tracks_fit(g->row, g->rows, h, row_gap, st->align_content == W_normal ||
 	    st->align_content == W_stretch);
 	r = tracks_place(g->row, g->rows, h, row_gap, st->align_content);
+	lend_out(p, g, true);
+	if (is_sub(b, true)) {
+		b->own_rows = arena_get(p->a, sizeof(*b->own_rows) *
+		    (size_t)(g->rows + b->nlent[1] + 1));
+		for (i = 0; i < g->rows; i++)
+			b->own_rows[i] = g->row[i].size;
+	}
 	for (i = 0; i < g->ncells; i++) {
 		struct cell *c = &g->cell[i];
 		struct box *k = c->b;
@@ -746,7 +915,14 @@ grid_layout(struct place *p, struct box *b, float w, float h)
 		enum word how = s->align_self == W_auto ? st->align_items :
 		    s->align_self;
 
-		if (len_has_pct(s->height) && k->kind != BOX_THING)
+		if (is_sub(k, true)) {
+			float x = k->x;
+
+			box_layout(p, k, g->col[c->x].size, space, k->w,
+			    fmaxf(space - m, 0), NULL, 0, 0);
+			k->x = x;
+			m = k->margin[TOP] + k->margin[BOTTOM];
+		} else if (len_has_pct(s->height) && k->kind != BOX_THING)
 			box_layout(p, k, g->col[c->x].size, space, k->w,
 			    box_size_h(k, s->height, space), NULL, 0, 0);
 		else if ((how == W_normal || how == W_stretch) &&
@@ -767,6 +943,10 @@ grid_layout(struct place *p, struct box *b, float w, float h)
 			k->y += left;
 		if (i == 0 && k->base_first >= 0)
 			b->base = b->base_first = k->y + k->base_first;
+	}
+	if (b->node != NULL) {
+		tracks_keep(p, g, b, false);
+		tracks_keep(p, g, b, true);
 	}
 	grid_free(g);
 	return r;

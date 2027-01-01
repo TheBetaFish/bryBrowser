@@ -522,12 +522,23 @@ world_work(struct world *w, int64_t now)
 	if (!w->dead && w->p->scrolled) {
 		w->p->scrolled = false;
 		simple_event(w, "scroll", NULL);
+		w->p->rests = now + 120;
+		w->p->rests_at = NULL;
 		did = true;
 	}
 	if (!w->dead && (n = w->p->scrolled_in) != NULL) {
 		w->p->scrolled_in = NULL;
 		simple_event(w, "scroll", n);
+		w->p->rests = now + 120;
+		w->p->rests_at = n;
 		did = true;
+	}
+	if (!w->dead && w->p->rests != 0 && now >= w->p->rests) {
+		w->p->rests = w->p->going.on ? now + 50 : 0;
+		if (w->p->rests == 0) {
+			simple_event(w, "scrollend", w->p->rests_at);
+			did = true;
+		}
 	}
 	if (!w->dead && w->p->chose) {
 		w->p->chose = false;
@@ -561,6 +572,8 @@ world_when(const struct world *w)
 	    w->p->laid) || w->p->resized || w->p->lit || w->p->scrolled ||
 	    w->p->scrolled_in != NULL || w->p->chose)
 		return 1;
+	if (w->p->rests != 0 && (w->wake == 0 || w->p->rests < w->wake))
+		return w->p->rests;
 	return w->wake;
 }
 
@@ -1385,10 +1398,23 @@ FN(fn_show)
 {
 	W;
 	struct node *e = dom_self(J, ARG(0));
+	const char *s;
+	size_t len;
+	char how[3] = { 0 };
+	int i;
 
 	(void)self;
 	page_flush(w->p, true);
-	page_show(w->p, e);
+	/* (element, block, inline, behavior): all by their first letters */
+	for (i = 0; i < 3; i++) {
+		s = js_utf8(J, js_to_str(J, ARG(i + 1)), &len);
+		how[i] = *s;
+	}
+	if (ARG(1) == JS_UNDEF)
+		page_show(w->p, e);
+	else
+		page_bring(w->p, e, how[0], how[1], how[2] == 'a' ? 0 :
+		    how[2]);
 	return JS_UNDEF;
 }
 

@@ -4,6 +4,7 @@
 #include "css.h"
 #include "cssint.h"
 
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -123,7 +124,8 @@ enum test_kind {
 	T_VISITED, T_CHECKED, T_DISABLED, T_ENABLED, T_OPEN, T_LANG, T_HOVER,
 	T_ACTIVE, T_FOCUS, T_FOCUS_WITHIN, T_REQUIRED, T_OPTIONAL, T_READ_ONLY,
 	T_READ_WRITE, T_EMPTY_FIELD, T_TARGET, T_FULL, T_ALWAYS, T_SCOPE, T_MIXED,
-	T_HOST, T_HOST_AROUND, T_POPOVER, T_MODAL,
+	T_HOST, T_HOST_AROUND, T_DIR, T_VALID, T_INVALID, T_IN_RANGE,
+	T_OUT_OF_RANGE, T_POPOVER, T_MODAL,
 };
 
 struct test {
@@ -163,17 +165,26 @@ struct rule {
 	struct decl *decls;
 	int ndecls;
 	const struct media *media;
-	int layer;		/* the higher the stronger */
+	int layer;		/* + 1, in the sheet's list, or NO_LAYER */
+	bool asks;		/* it depends on what's around the element */
 };
 
-struct media {
+enum { NO_LAYER = 1 << 20 };
+
+struct media {			/* what rules are only good for */
 	const struct media *outer;
 	const char *query;
 	bool on;
+	char kind;		/* 0, 'c' @container, 's' @scope, 'n' for
+				 * what has just come: @starting-style */
+	const char *name;	/* of a container, or NULL */
+	struct selector *from, *to;
+	int nfrom, nto;
 };
 
 struct import {
 	const char *url, *media;
+	const char *layer;	/* or NULL */
 };
 
 struct face_at {
@@ -200,6 +211,7 @@ struct sheet {
 	struct face_at *faces;
 	int nfaces;
 	uint64_t id;
+	bool starts;		/* there's @starting-style */
 	bool odd;		/* there was a selector that makes no sense */
 	bool tests_seen[T_MODAL + 1];	/* some selector has it */
 };
@@ -283,19 +295,31 @@ pseudo_read(struct sheet *s, const char *p, const char *end,
 		{ "target", T_TARGET, 0, 0 }, { "defined", T_ALWAYS, 0, 0 },
 		{ "scope", T_SCOPE, 0, 0 },
 		{ "indeterminate", T_MIXED, 0, 0 },
+		{ "valid", T_VALID, 0, 0 }, { "invalid", T_INVALID, 0, 0 },
+		{ "in-range", T_IN_RANGE, 0, 0 },
+		{ "out-of-range", T_OUT_OF_RANGE, 0, 0 },
 		/* These never fit, but they aren't mistakes either. */
-		{ "valid", T_NEVER, 0, 0 }, { "invalid", T_NEVER, 0, 0 },
 		{ "user-valid", T_NEVER, 0, 0 },
 		{ "user-invalid", T_NEVER, 0, 0 },
-		{ "in-range", T_NEVER, 0, 0 },
-		{ "out-of-range", T_NEVER, 0, 0 },
+		{ "muted", T_NEVER, 0, 0 }, { "blank", T_NEVER, 0, 0 },
+		{ "picture-in-picture", T_NEVER, 0, 0 },
+		{ "has-slotted", T_NEVER, 0, 0 },
+		{ "target-within", T_NEVER, 0, 0 },
+		{ "active-view-transition", T_NEVER, 0, 0 },
 		{ "default", T_NEVER, 0, 0 },
 		{ "modal", T_MODAL, 0, 0 },
 		{ "popover-open", T_POPOVER, 0, 0 },
 		{ "autofill", T_NEVER, 0, 0 },
 		{ "playing", T_NEVER, 0, 0 }, { "paused", T_NEVER, 0, 0 },
 	};
-	const char *name, *arg = NULL, *arg_end = NULL;
+	static const struct { const char *name; char pseudo; } parts[] = {
+		{ "marker", 'm' }, { "placeholder", 'p' }, { "selection",
+		    's' }, { "first-letter", 'l' },
+		{ "-webkit-input-placeholder", 'p' },
+		{ "-webkit-scrollbar", 'r' },
+		{ "-moz-placeholder", 'p' }, { "-moz-selection", 's' },
+	};
+	const char *name, *arg = NULL, *arg_end = NULL, *q;
 	struct test *t;
 	bool element = false;
 	int i;
@@ -317,6 +341,14 @@ pseudo_read(struct sheet *s, const char *p, const char *end,
 		sel->weight++;
 		return p;
 	}
+	/* The others that have a look of their own here */
+	for (i = 0; i < COUNT(parts) && arg == NULL; i++)
+		if (strcmp(name, parts[i].name) == 0 && (element ||
+		    parts[i].pseudo == 'l')) {
+			sel->pseudo = parts[i].pseudo;
+			sel->weight++;
+			return p;
+		}
 	if (element && strcmp(name, "backdrop") == 0) {
 		sel->pseudo = 'd';
 		sel->weight++;
@@ -355,12 +387,11 @@ pseudo_read(struct sheet *s, const char *p, const char *end,
 		}
 		return p;
 	}
-	if (element || strcmp(name, "first-line") == 0 ||
-	    strcmp(name, "first-letter") == 0) {
-		static const char *const known[] = { "first-line",
-		    "first-letter", "marker", "placeholder", "selection",
-		    "backdrop", "cue", "file-selector-button", "part",
-		    "slotted", "highlight", "details-content" };
+	if (element || strcmp(name, "first-line") == 0) {
+		static const char *const known[] = { "first-line", "backdrop",
+		    "cue", "file-selector-button", "part", "slotted",
+		    "highlight", "details-content", "target-text",
+		    "spelling-error", "grammar-error" };
 
 		for (i = 0; i < COUNT(known) && strcmp(name, known[i]) != 0;
 		    i++)
@@ -409,6 +440,14 @@ pseudo_read(struct sheet *s, const char *p, const char *end,
 		    strcmp(name + 4, "last-child") == 0 ? T_NTH_LAST :
 		    strcmp(name + 4, "of-type") == 0 ? T_NTH_TYPE :
 		    T_NTH_LAST_TYPE;
+		q = find_in(arg, " of ");
+		if (q != NULL && q < arg_end && name[4] != 'o' && name[9] !=
+		    'o') {
+			t->list = selectors_read(s, q + 4, arg_end, &t->n,
+			    depth + 1);
+			sel->weight += heaviest(t);
+			arg_end = q;
+		}
 		nth_read(arg, arg_end, t);
 	} else if (strcmp(name, "not") == 0 || strcmp(name, "is") == 0 ||
 	    strcmp(name, "where") == 0 || strcmp(name, "has") == 0 ||
@@ -424,7 +463,11 @@ pseudo_read(struct sheet *s, const char *p, const char *end,
 		arg = blanks(arg, arg_end);
 		t->value = arena_text(&s->arena, arg,
 		    (size_t)(arg_end - arg));
-	} else if (strcmp(name, "dir") != 0 && strcmp(name, "state") != 0)
+	} else if (strcmp(name, "dir") == 0) {
+		t->kind = T_DIR;
+		t->a = find_in(arg, "rtl") != NULL && find_in(arg, "rtl") <
+		    arg_end;
+	} else if (strcmp(name, "state") != 0)
 		s->odd = true;
 	return p;
 }
@@ -529,7 +572,15 @@ selectors_read(struct sheet *s, const char *p, const char *end, int *count,
 			empty = false;
 			if (*p == '*')
 				p++;
-			else if (*p == '#') {
+			else if (*p == '&') {
+				struct test *t = arena_get(&s->arena,
+				    sizeof(*t));
+
+				p++;
+				t->kind = T_SCOPE;
+				t->next = part->tests;
+				part->tests = t;
+			} else if (*p == '#') {
 				p++;
 				part->id = name_read(&p, comma, false);
 				sel->weight += 1 << 16;
@@ -600,6 +651,7 @@ struct match {
 	const struct node *host;	/* of the shadow tree whose sheet it
 					 * is, or NULL */
 	char way;
+	bool starting;			/* it has just come */
 };
 
 static bool fits(const struct match *m, const struct selector *sel, int i,
@@ -751,6 +803,80 @@ has_fits(const struct match *m, const struct test *t, const struct node *n)
 	return false;
 }
 
+bool
+css_backwards(const struct node *n)
+{
+	const char *v;
+
+	for (; n != NULL; n = flat_up(n))
+		if (n->type == NODE_ELEMENT && (v = node_attr(n, "dir")) !=
+		    NULL && (same(v, "rtl") || same(v, "ltr")))
+			return same(v, "rtl");
+	return false;
+}
+
+/* Is what's in a field what it's for? 1 if not, or -1 if nobody asks */
+static int
+range_wrong(const struct node *n)
+{
+	const char *v, *lo, *hi;
+	double x;
+	char *end;
+
+	if (n->tag != TAG_input || (v = node_attr(n, "type")) == NULL ||
+	    (!same(v, "number") && !same(v, "range")))
+		return -1;
+	lo = node_attr(n, "min");
+	hi = node_attr(n, "max");
+	if (lo == NULL && hi == NULL)
+		return -1;
+	v = css_entered(n);
+	if (v == NULL || *v == '\0')
+		return 0;
+	x = strtod(v, &end);
+	return end == v || (lo != NULL && *lo != '\0' && x < atof(lo)) ||
+	    (hi != NULL && *hi != '\0' && x > atof(hi));
+}
+
+static int
+field_wrong(const struct node *n)
+{
+	const struct node *k;
+	const char *v, *type, *at;
+
+	if (n->tag == TAG_form || n->tag == TAG_fieldset) {
+		for (k = node_next(n, n); k != NULL; k = node_next(k, n))
+			if (k->type == NODE_ELEMENT && k->tag != TAG_fieldset &&
+			    field_wrong(k) > 0)
+				return 1;
+		return 0;
+	}
+	if ((n->tag != TAG_input && n->tag != TAG_textarea && n->tag !=
+	    TAG_select) || node_attr(n, "disabled") != NULL || node_attr(n,
+	    "readonly") != NULL)
+		return -1;
+	type = n->tag == TAG_input ? node_attr(n, "type") : NULL;
+	if (type != NULL && (same(type, "hidden") || same(type, "submit") ||
+	    same(type, "button") || same(type, "reset")))
+		return -1;
+	if (type != NULL && (same(type, "checkbox") || same(type, "radio")))
+		return node_attr(n, "required") != NULL && !css_checked(n);
+	v = css_entered(n);
+	if (v == NULL || *v == '\0')
+		return node_attr(n, "required") != NULL;
+	if (type != NULL && same(type, "email")) {
+		at = strchr(v, '@');
+		return at == NULL || at == v || at[1] == '\0' || at[1] == '.' ||
+		    strchr(at + 1, '@') != NULL || strpbrk(v, " ,;") != NULL ||
+		    v[strlen(v) - 1] == '.';
+	}
+	if (type != NULL && same(type, "url")) {
+		at = strchr(v, ':');
+		return at == NULL || at == v || at[1] == '\0' || !is_alpha(*v);
+	}
+	return range_wrong(n) > 0;
+}
+
 static bool
 can_disable(enum tag t)
 {
@@ -780,13 +906,23 @@ test_fits(const struct match *m, const struct test *t, const struct node *n)
 			;
 		return k == NULL;
 	case T_NTH:
+	case T_NTH_LAST:
+		if (t->n > 0) {
+			if (!any_fits(m, t, n))
+				return false;
+			for (k = t->kind == T_NTH ? before(n) : after(n); k !=
+			    NULL; k = t->kind == T_NTH ? before(k) : after(k))
+				at += any_fits(m, t, k);
+			return nth(t->a, t->b, at);
+		}
+		if (t->kind == T_NTH_LAST) {
+			for (k = after(n); k != NULL; k = after(k))
+				at++;
+			return nth(t->a, t->b, at);
+		}
 		if (n->parent != NULL && !n->parent->counted)
 			node_count(n->parent);
 		return nth(t->a, t->b, n->index);
-	case T_NTH_LAST:
-		for (k = after(n); k != NULL; k = after(k))
-			at++;
-		return nth(t->a, t->b, at);
 	case T_NTH_TYPE:
 		for (k = before(n); k != NULL; k = before(k))
 			at += k->name == n->name;
@@ -878,6 +1014,16 @@ test_fits(const struct match *m, const struct test *t, const struct node *n)
 		return can_disable(n->tag) && node_attr(n, "disabled") != NULL;
 	case T_ENABLED:
 		return can_disable(n->tag) && node_attr(n, "disabled") == NULL;
+	case T_DIR:
+		return css_backwards(n) == (t->a != 0);
+	case T_VALID:
+	case T_INVALID:
+		at = field_wrong(n);
+		return at >= 0 && (at > 0) == (t->kind == T_INVALID);
+	case T_IN_RANGE:
+	case T_OUT_OF_RANGE:
+		at = range_wrong(n);
+		return at >= 0 && (at > 0) == (t->kind == T_OUT_OF_RANGE);
 	case T_POPOVER:
 		return n->over_kind == OVER_POPOVER;
 	case T_MODAL:
@@ -981,6 +1127,8 @@ css_query(const char *text, size_t n)
 void
 css_query_free(struct query *q)
 {
+	if (q == NULL)
+		return;
 	arena_free(&q->s.arena);
 	free(q);
 }
@@ -1032,6 +1180,33 @@ ratio_of(const char *p, const char *end)
 
 /* What's in one pair of brackets */
 bool css_scripts;
+static bool deep_in;
+
+/* The element that @container is about just now */
+static const struct node *holder;
+
+/* style(--a: b) */
+static bool
+style_asked(const char *p, const char *end)
+{
+	const char *colon = css_scan(p, end, ":"), *name, *v;
+
+	p = blanks(p, end);
+	if (holder == NULL || holder->style == NULL || end - p < 3 || p[0] !=
+	    '-' || p[1] != '-')
+		return false;
+	name = intern(p, (size_t)(trim_end(p, colon) - p));
+	v = css_var(holder->style, name);
+	if (colon == end)
+		return v != NULL;
+	p = blanks(colon + 1, end);
+	end = trim_end(p, end);
+	if (v == NULL)
+		return same_n(p, (size_t)(end - p), "initial");
+	v = blanks(v, v + strlen(v));
+	return trim_end(v, v + strlen(v)) - v == end - p && strncmp(v, p,
+	    (size_t)(end - p)) == 0;
+}
 
 static bool
 feature(const char *p, const char *end, const struct surround *a)
@@ -1042,6 +1217,29 @@ feature(const char *p, const char *end, const struct surround *a)
 
 	p = blanks(p, end);
 	end = trim_end(p, end);
+	if (find_in(p, "inline-size") != NULL || find_in(p, "block-size") !=
+	    NULL) {
+		struct buf b = { 0 };
+		bool r;
+
+		if (deep_in)
+			return false;
+		buf_add(&b, "", 0);
+		for (; p < end; p++)
+			if (end - p >= 11 && starts(p, "inline-size")) {
+				buf_str(&b, "width");
+				p += 10;
+			} else if (end - p >= 10 && starts(p, "block-size")) {
+				buf_str(&b, "height");
+				p += 9;
+			} else
+				buf_char(&b, *p);
+		deep_in = true;
+		r = feature(b.p, b.p + b.n, a);
+		deep_in = false;
+		buf_free(&b);
+		return r;
+	}
 	q = css_scan(p, end, "<>=");
 	if (q < end) {			/* (400px <= width < 700px) */
 		const char *left = p, *op = q, *next;
@@ -1186,7 +1384,8 @@ condition(const char *p, const char *end, const struct surround *a,
 
 			q = blanks(p + 1, close);
 			if (q < close && (*q == '(' || starts(q, "not ") ||
-			    starts(q, "not(") || starts(q, "selector(")))
+			    starts(q, "not(") || starts(q, "selector(") ||
+			    starts(q, "style(")))
 				v = condition(q, close, a, ask, deep + 1);
 			else
 				v = ask(q, close, a);
@@ -1216,9 +1415,22 @@ condition(const char *p, const char *end, const struct surround *a,
 			v = same_n(p, (size_t)(q - p), a->print ? "print" :
 			    "screen") ||
 			    same_n(p, (size_t)(q - p), "all");
-			if (q < end && *q == '(') {	/* selector(...) */
-				v = same_n(p, (size_t)(q - p), "selector");
-				q = css_scan(q + 1, end, ")") + 1;
+			if (q < end && *q == '(') {
+				const char *in = q + 1;
+
+				q = css_scan(in, end, ")");
+				if (same_n(p, (size_t)(in - 1 - p),
+				    "selector")) {
+					struct query *ok = css_query(in,
+					    (size_t)(q - in));
+
+					v = ok != NULL;
+					css_query_free(ok);
+				} else
+					v = same_n(p, (size_t)(in - 1 - p),
+					    "style") && style_asked(in, q);
+				if (q < end)
+					q++;
 			}
 			if (q == p)
 				return false;
@@ -1259,6 +1471,24 @@ css_media(const char *query, const struct surround *a)
 	return false;
 }
 
+static bool supported(const char *p, const char *end,
+    const struct surround *a);
+
+/* What's in @supports */
+bool
+css_supports(const char *p, size_t n)
+{
+	struct surround nothing = { 1000, 800, 1, false, false };
+	const char *end = p + n;
+
+	p = blanks(p, end);
+	/* The brackets around a single one may be missing. */
+	if (p < end && *p != '(' && css_scan(p, end, ":") < end &&
+	    css_scan(p, end, "(") == end)
+		return supported(p, end, &nothing);
+	return condition(p, end, &nothing, supported, 0);
+}
+
 static bool
 supported(const char *p, const char *end, const struct surround *a)
 {
@@ -1281,17 +1511,26 @@ supported(const char *p, const char *end, const struct surround *a)
 static void rules_read(struct sheet *s, const char *p, const char *end,
     const struct media *media, int layer, const char *parent);
 
+/* Layers in layers have names like "a.b", and a made-up part if they have none.
+ * Returns its place in the sheet's list, + 1. */
 static int
-layer_of(struct sheet *s, const char *p, const char *end)
+layer_of(struct sheet *s, const char *p, const char *end, int outer)
 {
 	const char *name;
+	struct buf b = { 0 };
 	int i;
 
 	p = blanks(p, end);
 	end = trim_end(p, end);
-	name = p == end ? "" : intern(p, (size_t)(end - p));
+	if (outer != NO_LAYER && outer > 0)
+		buf_printf(&b, "%s.", s->layers[outer - 1]);
+	if (p == end)
+		buf_printf(&b, "%p %d", (void *)s, s->nlayers);
+	buf_add(&b, p, (size_t)(end - p));
+	name = intern(b.p, b.n);
+	buf_free(&b);
 	for (i = 0; i < s->nlayers; i++)
-		if (s->layers[i] == name && *name != '\0')
+		if (s->layers[i] == name)
 			return i + 1;
 	if (s->nlayers < COUNT(s->layers))
 		s->layers[s->nlayers++] = name;
@@ -1408,7 +1647,11 @@ rule_add(struct sheet *s, const char *sel, size_t len, const char *p,
 	struct decl *list = NULL;
 	int n = 0, room = 0, at;
 	struct rule r = { .media = media, .layer = layer };
+	const struct media *m;
 	char *text = NULL;
+
+	for (m = media; m != NULL; m = m->outer)
+		r.asks = r.asks || m->kind != 0;
 
 	r.sel = selectors_read(s, sel, sel + len, &r.nsel, 0);
 	at = s->nrules;
@@ -1580,7 +1823,7 @@ at_rule(struct sheet *s, const char *name, const char *p, const char *q,
 
 			for (; p < q; p = comma + 1) {
 				comma = css_scan(p, q, ",");
-				layer_of(s, p, comma);
+				layer_of(s, p, comma, layer);
 			}
 		} else if (strcmp(name, "import") == 0 &&
 		    s->nimports < COUNT(s->imports)) {
@@ -1597,8 +1840,22 @@ at_rule(struct sheet *s, const char *name, const char *p, const char *q,
 			free(url);
 			while (all.n > 0 && is_space(*all.s))
 				all.s++, all.n--;
-			if (all.n > 5 && starts(all.s, "layer")) {
+			if (all.n >= 5 && starts(all.s, "layer")) {
+				struct span in = { "", 0 };
+
 				span_next(&all, &one, ' ');
+				span_call(one, "layer", &in);
+				i->layer = arena_text(&s->arena, in.s, in.n);
+				while (all.n > 0 && is_space(*all.s))
+					all.s++, all.n--;
+			}
+			if (starts(all.s, "supports(") && all.n > 9) {
+				struct span in;
+
+				span_next(&all, &one, ' ');
+				if (!span_call(one, "supports", &in) ||
+				    !css_supports(in.s, in.n))
+					return;
 				while (all.n > 0 && is_space(*all.s))
 					all.s++, all.n--;
 			}
@@ -1670,11 +1927,43 @@ at_rule(struct sheet *s, const char *name, const char *p, const char *q,
 		face_read(s, block, close, media);
 		return;
 	} else if (strcmp(name, "layer") == 0)
-		layer = layer_of(s, p, q);
-	else if (strcmp(name, "starting-style") == 0 || !(strcmp(name,
-	    "document") == 0 || strcmp(name, "-moz-document") == 0))
-		return;		/* animations, printing */
-	else
+		layer = layer_of(s, p, q, layer);
+	else if (strcmp(name, "container") == 0 || strcmp(name, "scope") ==
+	    0 || strcmp(name, "starting-style") == 0) {
+		if (s->nmedia == COUNT(s->media))
+			return;
+		m = arena_get(&s->arena, sizeof(*m));
+		m->outer = media;
+		m->kind = name[0] == 'c' ? 'c' : name[1] == 'c' ? 's' : 'n';
+		s->media[s->nmedia++] = m;
+		media = m;
+		if (m->kind == 'n')
+			s->starts = true;
+		else if (m->kind == 's') {
+			const char *to = p < q ? css_scan(p + 1, q, ")") : q;
+
+			if (p < q && *p == '(') {
+				m->from = selectors_read(s, p + 1, to,
+				    &m->nfrom, 0);
+				p = blanks(to < q ? to + 1 : q, q);
+			}
+			if (starts(p, "to") && (p = blanks(p + 2, q)) < q &&
+			    *p == '(')
+				m->to = selectors_read(s, p + 1, css_scan(p +
+				    1, q, ")"), &m->nto, 0);
+			if (m->from != NULL && m->nfrom == 0)
+				return;
+		} else {
+			const char *at = p, *word = name_read(&at, q, false);
+
+			if (word != NULL && *blanks(at, q) != ')' && !(at < q &&
+			    *at == '(') && !same(word, "not")) {
+				m->name = word;
+				p = blanks(at, q);
+			}
+			m->query = arena_text(&s->arena, p, (size_t)(q - p));
+		}
+	} else
 		return;
 	if (s->depth < 32) {
 		s->depth++;
@@ -1748,7 +2037,8 @@ rules_read(struct sheet *s, const char *p, const char *end,
 }
 
 struct sheet *
-css_parse(const char *text, size_t n, const char *base, const char *media)
+css_parse(const char *text, size_t n, const char *base, const char *media,
+    const char *layer)
 {
 	static uint64_t ids;
 	struct sheet *s = xcalloc(1, sizeof(*s));
@@ -1790,7 +2080,8 @@ css_parse(const char *text, size_t n, const char *base, const char *media)
 		s->media[s->nmedia++] = m;
 		outer = m;
 	}
-	rules_read(s, b.p, b.p + b.n, outer, 1 << 20, NULL);
+	rules_read(s, b.p, b.p + b.n, outer, layer != NULL ? layer_of(s, layer,
+	    layer + strlen(layer), NO_LAYER) : NO_LAYER, NULL);
 	buf_free(&b);
 	return s;
 }
@@ -1816,8 +2107,10 @@ css_imports(const struct sheet *s)
 }
 
 const char *
-css_import(const struct sheet *s, int i, const char **media)
+css_import(const struct sheet *s, int i, const char **media,
+    const char **layer)
 {
+	*layer = s->imports[i].layer;
 	*media = s->imports[i].media;
 	return s->imports[i].url;
 }
@@ -1856,7 +2149,7 @@ struct entry {
 	const struct selector *sel;
 	const struct rule *rule;
 	const char *base;
-	int order;
+	int order, layer;
 	const char *key;
 	int next;			/* + 1, or 0 */
 	uint16_t need[3];		/* + 1: bits of the crowd */
@@ -1868,6 +2161,8 @@ struct finder {
 	int *first;			/* + 1 */
 	int size;
 	int rest;			/* those for any element */
+	struct surround around;
+	bool starts;			/* there's @starting-style */
 };
 
 static unsigned
@@ -1977,12 +2272,105 @@ sheet_id(const struct sheet *s)
 	return s->id;
 }
 
+/* ---- Layers: who comes first ---- */
+
+struct layers {
+	const char **name;		/* by when they were first heard of */
+	int *at;			/* their places, later on */
+	int n, room;
+};
+
+static int
+layer_seen(struct layers *l, const char *name, size_t n)
+{
+	const char *is = intern(name, n);
+	int i;
+
+	for (i = 0; i < l->n; i++)
+		if (l->name[i] == is)
+			return i;
+	if (l->n == l->room) {
+		l->room = l->room * 2 + 16;
+		l->name = xrealloc(l->name, sizeof(*l->name) *
+		    (size_t)l->room);
+	}
+	l->name[l->n] = is;
+	return l->n++;
+}
+
+static const struct layers *sorting;
+
+/* What's in a layer inside of another one counts less than what's in that one
+ * itself. */
+static int
+by_layer(const void *a, const void *b)
+{
+	const char *x = sorting->name[*(const int *)a], *y =
+	    sorting->name[*(const int *)b];
+	size_t i, n;
+
+	if (x == y)
+		return 0;
+	for (i = 0; x[i] != '\0' && x[i] == y[i]; i++)
+		;
+	if (x[i] == '\0' && y[i] == '.')
+		return 1;
+	if (y[i] == '\0' && x[i] == '.')
+		return -1;
+	while (i > 0 && x[i - 1] != '.')
+		i--;
+	n = strcspn(x + i, ".");
+	return layer_seen((struct layers *)(uintptr_t)sorting, x, i + n) <
+	    layer_seen((struct layers *)(uintptr_t)sorting, y, i + strcspn(y +
+	    i, ".")) ? -1 : 1;
+}
+
+/* For each layer of each sheet its place among all of them */
+static int **
+layers_make(struct sheet *const *sheets, int n)
+{
+	struct layers l = { 0 };
+	int **to = xcalloc((size_t)n + 1, sizeof(*to)), *order, i, k;
+	const char *dot;
+
+	for (i = 0; i < n; i++)
+		for (k = 0; k < sheets[i]->nlayers; k++) {
+			const char *name = sheets[i]->layers[k];
+
+			for (dot = name; (dot = strchr(dot, '.')) != NULL;
+			    dot++)
+				layer_seen(&l, name, (size_t)(dot - name));
+			layer_seen(&l, name, strlen(name));
+		}
+	order = xmalloc(sizeof(*order) * (size_t)(l.n + 1));
+	l.at = xmalloc(sizeof(*l.at) * (size_t)(l.n + 1));
+	for (i = 0; i < l.n; i++)
+		order[i] = i;
+	sorting = &l;
+	qsort(order, (size_t)l.n, sizeof(*order), by_layer);
+	for (i = 0; i < l.n; i++)
+		l.at[order[i]] = i + 1;
+	for (i = 0; i < n; i++) {
+		to[i] = xmalloc(sizeof(**to) * (size_t)(sheets[i]->nlayers +
+		    1));
+		for (k = 0; k < sheets[i]->nlayers; k++)
+			to[i][k] = l.at[layer_seen(&l, sheets[i]->layers[k],
+			    strlen(sheets[i]->layers[k]))];
+	}
+	free(order);
+	free(l.at);
+	free(l.name);
+	return to;
+}
+
 struct finder *
 finder_new(struct sheet *const *sheets, int nsheets,
     const struct surround *around)
 {
 	struct finder *f = xcalloc(1, sizeof(*f));
-	int i, k, m, total = 0, layers = 0;
+	int i, k, m, total = 0, **layers = layers_make(sheets, nsheets);
+
+	f->around = *around;
 
 	for (i = 0; i < nsheets; i++)
 		total += sheets[i]->nrules;
@@ -1994,8 +2382,8 @@ finder_new(struct sheet *const *sheets, int nsheets,
 
 		for (k = 0; k < s->nmedia; k++)
 			s->media[k]->on = (s->media[k]->outer == NULL ||
-			    s->media[k]->outer->on) &&
-			    css_media(s->media[k]->query, around);
+			    s->media[k]->outer->on) && (s->media[k]->kind != 0
+			    || css_media(s->media[k]->query, around));
 		for (k = 0; k < s->nrules; k++) {
 			const struct rule *r = &s->rules[k];
 
@@ -2020,6 +2408,8 @@ finder_new(struct sheet *const *sheets, int nsheets,
 				e->rule = r;
 				e->base = s->base;
 				e->order = f->n;
+				e->layer = r->layer == NO_LAYER ? NO_LAYER :
+				    layers[i][r->layer - 1];
 				e->key = e->sel->pseudo == 'd' ? for_over :
 				    key_of(p);
 				at = e->key == NULL ? &f->rest :
@@ -2029,9 +2419,10 @@ finder_new(struct sheet *const *sheets, int nsheets,
 				*at = f->n;
 			}
 		}
-		layers += s->nlayers;
+		f->starts = f->starts || s->starts;
+		free(layers[i]);
 	}
-	(void)layers;
+	free(layers);
 	return f;
 }
 
@@ -2054,7 +2445,122 @@ by_weight(const void *a, const void *b)
 		return x->layer < y->layer ? -1 : 1;
 	if (x->weight != y->weight)
 		return x->weight < y->weight ? -1 : 1;
+	if (x->near != y->near)
+		return x->near > y->near ? -1 : 1;
 	return x->order < y->order ? -1 : x->order > y->order;
+}
+
+/* ---- What depends on the elements around ---- */
+
+static bool
+has_word(const char *s, const char *word)
+{
+	struct span all = { s, strlen(s) }, one;
+
+	while (span_next(&all, &one, ' '))
+		if (one.n == strlen(word) && memcmp(one.s, word, one.n) == 0)
+			return true;
+	return false;
+}
+
+/* The one that a container's question is for, and its answer */
+static bool
+holder_says(const struct finder *f, const struct media *m,
+    const struct node *n)
+{
+	struct surround a = f->around;
+	bool sizes = find_in(m->query, "width") != NULL || find_in(m->query,
+	    "height") != NULL || find_in(m->query, "-size") != NULL ||
+	    find_in(m->query, "aspect-ratio") != NULL || find_in(m->query,
+	    "orientation") != NULL, high = find_in(m->query, "height") !=
+	    NULL || find_in(m->query, "block-size") != NULL || find_in(
+	    m->query, "aspect-ratio") != NULL || find_in(m->query,
+	    "orientation") != NULL, r;
+	const struct node *k;
+
+	for (k = flat_up(n); k != NULL; k = flat_up(k)) {
+		const struct style *st = k->style;
+
+		if (k->type != NODE_ELEMENT || st == NULL)
+			continue;
+		if (m->name != NULL && (st->holder_name == NULL || !has_word(
+		    st->holder_name, m->name)))
+			continue;
+		if (sizes && (st->holder == W_normal || (high && st->holder !=
+		    W_size)))
+			continue;
+		break;
+	}
+	if (k == NULL || (sizes && k->hold_w < 0))
+		return false;
+	if (*m->query == '\0')
+		return true;
+	a.width = k->hold_w;
+	a.height = k->hold_h;
+	holder = k;
+	r = condition(m->query, m->query + strlen(m->query), &a, feature, 0);
+	holder = NULL;
+	return r;
+}
+
+static bool
+list_fits(const struct match *m, const struct selector *list, int n,
+    const struct node *k)
+{
+	int i;
+
+	for (i = 0; i < n; i++)
+		if (list[i].pseudo == 0 && fits(m, &list[i], 0, k))
+			return true;
+	return false;
+}
+
+/* Does a rule that's in @container, @scope and the like fit? */
+static bool
+asks_fit(const struct finder *f, const struct match *m, const struct entry *e,
+    const struct media *is, const struct node *n, int *near)
+{
+	struct match in = *m;
+	const struct node *root, *k;
+	int far = 0;
+
+	for (; is != NULL; is = is->outer) {
+		if (is->kind == 'n' && !m->starting)
+			return false;
+		if (is->kind == 'c' && !holder_says(f, is, n))
+			return false;
+		if (is->kind == 's')
+			break;
+	}
+	if (is == NULL)
+		return fits(&in, e->sel, 0, n);
+	for (root = n; root != NULL; root = up_from(m, root), far++) {
+		if (is->from != NULL ? !list_fits(m, is->from, is->nfrom,
+		    root) : root->tag != TAG_html)
+			continue;
+		in.scope = root;
+		for (k = n; k != root && !list_fits(&in, is->to, is->nto, k);
+		    k = up_from(m, k))
+			;
+		if (k != root || !fits(&in, e->sel, 0, n))
+			continue;
+		*near = far;
+		/* What's around that one has its say, too. */
+		for (is = is->outer; is != NULL; is = is->outer) {
+			if ((is->kind == 'n' && !m->starting) ||
+			    (is->kind == 'c' && !holder_says(f, is, n)))
+				return false;
+			if (is->kind != 's' || is->from == NULL)
+				continue;
+			for (k = root; k != NULL && !list_fits(m, is->from,
+			    is->nfrom, k); k = up_from(m, k))
+				;
+			if (k == NULL)
+				return false;
+		}
+		return true;
+	}
+	return false;
 }
 
 static void
@@ -2063,15 +2569,18 @@ look(const struct finder *f, const struct match *m, int at, const char *key,
 {
 	while (at != 0) {
 		const struct entry *e = &f->e[at - 1];
+		int near = INT_MAX;
 
 		if (e->key == key && *count < room && is_around(e, around) &&
-		    e->sel->way == m->way && fits(m, e->sel, 0, n)) {
+		    e->sel->way == m->way && (e->rule->asks ? asks_fit(f, m, e,
+		    e->rule->media, n, &near) : fits(m, e->sel, 0, n))) {
 			struct found *r = &out[(*count)++];
 
 			r->decls = e->rule->decls;
 			r->n = e->rule->ndecls;
 			r->weight = e->sel->weight;
-			r->layer = e->rule->layer;
+			r->layer = e->layer;
+			r->near = near;
 			r->order = e->order;
 			r->pseudo = e->sel->pseudo;
 			r->base = e->base;
@@ -2084,9 +2593,9 @@ int
 finder_find(const struct finder *f, const struct doc *d,
     bool (*visited)(const char *), const struct crowd *around,
     const struct node *n, const struct node *host, char way,
-    struct found *out, int room)
+    bool starting, struct found *out, int room)
 {
-	struct match m = { visited, d, NULL, host, way };
+	struct match m = { visited, d, NULL, host, way, starting };
 	int count = 0, i;
 
 	look(f, &m, f->rest, NULL, around, n, out, &count, room);
@@ -2109,6 +2618,12 @@ finder_find(const struct finder *f, const struct doc *d,
 		    n->attrs[i].name, around, n, out, &count, room);
 	qsort(out, (size_t)count, sizeof(*out), by_weight);
 	return count;
+}
+
+bool
+finder_starts(const struct finder *f)
+{
+	return f->starts;
 }
 
 int
