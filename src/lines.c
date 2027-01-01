@@ -419,7 +419,7 @@ has_area(const struct box *b)
 {
 	const struct style *s = b->style;
 
-	return (s->bg >> 24) != 0 || s->bg_image != NULL ||
+	return css_filled(s) ||
 	    b->border[0] + b->border[1] + b->border[2] + b->border[3] > 0 ||
 	    s->position != W_static_ || (b->node != NULL && b->node->id !=
 	    NULL);

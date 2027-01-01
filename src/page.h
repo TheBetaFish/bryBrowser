@@ -92,6 +92,8 @@ struct page {
 	struct layout *layout;
 	struct surround around;
 	bool need_style, need_layout, need_draw;
+	bool need_all;		/* styles for all, not only what's marked */
+	bool need_svg;		/* some <svg> has no colors yet */
 	bool shown;		/* it was laid out before */
 	bool dark;
 	bool scripts;		/* it's empty without JavaScript */

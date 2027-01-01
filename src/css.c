@@ -2159,6 +2159,7 @@ struct finder {
 	struct entry *e;
 	int n, room;
 	int *first;			/* + 1 */
+	int *often;			/* only while it's made */
 	int size;
 	int rest;			/* those for any element */
 	struct surround around;
@@ -2239,16 +2240,23 @@ is_around(const struct entry *e, const struct crowd *c)
 static const char for_root[] = ":root", for_none[] = "",
     for_over[] = ":over";
 
+/* What an element has to have for a rule to fit. Of its classes, that's the one
+ * that the fewest rules have: on some pages, nearly all elements share one. */
 static const char *
-key_of(const struct part *p)
+key_of(const struct finder *f, const struct part *p)
 {
 	const struct test *t;
 	const char *key;
+	int i, best = 0;
 
 	if (p->id != NULL)
 		return p->id;
+	for (i = 1; i < p->nclasses; i++)
+		if (f->often[slot(f, p->classes[i])] < f->often[slot(f,
+		    p->classes[best])])
+			best = i;
 	if (p->nclasses > 0)
-		return p->classes[0];
+		return p->classes[best];
 	for (t = p->tests; t != NULL; t = t->next)
 		if (t->kind == T_ATTR)
 			return t->name;
@@ -2261,7 +2269,7 @@ key_of(const struct part *p)
 		return p->tag;
 	for (t = p->tests; t != NULL; t = t->next)
 		if (t->kind == T_IS && t->n == 1 &&
-		    (key = key_of(&t->list[0].parts[0])) != NULL)
+		    (key = key_of(f, &t->list[0].parts[0])) != NULL)
 			return key;
 	return NULL;
 }
@@ -2368,7 +2376,7 @@ finder_new(struct sheet *const *sheets, int nsheets,
     const struct surround *around)
 {
 	struct finder *f = xcalloc(1, sizeof(*f));
-	int i, k, m, total = 0, **layers = layers_make(sheets, nsheets);
+	int i, k, m, c, total = 0, **layers = layers_make(sheets, nsheets);
 
 	f->around = *around;
 
@@ -2377,6 +2385,16 @@ finder_new(struct sheet *const *sheets, int nsheets,
 	for (f->size = 64; f->size < total * 2; f->size *= 2)
 		;
 	f->first = xcalloc((size_t)f->size, sizeof(*f->first));
+	f->often = xcalloc((size_t)f->size, sizeof(*f->often));
+	for (i = 0; i < nsheets; i++)
+		for (k = 0; k < sheets[i]->nrules; k++)
+			for (m = 0; m < sheets[i]->rules[k].nsel; m++) {
+				const struct part *p = &sheets[i]->rules[k].
+				    sel[m].parts[0];
+
+				for (c = 0; c < p->nclasses; c++)
+					f->often[slot(f, p->classes[c])]++;
+			}
 	for (i = 0; i < nsheets; i++) {
 		struct sheet *s = sheets[i];
 
@@ -2411,7 +2429,7 @@ finder_new(struct sheet *const *sheets, int nsheets,
 				e->layer = r->layer == NO_LAYER ? NO_LAYER :
 				    layers[i][r->layer - 1];
 				e->key = e->sel->pseudo == 'd' ? for_over :
-				    key_of(p);
+				    key_of(f, p);
 				at = e->key == NULL ? &f->rest :
 				    &f->first[slot(f, e->key)];
 				e->next = *at;
@@ -2423,6 +2441,8 @@ finder_new(struct sheet *const *sheets, int nsheets,
 		free(layers[i]);
 	}
 	free(layers);
+	free(f->often);
+	f->often = NULL;
 	return f;
 }
 
@@ -2633,13 +2653,369 @@ css_vars(const struct sheet *s, const struct known_var **v)
 	return s->nvars;
 }
 
+/* ---- What a change reaches ----
+ * For each name that some selector has: how far from an element things can be
+ * different if that one gets or loses it. */
+
+struct reach {
+	struct { const char *key; uint8_t far; } *v;
+	int n, size;
+	uint8_t kinds[T_MODAL + 1];	/* the same for :hover and so on */
+	bool any;			/* :has() of who knows what */
+	bool asks;			/* @container style(...) */
+	/* All that ask for :has(), :hover and the like, and what they're a
+	 * part of: then that one's names have to fit too. */
+	struct asker {
+		const struct part *p;
+		int of;			/* or -1 */
+		uint8_t kind, far;
+		bool after;		/* :has(+ ...) */
+		bool always;		/* any change can matter to it */
+		const struct test *has;
+	} *askers;
+	int nasks, asks_room;
+};
+
+int
+reach_more(int a, int b)
+{
+	int far = (a & ~REACH_HAD) > (b & ~REACH_HAD) ? a : b;
+
+	return far | ((a | b) & REACH_HAD);
+}
+
+static void
+reach_put(struct reach *r, const char *key, uint8_t far)
+{
+	unsigned h;
+	int i;
+
+	if (r->n * 2 >= r->size) {
+		struct reach old = *r;
+
+		r->size = old.size > 0 ? old.size * 2 : 1024;
+		r->v = xcalloc((size_t)r->size, sizeof(*r->v));
+		r->n = 0;
+		for (i = 0; i < old.size; i++)
+			if (old.v[i].key != NULL)
+				reach_put(r, old.v[i].key, old.v[i].far);
+		free(old.v);
+	}
+	h = (unsigned)(((uintptr_t)key >> 4) * 2654435761u);
+	for (h &= (unsigned)(r->size - 1); r->v[h].key != NULL && r->v[h].key !=
+	    key; h = (h + 1) & (unsigned)(r->size - 1))
+		;
+	r->n += r->v[h].key == NULL;
+	r->v[h].key = key;
+	r->v[h].far = (uint8_t)reach_more(r->v[h].far, far);
+}
+
+static int
+ask_add(struct reach *r, const struct part *p, int of, int kind, uint8_t far)
+{
+	if (r->nasks == r->asks_room) {
+		r->asks_room = r->asks_room * 2 + 64;
+		r->askers = xrealloc(r->askers, sizeof(*r->askers) *
+		    (size_t)r->asks_room);
+	}
+	r->askers[r->nasks] = (struct asker){ .p = p, .of = of, .kind =
+	    (uint8_t)kind, .far = far };
+	return r->nasks++;
+}
+
+static void reach_part(struct reach *r, const struct part *p, uint8_t far,
+    bool had, int of);
+
+/* far: what the one it ends at can do already. of: the asker whose element
+ * that is as well, or -1 */
+static void
+reach_list(struct reach *r, const struct selector *s, int n, uint8_t far,
+    bool had, int of)
+{
+	int i, k;
+
+	for (i = 0; i < n; i++) {
+		uint8_t f = far;
+		char first = s[i].n > 0 ? s[i].parts[s[i].n - 1].how : 0;
+
+		if (had && (first == '+' || first == '~'))
+			r->any = true;
+		for (k = 0; k < s[i].n; k++) {
+			char how = k > 0 ? s[i].parts[k - 1].how : 0;
+
+			if (how == '+' || how == '~')
+				f = (uint8_t)reach_more(f, REACH_BESIDE);
+			else if (how != 0)
+				f = (uint8_t)reach_more(f, REACH_INSIDE);
+			r->any = r->any || (had && (how == '+' || how == '~'));
+			reach_part(r, &s[i].parts[k], f, had, k == 0 ? of :
+			    -1);
+		}
+	}
+}
+
+/* :has() of something that comes after it */
+static bool
+has_after(const struct test *t)
+{
+	int i;
+	char how;
+
+	for (i = 0; i < t->n; i++) {
+		how = t->list[i].n > 0 ? t->list[i].parts[t->list[i].n -
+		    1].how : 0;
+		if (how == '+' || how == '~')
+			return true;
+	}
+	return false;
+}
+
+/* Does it ask only for what something is itself? Not where it is, or what those
+ * around it are like */
+static bool
+plain(const struct test *t)
+{
+	const struct test *in;
+	int i, k;
+
+	for (i = 0; i < t->n; i++)
+		for (k = 0; k < t->list[i].n; k++) {
+			if (t->list[i].parts[k].how == '+' ||
+			    t->list[i].parts[k].how == '~')
+				return false;
+			for (in = t->list[i].parts[k].tests; in != NULL; in =
+			    in->next)
+				switch (in->kind) {
+				case T_ATTR: case T_NOT: case T_IS:
+				case T_HAS: case T_LINK: case T_VISITED:
+				case T_HOVER: case T_ACTIVE: case T_FOCUS:
+				case T_OPEN: case T_NEVER: case T_ALWAYS:
+					if (!plain(in))
+						return false;
+					break;
+				default:
+					return false;
+				}
+		}
+	return true;
+}
+
+static void
+reach_part(struct reach *r, const struct part *p, uint8_t far, bool had, int of)
+{
+	const struct test *t;
+	bool named = p->tag != NULL || p->id != NULL || p->nclasses > 0;
+	int i;
+
+	if (p->id != NULL)
+		reach_put(r, p->id, far);
+	for (i = 0; i < p->nclasses; i++)
+		reach_put(r, p->classes[i], far);
+	if (had && p->tag != NULL)
+		reach_put(r, p->tag, far);
+	for (t = p->tests; t != NULL; t = t->next) {
+		uint8_t f = far;
+
+		named = named || t->kind == T_ATTR;
+		if (t->kind == T_ATTR)
+			reach_put(r, t->name, far);
+		switch (t->kind) {
+		case T_HAS:
+			/* Who has it is looked for from there upward. */
+			i = ask_add(r, p, of, T_HAS, far);
+			r->askers[i].after = has_after(t);
+			r->askers[i].always = !plain(t);
+			r->askers[i].has = t;
+			f = REACH_HAD;
+			break;
+		case T_NTH: case T_NTH_LAST: case T_NTH_TYPE:
+		case T_NTH_LAST_TYPE: case T_ONLY: case T_ONLY_TYPE:
+		case T_EMPTY:
+			/* Where something is changes with those beside it. */
+			r->any = r->any || had;
+			if (t->kind != T_EMPTY)
+				f = (uint8_t)reach_more(f, REACH_BESIDE);
+			break;
+		case T_HOST_AROUND: case T_FOCUS_WITHIN: case T_LANG:
+		case T_DIR:
+			f = (uint8_t)reach_more(f, REACH_INSIDE);
+			break;
+		default:
+			break;
+		}
+		r->kinds[t->kind] = (uint8_t)reach_more(r->kinds[t->kind], f);
+		if (t->kind == T_HOVER || t->kind == T_ACTIVE || t->kind ==
+		    T_FOCUS || t->kind == T_FOCUS_WITHIN)
+			ask_add(r, p, of, t->kind, f);
+		if (t->n > 0)
+			reach_list(r, t->list, t->n, f, had || t->kind ==
+			    T_HAS, t->kind == T_IS || t->kind == T_NOT ?
+			    ask_add(r, p, of, T_IS, 0) : -1);
+	}
+	r->any = r->any || (had && !named);
+}
+
+struct reach *
+reach_new(struct sheet *const *sheets, int n)
+{
+	struct reach *r = xcalloc(1, sizeof(*r));
+	const struct media *m;
+	int i, k;
+
+	for (i = 0; i < n; i++) {
+		for (k = 0; k < sheets[i]->nrules; k++)
+			reach_list(r, sheets[i]->rules[k].sel,
+			    sheets[i]->rules[k].nsel, REACH_ITSELF, false,
+			    -1);
+		for (k = 0; k < sheets[i]->nmedia; k++) {
+			m = sheets[i]->media[k];
+			reach_list(r, m->from, m->nfrom, REACH_BESIDE, false,
+			    -1);
+			reach_list(r, m->to, m->nto, REACH_BESIDE, false, -1);
+			r->asks = r->asks || (m->kind == 'c' && find_in(
+			    m->query, "style(") != NULL);
+		}
+	}
+	return r;
+}
+
+void
+reach_free(struct reach *r)
+{
+	if (r == NULL)
+		return;
+	free(r->v);
+	free(r->askers);
+	free(r);
+}
+
+int
+reach_of(const struct reach *r, const char *key)
+{
+	unsigned h;
+
+	if (r->size == 0)
+		return REACH_NOTHING;
+	h = (unsigned)(((uintptr_t)key >> 4) * 2654435761u);
+	for (h &= (unsigned)(r->size - 1); r->v[h].key != NULL; h = (h + 1) &
+	    (unsigned)(r->size - 1))
+		if (r->v[h].key == key)
+			return r->v[h].far;
+	return REACH_NOTHING;
+}
+
+/* what: 'e' :empty, 'v' what fields are like and what the
+ * attributes of links and fields say; 's' if rules ask what the style of
+ * something around is */
+int
+reach_kind(const struct reach *r, char what)
+{
+	static const uint8_t fields[] = { T_LINK, T_VISITED, T_CHECKED,
+	    T_DISABLED, T_ENABLED, T_OPEN, T_LANG, T_REQUIRED, T_OPTIONAL,
+	    T_READ_ONLY, T_READ_WRITE, T_EMPTY_FIELD, T_FULL, T_DIR,
+	    T_IN_RANGE, T_OUT_OF_RANGE, T_TARGET };
+	int i, far = 0;
+
+	switch (what) {
+	case 'e':
+		return r->kinds[T_EMPTY];
+	case 's':
+		return r->asks;
+	}
+	/* A form is wrong if something in it is. */
+	if (r->kinds[T_VALID] != 0 || r->kinds[T_INVALID] != 0)
+		return REACH_ALL;
+	for (i = 0; i < COUNT(fields); i++)
+		far = reach_more(far, r->kinds[fields[i]]);
+	return far;
+}
+
+/* Can :has() be different now that n came or went? */
+bool
+reach_had(const struct reach *r, const struct node *top)
+{
+	const struct node *n;
+	int i;
+
+	if (r->kinds[T_HAS] == 0)
+		return false;
+	if (r->any)
+		return true;
+	for (n = top; n != NULL; n = node_next(n, top)) {
+		if (n->type != NODE_ELEMENT)
+			continue;
+		if ((reach_of(r, n->name) | (n->id != NULL ? reach_of(r,
+		    n->id) : 0)) & REACH_HAD)
+			return true;
+		for (i = 0; i < n->nclasses; i++)
+			if (reach_of(r, n->classes[i]) & REACH_HAD)
+				return true;
+		for (i = 0; i < n->nattrs; i++)
+			if (reach_of(r, n->attrs[i].name) & REACH_HAD)
+				return true;
+	}
+	return false;
+}
+
 /* ---- Does it matter? ---- */
+
+static bool
+part_names(const struct part *p, const struct node *n)
+{
+	int i, m;
+
+	if ((p->tag != NULL && p->tag != n->name && (p->tag_is == NULL ||
+	    n->space == SPACE_HTML || p->tag_is != n->name)) ||
+	    (p->id != NULL && p->id != n->id))
+		return false;
+	for (i = 0; i < p->nclasses; i++) {
+		for (m = 0; m < n->nclasses; m++)
+			if (n->classes[m] == p->classes[i])
+				break;
+		if (m == n->nclasses)
+			return false;
+	}
+	return true;
+}
+
+static enum test_kind
+kind_of(char what)
+{
+	return what == 'h' ? T_HOVER : what == 'a' ? T_ACTIVE : what == 'f' ?
+	    T_FOCUS : T_FOCUS_WITHIN;
+}
+
+/* How far it reaches from n, if that one's names fit */
+static int
+asked(const struct reach *r, const struct node *n, int i)
+{
+	int k;
+
+	for (k = i; k >= 0; k = r->askers[k].of)
+		if (!part_names(r->askers[k].p, n))
+			return REACH_NOTHING;
+	return r->askers[i].far;
+}
+
+/* Now n is where the mouse is, or not anymore; what: as for css_cares() */
+int
+reach_state(const struct reach *r, const struct node *n, char what)
+{
+	enum test_kind kind = kind_of(what);
+	int i, far = REACH_NOTHING;
+
+	for (i = 0; i < r->nasks; i++)
+		if (r->askers[i].kind == kind && reach_more(far, r->askers[
+		    i].far) != far)
+			far = reach_more(far, asked(r, n, i));
+	return far;
+}
 
 static bool
 part_cares(const struct part *p, const struct node *n, enum test_kind kind)
 {
 	const struct test *t;
-	int i, k, m;
+	int i, k;
 
 	for (t = p->tests; t != NULL; t = t->next) {
 		bool mine = t->kind == kind;
@@ -2661,18 +3037,101 @@ part_cares(const struct part *p, const struct node *n, enum test_kind kind)
 		if (mine)
 			break;
 	}
-	if (t == NULL)
-		return false;
-	if ((p->tag != NULL && p->tag != n->name && (p->tag_is == NULL ||
-	    n->space == SPACE_HTML || p->tag_is != n->name)) ||
-	    (p->id != NULL && p->id != n->id))
-		return false;
-	for (i = 0; i < p->nclasses; i++) {
-		for (m = 0; m < n->nclasses; m++)
-			if (n->classes[m] == p->classes[i])
-				break;
-		if (m == n->nclasses)
+	return t != NULL && part_names(p, n);
+}
+
+static int
+names_bit(const char *key)
+{
+	return (int)(((uintptr_t)key >> 4) * 11400714819323198485u >> 50);
+}
+
+void
+names_put(struct names *c, const char *key)
+{
+	int bit = names_bit(key);
+
+	c->bits[bit / 64] |= (uint64_t)1 << bit % 64;
+}
+
+static bool
+names_had(const struct names *c, const char *key)
+{
+	int bit = names_bit(key);
+
+	return c->bits[bit / 64] >> bit % 64 & 1;
+}
+
+static bool
+can_fit(const struct part *p, const struct names *who)
+{
+	const struct test *in;
+	int i;
+
+	for (in = p->tests; in != NULL; in = in->next)
+		if (in->kind == T_ATTR && !names_had(who, in->name))
 			return false;
+	if ((p->tag != NULL && p->tag_is == NULL && !names_had(who, p->tag)) ||
+	    (p->id != NULL && !names_had(who, p->id)))
+		return false;
+	for (i = 0; i < p->nclasses; i++)
+		if (!names_had(who, p->classes[i]))
+			return false;
+	return true;
+}
+
+/* Can some of it be about one with these names? New: these came or went, so
+ * they matter only if the one that it looks for is one of them. */
+static bool
+is_about(const struct test *t, const struct names *who, bool new)
+{
+	const struct test *in;
+	int i, k;
+
+	for (i = 0; i < t->n; i++)
+		for (k = 0; k < (new ? 1 : t->list[i].n); k++) {
+			const struct part *p = &t->list[i].parts[k];
+
+			for (in = new ? NULL : p->tests; in != NULL; in =
+			    in->next)
+				if (is_about(in, who, false))
+					return true;
+			if (can_fit(p, who))
+				return true;
+		}
+	return false;
+}
+
+/* Something is different in n that :has() asks for: mark those whose rules say
+ * so, above it and beside those. Who: the names of what's different, before and
+ * now; new: it came or went */
+bool
+reach_up(const struct reach *r, struct node *n, const struct names *who,
+    bool new)
+{
+	struct node *up, *k;
+	int i, far;
+
+	for (i = 0; i < r->nasks; i++) {
+		const struct asker *a = &r->askers[i];
+
+		if (a->kind != T_HAS || (!a->always && !is_about(a->has, who,
+		    new)))
+			continue;
+		for (up = n; up != NULL && up->type != NODE_ROOT; up =
+		    up->parent != NULL ? up->parent : up->host) {
+			for (k = a->after ? up->first : NULL; k != NULL; k =
+			    k->next) {
+				far = k->type == NODE_ELEMENT ? asked(r, k, i) :
+				    REACH_NOTHING;
+				if (!css_mark(k, far & ~REACH_HAD))
+					return false;
+			}
+			far = up->type == NODE_ELEMENT ? asked(r, up, i) :
+			    REACH_NOTHING;
+			if (!css_mark(up, far & ~REACH_HAD))
+				return false;
+		}
 	}
 	return true;
 }
@@ -2680,8 +3139,7 @@ part_cares(const struct part *p, const struct node *n, enum test_kind kind)
 bool
 css_cares(const struct sheet *s, const struct node *n, char what)
 {
-	enum test_kind kind = what == 'h' ? T_HOVER : what == 'a' ? T_ACTIVE :
-	    what == 'f' ? T_FOCUS : T_FOCUS_WITHIN;
+	enum test_kind kind = kind_of(what);
 	int i, k, m;
 
 	if (!s->tests_seen[kind])

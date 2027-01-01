@@ -160,8 +160,44 @@ dom_connected(const struct world *w, const struct node *n)
 void
 dom_changed(struct world *w)
 {
-	w->p->need_style = true;
+	w->p->need_style = w->p->need_all = true;
 	w->p->soon = true;
+}
+
+/* Is it somewhere where it can be seen? */
+static bool
+is_shown(const struct node *n)
+{
+	for (; n != NULL; n = flat_up(n))
+		if (n->type == NODE_ELEMENT && n->style != NULL &&
+		    n->style->display == W_none)
+			return false;
+	return true;
+}
+
+/* The same if it was marked what can be different. Moved: things can have other
+ * sizes, whatever their styles are. */
+static void
+marked(struct world *w, const struct node *n, bool some, bool moved)
+{
+	struct page *p = w->p;
+
+	p->need_style = p->soon = true;
+	p->need_all = p->need_all || !some;
+	p->need_layout = p->need_layout || (moved && is_shown(n));
+}
+
+/* What an element looks like can't depend on these, unless a rule says so. */
+static bool
+only_styles(const struct node *n, const char *name)
+{
+	return strcmp(name, "class") == 0 || strcmp(name, "style") == 0 ||
+	    strcmp(name, "hidden") == 0 ||
+	    strcmp(name, "role") == 0 || strcmp(name, "tabindex") == 0 ||
+	    strcmp(name, "title") == 0 || starts(name, "aria-") || starts(name,
+	    "data-") || (n->space == SPACE_HTML && strchr(n->name, '-') !=
+	    NULL && strcmp(name, "id") != 0) || (n->space == SPACE_SVG &&
+	    n->tag != TAG_svg);
 }
 
 /* Text that stays as long as the document */
@@ -358,9 +394,39 @@ tell_children(struct world *w, struct node *to, struct js_arr *in,
 	world_hook(w, HOOK_mutated, 6, a);
 }
 
+/* What stands in the slots around n can go to others now. */
+static void
+slots_moved(struct node *n)
+{
+	while (n->parent != NULL)
+		n = n->parent;
+	if (n->host != NULL)
+		css_mark(n->host, REACH_INSIDE);
+}
+
+static bool
+has_slot(const struct node *top)
+{
+	const struct node *n;
+
+	for (n = top; n != NULL; n = node_next(n, top))
+		if (n->tag == TAG_slot)
+			return true;
+	return false;
+}
+
+/* One came into n, or went. */
+static void
+marked_inside(struct world *w, struct node *n, const struct node *came)
+{
+	marked(w, n, css_mark_inside(w->p->styles, n, came), true);
+	if (came != NULL && has_slot(came))
+		slots_moved(n);
+}
+
 /* Something is different inside of it. */
 static void
-inside_changed(struct world *w, struct node *n)
+inside_changed(struct world *w, struct node *n, const struct node *came)
 {
 	w->version++;
 	if (n->host != NULL || (n->type == NODE_ELEMENT && n->shadow != NULL)) {
@@ -370,7 +436,7 @@ inside_changed(struct world *w, struct node *n)
 	}
 	if (!dom_connected(w, n))
 		return;
-	dom_changed(w);
+	marked_inside(w, n, came);
 	if (n->type != NODE_ELEMENT)
 		return;
 	if (n->tag == TAG_style)
@@ -399,7 +465,7 @@ take_out(struct world *w, struct node *n)
 	slots_clear(w->d);
 	node_take(n);
 	gone(w, n, there);
-	inside_changed(w, from);
+	inside_changed(w, from, n);
 	if (w->watching) {
 		struct js_arr *out = js_arr_new(w->J, 1);
 
@@ -434,6 +500,7 @@ put_in(struct world *w, struct node *to, struct node *n, struct node *before)
 	if (n->type == NODE_FRAGMENT) {
 		struct js_arr *all;
 		uint32_t i;
+		bool there = dom_connected(w, to);
 
 		if (n->first == NULL)
 			return;
@@ -448,8 +515,10 @@ put_in(struct world *w, struct node *to, struct node *n, struct node *before)
 			node_take(m);
 			node_put(to, m, before);
 			choose_in(w->p, m);
+			if (there)
+				marked_inside(w, to, m);
 		}
-		inside_changed(w, to);
+		inside_changed(w, to, NULL);
 		if (w->watching)
 			tell_children(w, to, all, NULL, prev, before);
 		for (i = 0; i < all->n; i++) {
@@ -465,9 +534,10 @@ put_in(struct world *w, struct node *to, struct node *n, struct node *before)
 	if (before != NULL && before->parent != to)
 		before = NULL;		/* a script has moved it just now */
 	prev = before != NULL ? before->prev : to->last;
+	slots_clear(w->d);
 	node_put(to, n, before);
 	choose_in(w->p, n);
-	inside_changed(w, to);
+	inside_changed(w, to, n);
 	if (w->watching) {
 		in = js_arr_new(J, 1);
 		js_push(J, in, dom_wrap(w, n));
@@ -494,10 +564,12 @@ empty(struct world *w, struct node *n)
 		slots_clear(w->d);
 		node_take(k);
 		gone(w, k, there);
+		if (there)
+			marked_inside(w, n, k);
 	}
 	if (!any)
 		return;
-	inside_changed(w, n);
+	inside_changed(w, n, NULL);
 	if (out != NULL)
 		tell_children(w, n, NULL, out, NULL, NULL);
 }
@@ -519,7 +591,7 @@ text_set(struct world *w, struct node *n, jsv v)
 	n->text_len = len;
 	w->version++;
 	if (n->parent != NULL && n->type == NODE_TEXT)
-		inside_changed(w, n->parent);
+		inside_changed(w, n->parent, NULL);
 	if (w->watching) {
 		a[0] = js_text(J, "characterData");
 		a[1] = dom_wrap(w, n);
@@ -1374,12 +1446,19 @@ dom_attr(struct world *w, struct node *n, const char *name, const char *value)
 	if (n->tag == TAG_script && strcmp(name, "src") == 0 && !n->ran &&
 	    value != NULL && dom_connected(w, n))
 		world_script(w, n, false);
+	if (strcmp(name, "slot") == 0 || (n->tag == TAG_slot && strcmp(name,
+	    "name") == 0)) {
+		slots_clear(w->d);
+		if (n->tag == TAG_slot)
+			slots_moved(n);
+	}
 	if ((name == n->name || strcmp(name, "slot") == 0) && n->parent !=
 	    NULL && n->parent->type == NODE_ELEMENT && n->parent->shadow !=
 	    NULL)
-		inside_changed(w, n->parent);
+		inside_changed(w, n->parent, n);
 	if (dom_connected(w, n))
-		dom_changed(w);
+		marked(w, n, css_mark_attr(w->p->styles, n, name, was),
+		    !only_styles(n, name));
 }
 
 FN(el_tag)
@@ -2274,6 +2353,7 @@ FN(fn_animate)
 		w->p->moves = motions_new(page_share);
 	motions_time(w->p->moves, now_ms());
 	w->p->need_style = w->p->soon = true;
+	css_mark(e, REACH_ITSELF);
 	return js_num(motion_add(w->p->moves, e, frames, way));
 }
 
@@ -2740,7 +2820,9 @@ FN(fn_shadow)
 		e->shadow = node_new(w->d, NODE_FRAGMENT);
 		e->shadow->host = e;
 		w->d->shadows++;
-		dom_changed(w);
+		slots_clear(w->d);
+		if (dom_connected(w, e))
+			marked_inside(w, e, NULL);
 	}
 	return dom_wrap(w, e->shadow);
 }

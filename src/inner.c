@@ -411,7 +411,7 @@ inner_hear(struct page *p, int what, struct reader *r)
 			if (get_int(r) != 0 && in->node != NULL) {
 				node_set(p->doc, in->node, intern(
 				    "bry-blocked", 11), "");
-				p->need_style = true;
+				p->need_style = p->need_all = true;
 			}
 		}
 		return true;

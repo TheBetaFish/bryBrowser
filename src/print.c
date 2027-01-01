@@ -38,12 +38,12 @@ print_begin(struct page *p, const struct paper *paper)
 	p->wide = p->w = floorf((paper->w - 2 * edge) * dense);
 	p->h = floorf((paper->h - 2 * edge) * dense);
 	p->zoom = DENSE / 96.0f;
-	p->need_style = true;
+	p->need_style = p->need_all = true;
 	page_flush(p, true);
 	/* Something doesn't fit: all of it gets smaller. */
 	if (p->layout != NULL && p->layout->w > p->w * 1.01f) {
 		p->zoom *= fmaxf(p->w / p->layout->w, 0.4f);
-		p->need_style = true;
+		p->need_style = p->need_all = true;
 		page_flush(p, true);
 	}
 }
@@ -59,7 +59,7 @@ print_end(struct page *p)
 	p->barred = was.barred;
 	about.dark = was.dark;
 	about.print = false;
-	p->need_style = true;
+	p->need_style = p->need_all = true;
 	page_flush(p, true);
 	page_scroll(p, was.x, was.y);
 	p->need_draw = true;

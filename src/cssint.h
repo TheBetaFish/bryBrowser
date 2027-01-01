@@ -74,6 +74,24 @@ int finder_find(const struct finder *f, const struct doc *d,
     bool starting, struct found *out, int room);
 bool finder_starts(const struct finder *f);
 
+/* How far others can look different if an element gets or loses a class,
+ * an id or an attribute (or its tag, for :has()): only that one, what's in it,
+ * what's around it or beside it too, or anywhere */
+struct reach;
+enum { REACH_HAD = 8 };		/* and :has() can ask for it */
+int reach_more(int a, int b);		/* the farther one */
+/* A set of (interned) names: it may say that it has more than it does. */
+struct names { uint64_t bits[256]; };
+void names_put(struct names *c, const char *key);
+bool reach_up(const struct reach *r, struct node *n, const struct names *who,
+    bool new);
+struct reach *reach_new(struct sheet *const *sheets, int n);
+void reach_free(struct reach *r);
+int reach_of(const struct reach *r, const char *key);	/* interned */
+int reach_kind(const struct reach *r, char what);
+int reach_state(const struct reach *r, const struct node *n, char what);
+bool reach_had(const struct reach *r, const struct node *came);
+
 /* What a variable stands for there, or NULL */
 const char *css_var(const struct style *st, const char *name);
 

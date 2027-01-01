@@ -4989,6 +4989,12 @@ struct kept {
 	struct vars *known;
 	struct { const struct node *n, *root; struct crowd c; } *above;
 	int room;
+	struct reach *reach;
+	int turn;			/* of the fonts */
+	bool dark_said;			/* what <meta> says */
+	int news;			/* NEWS_... */
+	struct node **new;		/* these have other styles */
+	int nnew, new_room;
 };
 
 void
@@ -5006,7 +5012,19 @@ css_kept_free(struct kept *k)
 	free(k->ids);
 	free(k->base);
 	free(k->above);
+	reach_free(k->reach);
+	free(k->new);
 	free(k);
+}
+
+/* Until all is styled the next time, what's marked doesn't matter. */
+void
+css_forget(struct kept *k)
+{
+	if (k == NULL)
+		return;
+	reach_free(k->reach);
+	k->reach = NULL;
 }
 
 static uint64_t
@@ -5093,8 +5111,11 @@ all_new(struct kept *k, const struct doc *d, struct sheet *const *sheets,
 			all = all || css_vars(sheets[i], &v) > 0;
 		}
 	all = all || at < k->nids;
-	if (!other && !all)
+	if (!other && !all) {
+		if (k->reach == NULL)
+			k->reach = reach_new(sheets, n);
 		return false;
+	}
 	k->nids = n;
 	k->ids = xrealloc(k->ids, sizeof(*k->ids) * (size_t)(n + 1));
 	for (i = 0; i < n; i++)
@@ -5105,6 +5126,8 @@ all_new(struct kept *k, const struct doc *d, struct sheet *const *sheets,
 		k->usual = finder_new(&usual_sheet, 1, around);
 	}
 	finders_make(k, sheets, roots, n, around, all);
+	reach_free(k->reach);
+	k->reach = reach_new(sheets, n);
 	return all;
 }
 
@@ -5192,7 +5215,261 @@ still(struct style *st, const struct style *was)
 	return same_all;
 }
 
-void
+/* Does what's in it have to go elsewhere? Not for what's only looked at when
+ * it's drawn, or when it's found out what's above what. */
+static bool
+holds(const struct style *s)
+{
+	return s->transform != NULL || s->turns || s->filter != NULL ||
+	    s->deep || s->eye.word == W_length || s->move_x.px != 0 ||
+	    s->move_x.pct != 0 || s->move_y.px != 0 || s->move_y.pct != 0 ||
+	    s->also_x.px != 0 || s->also_x.pct != 0 || s->also_y.px != 0 ||
+	    s->also_y.pct != 0;
+}
+
+static int
+news_of(const struct style *was, const struct style *is)
+{
+	struct style a, b;
+
+	if (was == NULL || is == NULL)
+		return was == is ? NEWS_NONE : NEWS_PLACE;
+	if (was->display == W_none && is->display == W_none)
+		return NEWS_NONE;
+	if (was->display != is->display || holds(was) != holds(is) ||
+	    (is->display == W_inline && css_filled(was) != css_filled(is)))
+		return NEWS_PLACE;
+	memcpy(&a, was, sizeof(a));
+	memcpy(&b, is, sizeof(b));
+#define SAME(f) memcpy(&a.f, &b.f, sizeof(a.f))
+	SAME(bg); SAME(border_color); SAME(bg_clip); SAME(outline_style);
+	SAME(outline_said); SAME(outline_color); SAME(outline_width);
+	SAME(outline_off); SAME(opacity); SAME(z); SAME(z_auto);
+	SAME(radius); SAME(radius_down); SAME(ovals); SAME(turns);
+	SAME(stacks); SAME(mix); SAME(mixed); SAME(one_sided); SAME(space);
+	SAME(move_x); SAME(move_y); SAME(also_x); SAME(also_y); SAME(origin);
+	SAME(transform); SAME(rotate); SAME(scale); SAME(filter);
+	SAME(clip_path); SAME(bg_image); SAME(bg_place); SAME(bg_sizes);
+	SAME(bg_repeats); SAME(bg_clips); SAME(bg_origins); SAME(bg_stills);
+	SAME(back); SAME(nback); SAME(mask_image); SAME(mask_place);
+	SAME(mask_sizes); SAME(mask_repeats); SAME(mask_clips);
+	SAME(mask_with); SAME(mask); SAME(nmask); SAME(shadow);
+	SAME(isolation); SAME(will_change); SAME(bg_mixed); SAME(behind);
+	SAME(spot); SAME(trans_ways); SAME(trans_props); SAME(trans_times);
+	SAME(trans_waits); SAME(trans_eases); SAME(anim_names);
+	SAME(anim_times); SAME(anim_waits); SAME(anim_eases);
+	SAME(anim_counts); SAME(anim_ways); SAME(anim_fills);
+	SAME(anim_stops); SAME(vars); SAME(base);
+#undef SAME
+	return memcmp(&a, &b, sizeof(a)) == 0 ? NEWS_LOOK : NEWS_PLACE;
+}
+
+static void
+node_add(struct node ***all, int *n, int *room, struct node *new)
+{
+	if (*n == *room) {
+		*room = *room * 2 + 64;
+		*all = xrealloc(*all, sizeof(**all) * (size_t)*room);
+	}
+	(*all)[(*n)++] = new;
+}
+
+/* The new one, in the old one's place if only the look is different: then the
+ * boxes still have the right one. */
+static struct style *
+news_add(struct kept *k, const struct style *was, struct style *is)
+{
+	struct style *old = (struct style *)(uintptr_t)was;
+	int news;
+
+	if (was != NULL && is != NULL && still(is, was))
+		return old;
+	news = news_of(was, is);
+	if (news > k->news)
+		k->news = news;
+	if (news == NEWS_PLACE || was == NULL)
+		return is;
+	if (is->vars != NULL && is->vars->of == is)
+		((struct vars *)(uintptr_t)is->vars)->of = old;
+	*old = *is;
+	return old;
+}
+
+int
+css_news(const struct kept *k, struct node *const **nodes, int *n)
+{
+	*nodes = k->new;
+	*n = k->nnew;
+	return k->news;
+}
+
+/* ---- What can be different ---- */
+
+bool
+css_mark(struct node *n, int reach)
+{
+	/* There's nothing beside <html>. */
+	if (reach == REACH_BESIDE && (n->parent == NULL || n->parent->type !=
+	    NODE_ROOT)) {
+		if (n->parent == NULL)
+			return false;
+		n = n->parent;
+		if (n->type == NODE_FRAGMENT && n->host != NULL)
+			n = n->host;
+	}
+	if (reach == REACH_ALL || (n->type != NODE_ELEMENT && reach !=
+	    REACH_NOTHING))
+		return false;
+	reach = reach > REACH_INSIDE ? REACH_INSIDE : reach;
+	if (n->marked < reach)
+		n->marked = (uint8_t)reach;
+	return true;
+}
+
+static bool names(const char *s, const char *words);
+
+static void
+all_names(struct names *who, const struct node *n)
+{
+	int i;
+
+	names_put(who, n->name);
+	if (n->id != NULL)
+		names_put(who, n->id);
+	for (i = 0; i < n->nclasses; i++)
+		names_put(who, n->classes[i]);
+	for (i = 0; i < n->nattrs; i++)
+		names_put(who, n->attrs[i].name);
+}
+
+/* The same, and for what's found with :has(). Name: the attribute that was
+ * something else, or NULL; came: what came into it or went */
+static bool
+mark(const struct kept *k, struct node *n, int far, const char *name,
+    const char *was, const struct node *came)
+{
+	struct names who = { 0 };
+	const struct node *in;
+	int i;
+
+	if (!css_mark(n, far & ~REACH_HAD))
+		return false;
+	if (!(far & REACH_HAD))
+		return true;
+	if (came == NULL)
+		all_names(&who, n);
+	if (name != NULL)
+		names_put(&who, intern(name, strlen(name)));
+	if (name == NULL || (strcmp(name, "class") != 0 && strcmp(name, "id") !=
+	    0))
+		was = NULL;
+	while (was != NULL && *(was += strspn(was, " \t\n\r\f")) != '\0') {
+		size_t len = strcspn(was, " \t\n\r\f");
+
+		names_put(&who, intern(was, len));
+		was += len;
+	}
+	for (in = came, i = 0; in != NULL && i < 3000; in = node_next(in, came))
+		if (in->type == NODE_ELEMENT) {
+			all_names(&who, in);
+			i++;
+		}
+	if (in != NULL)
+		memset(&who, 255, sizeof(who));
+	return reach_up(k->reach, n, &who, came != NULL);
+}
+
+/* Those classes that are in only one of two lists */
+static int
+reach_classes(const struct reach *r, const char *in, const char *other)
+{
+	int far = REACH_NOTHING;
+	size_t n, k;
+	const char *p;
+
+	for (; in != NULL && *(in += strspn(in, " \t\n\r\f")) != '\0'; in +=
+	    n) {
+		n = strcspn(in, " \t\n\r\f");
+		for (p = other; p != NULL && *(p += strspn(p, " \t\n\r\f")) !=
+		    '\0'; p += k) {
+			k = strcspn(p, " \t\n\r\f");
+			if (k == n && memcmp(p, in, n) == 0)
+				break;
+		}
+		if (p == NULL || *p == '\0')
+			far = reach_more(far, reach_of(r, intern(in, n)));
+	}
+	return far;
+}
+
+bool
+css_mark_attr(const struct kept *k, struct node *n, const char *name,
+    const char *was)
+{
+	static const char *const others = "href checked selected disabled "
+	    "required readonly placeholder open type min max value multiple "
+	    "full-screen";
+	const char *is = node_attr(n, name);
+	const struct reach *r;
+	int far;
+
+	if (k == NULL || (r = k->reach) == NULL)
+		return false;
+	far = reach_more(REACH_ITSELF, reach_of(r, intern(name, strlen(name))));
+	if (strcmp(name, "class") == 0)
+		far = reach_more(far, reach_more(reach_classes(r, was, is),
+		    reach_classes(r, is, was)));
+	else if (strcmp(name, "id") == 0) {
+		if (was != NULL)
+			far = reach_more(far, reach_of(r, intern(was,
+			    strlen(was))));
+		if (is != NULL)
+			far = reach_more(far, reach_of(r, intern(is,
+			    strlen(is))));
+		far = reach_more(far, reach_kind(r, 'v'));
+	} else if (names(name, others) || strcmp(name, "lang") == 0 ||
+	    strcmp(name, "dir") == 0)
+		far = reach_more(reach_more(far, REACH_INSIDE), reach_kind(r,
+		    'v'));
+	else if (strcmp(name, "part") == 0 || (n->space == SPACE_HTML &&
+	    (n->tag == TAG_table || n->tag == TAG_body)))
+		far = reach_more(far, REACH_INSIDE);
+	return mark(k, n, far, name, was, NULL);
+}
+
+bool
+css_mark_kind(const struct kept *k, struct node *n, char what)
+{
+	if (k == NULL || k->reach == NULL)
+		return false;
+	return mark(k, n, reach_more(REACH_ITSELF, what == 'v' ? reach_kind(
+	    k->reach, what) : reach_state(k->reach, n, what)), NULL, NULL,
+	    NULL);
+}
+
+bool
+css_mark_inside(const struct kept *k, struct node *n, const struct node *came)
+{
+	int far;
+
+	if (k == NULL || k->reach == NULL || n->type == NODE_ROOT)
+		return false;
+	if (n->type == NODE_FRAGMENT) {
+		if (n->host == NULL)
+			return false;
+		n = n->host;
+	}
+	far = reach_kind(k->reach, 'e');
+	if (came != NULL && came->type == NODE_ELEMENT) {
+		if (reach_had(k->reach, came))
+			far |= REACH_HAD;
+		far = reach_more(far, REACH_INSIDE);
+	}
+	return mark(k, n, n->shadow != NULL ? reach_more(far, REACH_INSIDE) :
+	    far, NULL, NULL, came);
+}
+
+bool
 css_style(struct doc *d, struct sheet *const *sheets,
     const struct node *const *roots, int nsheets,
     const struct surround *around, struct kept **keep, struct motions *moving,
@@ -5207,9 +5484,14 @@ css_style(struct doc *d, struct sheet *const *sheets,
 	struct node *n;
 	const char *v;
 	uint32_t last;
-	bool fresh;
-	int up = 0;
+	bool fresh, all = sheets != NULL, asks;
+	int up = 0, crowded = 0, nmarks = 0, marks_room = 0;
+	struct node **marks = NULL;
 
+	if (!all && (*keep == NULL || (*keep)->reach == NULL || (*keep)->d !=
+	    d || (*keep)->turn != typecase_turn() || (*keep)->a.total >
+	    (*keep)->size * 3 + (1 << 20)))
+		return false;
 	first_make();
 	first_style.font_size = 16 * around->zoom;
 	for (int i = 0; i < 4; i++)
@@ -5230,9 +5512,9 @@ css_style(struct doc *d, struct sheet *const *sheets,
 	j->d = d;
 	j->visited = visited;
 	j->moving = moving;
-	if (moving != NULL)
+	if (moving != NULL && all)
 		motion_begin(moving, sheets, nsheets);
-	for (n = d->root; n != NULL; n = node_next(n, NULL))
+	for (n = d->root; n != NULL && all; n = node_next(n, NULL))
 		if (n->tag == TAG_meta && (v = node_attr(n, "name")) != NULL &&
 		    same(v, "color-scheme") &&
 		    (v = node_attr(n, "content")) != NULL) {
@@ -5241,7 +5523,16 @@ css_style(struct doc *d, struct sheet *const *sheets,
 			call_scheme(c, NULL, span_of(v));
 			last_around.dark = c->dark;
 		}
-	fresh = all_new(kept, d, sheets, roots, nsheets, around, j->c.dark);
+	if (all)
+		kept->dark_said = j->c.dark;
+	j->c.dark = kept->dark_said;
+	last_around.dark = j->c.dark;
+	fresh = all && all_new(kept, d, sheets, roots, nsheets, around,
+	    j->c.dark);
+	asks = reach_kind(kept->reach, 's');
+	kept->turn = typecase_turn();
+	kept->news = all ? NEWS_PLACE : NEWS_NONE;
+	kept->nnew = 0;
 	if (fresh) {
 		old = kept->a;		/* to see what's different */
 		memset(&kept->a, 0, sizeof(kept->a));
@@ -5257,14 +5548,16 @@ css_style(struct doc *d, struct sheet *const *sheets,
 		known = kept->known;
 	last = kept->run;
 	kept->run = runs = runs == UINT32_MAX ? 1 : runs + 1;
-	slots_fill(d);
+	if (all || !d->slots_full)
+		slots_fill(d);
 	for (n = d->root; n != NULL; n = flat_next(n, NULL)) {
 		const struct style *parent;
 		const struct node *over, *root;
 		int nusual, nfound, i;
 		bool before = false, after = false;
 		const struct style *was = n->style, *was_before = n->before,
-		    *was_after = n->after;
+		    *was_after = n->after, *was_backdrop = NULL;
+		struct style *was_looks[LOOKS] = { NULL };
 		const struct crowd none = { 0 };
 		bool looks[LOOKS] = { false };
 		uint64_t from, seed = (uint64_t)typecase_turn() << 1 |
@@ -5296,13 +5589,43 @@ css_style(struct doc *d, struct sheet *const *sheets,
 		}
 		kept->above[up].n = n;
 		kept->above[up].root = root;
-		kept->above[up].c = up > 0 ? kept->above[up - 1].c : none;
+		if (n->marked < REACH_INSIDE && (n->held || (over->marked ==
+		    REACH_INSIDE || (n->parent->type == NODE_ELEMENT &&
+		    n->parent->marked == REACH_INSIDE) || (asks &&
+		    over->remade == kept->run))))
+			n->marked = REACH_INSIDE;
+		if (all)
+			n->marked = 0;
+		/* Nothing that it's made from is different. */
+		if (!all && n->marked == 0 && was != NULL && n->styled != 0 &&
+		    over->remade != kept->run) {
+			n->styled = kept->run;
+			up++;
+			crowded = crowded < up ? crowded : up;
+			j->c.dark = n->dark;
+			if (n->tag == TAG_html) {
+				j->c.root_size = root_size = was->font_size;
+				last_around.dark = n->dark;
+			}
+			continue;
+		}
+		if (!all)
+			node_add(&marks, &nmarks, &marks_room, n);
+		/* What's around it: only known where it was needed */
+		crowded = crowded < up + 1 ? crowded : up + 1;
+		for (; crowded <= up; crowded++) {
+			kept->above[crowded].c = crowded > 0 ?
+			    kept->above[crowded - 1].c : none;
+			if (crowded > 0)
+				crowd_add(&kept->above[crowded].c,
+				    kept->above[crowded - 1].n);
+		}
 		nusual = finder_find(kept->usual, d, visited,
 		    &kept->above[up].c, n, NULL, 0, false, j->usual_found,
 		    COUNT(j->usual_found));
 		nfound = rules_find(kept, j, &kept->above[up].c, n, root,
 		    false, j->found);
-		crowd_add(&kept->above[up++].c, n);
+		up++;
 		from = found_mix(found_mix(seed, j->usual_found, nusual),
 		    j->found, nfound);
 		/* There may be frames for an animation now. */
@@ -5325,9 +5648,12 @@ css_style(struct doc *d, struct sheet *const *sheets,
 		}
 		n->styled = n->remade = kept->run;
 		n->made_from = from;
-		n->before = n->after = n->backdrop = NULL;
+		n->before = n->after = NULL;
+		if (all) {
+			n->backdrop = NULL;
+			memset(n->looks, 0, sizeof(n->looks));
+		}
 		n->style = NULL;
-		memset(n->looks, 0, sizeof(n->looks));
 		start = NULL;
 		if (moving != NULL && (was == NULL || was->display == W_none) &&
 		    may_start(kept, n, root)) {
@@ -5362,10 +5688,27 @@ css_style(struct doc *d, struct sheet *const *sheets,
 		if (!fresh && was != NULL && !n->moves && still(n->style, was)) {
 			n->style = (struct style *)was;
 			n->remade = n->held ? kept->run : 0;
+		} else if (!all) {
+			/* What asks for room asks somebody else now. */
+			if (was == NULL || was->holder != n->style->holder ||
+			    was->holder_name != n->style->holder_name)
+				n->marked = REACH_INSIDE;
+			n->style = news_add(kept, was, n->style);
+		}
+		if (!all) {
+			node_add(&kept->new, &kept->nnew, &kept->new_room, n);
+			memcpy(was_looks, n->looks, sizeof(was_looks));
+			was_backdrop = n->backdrop;
+			memset(n->looks, 0, sizeof(n->looks));
+			n->backdrop = NULL;
 		}
 		n->held = false;
-		if (n->style->display == W_none)
+		if (n->style->display == W_none) {
+			if (!all && (was_before != NULL || was_after != NULL) &&
+			    was->display != W_none)
+				kept->news = NEWS_PLACE;
 			continue;
+		}
 		if (n->over != 0)
 			n->backdrop = make(j, n, n->style, nusual, nfound, 'd',
 			    NULL);
@@ -5398,13 +5741,29 @@ css_style(struct doc *d, struct sheet *const *sheets,
 			if (n->after->content == NULL)
 				n->after = NULL;
 		}
+		if (all)
+			continue;
+		n->before = news_add(kept, was_before, n->before);
+		n->after = news_add(kept, was_after, n->after);
+		n->backdrop = news_add(kept, was_backdrop, n->backdrop);
+		for (k = 0; k < LOOKS; k++)
+			if (k != LOOK_CHOSEN)
+				n->looks[k] = news_add(kept, was_looks[k],
+				    n->looks[k]);
+			else if (n->looks[k] != was_looks[k] && kept->news ==
+			    NEWS_NONE)
+				kept->news = NEWS_LOOK;
 	}
+	while (nmarks > 0)
+		marks[--nmarks]->marked = 0;
+	free(marks);
 	if (fresh)
 		kept->size = kept->a.total;
 	arena_free(&old);
 	page_dark = j->c.dark;
 	known = NULL;
 	free(j);
+	return true;
 }
 
 bool

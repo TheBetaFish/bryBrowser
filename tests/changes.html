@@ -1,0 +1,61 @@
+<!doctype html><html><head><meta charset=utf-8><title>Changes</title>
+<!-- When something changes, only what can look different is done again. Here
+  random things change, and then everything is done again: that has to make no
+  difference. tests/changes.txt has what's right -->
+</head><body><div id=r></div><pre id=out></pre><script>
+let seed = 5;
+const R=n=>{seed=(seed*1103515245+12345)&0x7fffffff;return (seed>>8)%n};
+const C=['a','b','c','d','e','f'],T=['div','span','p','x-y','section'],A=['data-q','open','hidden','lang','aria-x','checked','dir','part','title'];
+const pick=a=>a[R(a.length)];
+function simple(d){const k=R(20);let s=R(3)==0?pick(T):'';if(k<9)s+='.'+pick(C);else if(k<11)s+='['+pick(A)+']';else if(k<12)s+='['+pick(A)+'=x]';else if(k<13)s+='#i'+R(8);else if(k<14)s+=pick([':first-child',':last-child',':nth-child(2n+1)',':only-child',':empty',':nth-of-type(2)',':nth-last-child(2)']);
+ else if(k<16&&d<2)s+=':not('+sel(d+1)+')';else if(k<17&&d<2)s+=':is('+sel(d+1)+','+simple(d+1)+')';else if(k<18&&d<1)s+=':has('+pick(['','> ','+ ','~ '])+sel(d+1)+')';else if(k<19&&d<1)s+=':nth-child(2n of '+simple(d+1)+')';else s+='.'+pick(C);return s}
+function sel(d=0){let s=simple(d);for(let i=R(3);i>0;i--)s+=pick([' ',' > ',' + ',' ~ ',' '])+simple(d);return s}
+const P=[()=>'color:#'+(R(4096)+4096).toString(16).slice(1),()=>'background:#'+(R(4096)+4096).toString(16).slice(1),()=>'padding:'+R(9)+'px',()=>'display:'+pick(['block','inline','none','flex','inline-block','contents','grid']),()=>'opacity:.'+(1+R(8)),()=>'transform:translate('+R(9)+'px)',()=>'font-size:'+(8+R(20))+'px',()=>'--v:'+R(30)+'px',()=>'margin:var(--v)',()=>'border:'+R(4)+'px solid',()=>'position:'+pick(['relative','absolute','static']),()=>'z-index:'+R(5),()=>'visibility:'+pick(['hidden','visible']),()=>'container-type:inline-size',()=>'width:'+(50+R(400))+'px',()=>'outline:2px solid red',()=>'border-radius:'+R(20)+'px',()=>'filter:blur('+R(3)+'px)',()=>'overflow:'+pick(['hidden','visible','auto']),()=>'text-decoration:underline',()=>'box-shadow:0 0 '+R(9)+'px red'];
+const decl=()=>{let s='';for(let i=1+R(2);i>=0;i--)s+=pick(P)()+';';return s};
+function sheet(n,sh){let s='';for(let i=0;i<n;i++){const k=R(12);let q=sel();if(sh&&k<3)q=pick([':host','::slotted(.'+pick(C)+')',':host(.'+pick(C)+')',':host(.'+pick(C)+') .'+pick(C),':host-context(.'+pick(C)+') .'+pick(C)]);else if(k==3)q+=pick(['::before','::after','::marker','::first-letter']);else if(k==4)q+='::part(x)';
+ let b=q+'{'+(k==3?'content:"z";':'')+decl()+'}';if(k==5)b='@container (min-width:'+R(400)+'px){'+b+'}';if(k==6)b='@scope (.'+pick(C)+') to (.'+pick(C)+'){'+b+'}';s+=b+'\n'}return s}
+const st=document.createElement('style');st.textContent=sheet(40);document.head.append(st);
+const r=document.getElementById('r');
+function el(d){const e=document.createElement(pick(T));e.className=pick(C)+(R(2)?' '+pick(C):'');if(R(5)==0)e.id='i'+R(8);if(R(2))e.append('text '+R(99));if(d<4)for(let i=R(4);i>0;i--)e.append(el(d+1));
+ if(R(12)==0&&d<4){const s=e.attachShadow({mode:'open'});s.innerHTML='<style>'+sheet(8,1)+'</style><div class='+pick(C)+'><slot name=s1></slot><p part=x class='+pick(C)+'>p</p><slot></slot></div>'}return e}
+for(let i=0;i<9;i++)r.append(el(0));
+function all(){const o=[];(function w(n){for(const k of n.children){if(k.tagName!='STYLE'){o.push(k);if(k.shadowRoot)w(k.shadowRoot);w(k)}}})(r);return o}
+
+function change() {
+	const a = all();
+	for (let i = 1 + R(2); i > 0; i--) {
+		const e = pick(a), k = R(16);
+		if (!e) break;
+		if (k < 5) e.classList.toggle(pick(C));
+		else if (k < 6) e.id = R(2) ? 'i' + R(8) : '';
+		else if (k < 8) { const t = pick(A); R(2) ? e.setAttribute(t, pick(['x', 'y', ''])) : e.removeAttribute(t); }
+		else if (k < 9) e.style.cssText = decl();
+		else if (k < 10) e.append(el(3));
+		else if (k < 11) e.before(el(3));
+		else if (k < 12) { if (a.length > 40) e.remove(); }
+		else if (k < 13) { const q = pick(a); try { e.append(q); } catch { /* it's in there */ } }
+		else if (k < 14) e.firstChild ? e.firstChild.nodeType == 3 ? e.firstChild.data = 't' + R(9999) : e.prepend('u') : e.append('v');
+		else if (k < 15) e.slot = R(2) ? 's1' : '';
+		else e.hidden = !e.hidden;
+	}
+}
+const looks = ['color', 'backgroundColor', 'display', 'opacity', 'transform', 'fontSize', 'visibility', 'position', 'zIndex', 'overflowX', 'filter', 'borderTopWidth'];
+const seen = () => all().map(e => {
+	const s = getComputedStyle(e), b = getComputedStyle(e, '::before'), r = e.getBoundingClientRect();
+	return [r.x, r.y, r.width, r.height].map(v => v.toFixed(2)).join() + ';' + looks.map(k => s[k]).join() + ';' + b.color + b.content + b.paddingTop;
+});
+const anew = document.createElement('style');
+let odd = 0, things = 0;
+for (let i = 0; i < 120; i++) {
+	change();
+	const a = seen();
+	anew.textContent = '.nobody' + i + '{color:red}';
+	document.head.append(anew);
+	const b = seen();
+	things += a.length > 20;
+	odd += a.filter((v, k) => v !== b[k]).length;
+	if (R(2)) anew.remove();
+}
+r.remove();
+document.getElementById('out').textContent = `1 changes: ${things} rounds, ${odd} different`;
+</script></body></html>

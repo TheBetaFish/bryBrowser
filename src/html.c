@@ -116,6 +116,7 @@ slots_clear(struct doc *d)
 	struct node *n, *next;
 	int i;
 
+	d->slots_full = false;
 	for (i = 0; i < d->nslots; i++) {
 		for (n = d->slots[i]->slotted; n != NULL; n = next) {
 			next = n->slot_next;
@@ -190,6 +191,7 @@ slots_fill(struct doc *d)
 	struct node *n;
 
 	slots_clear(d);
+	d->slots_full = true;
 	if (d->shadows == 0)
 		return;
 	for (n = d->root; n != NULL; n = node_next_all(n, NULL))

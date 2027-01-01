@@ -309,13 +309,14 @@ slot_drop(struct page *p, int i)
 	for (k = 0; k < p->nslots; k++)
 		if (p->slot[k].parent == i)
 			slot_drop(p, k);
+	css_forget(p->styles);
 	css_free(p->slot[i].sheet);
 	free(p->slot[i].layer);
 	free(p->slot[i].media);
 	free(p->slot[i].own);
 	memset(&p->slot[i], 0, sizeof(p->slot[i]));
 	p->slot[i].parent = -2;
-	p->need_style = true;
+	p->need_style = p->need_all = true;
 }
 
 /* Read the sheet that's there now, and ask for what it imports. */
@@ -327,7 +328,7 @@ slot_fill(struct page *p, int i, const char *text, size_t len,
 
 	p->slot[i].sheet = css_parse(text, len, base, p->slot[i].media,
 	    p->slot[i].layer);
-	p->need_style = true;
+	p->need_style = p->need_all = true;
 	n = css_imports(p->slot[i].sheet);
 	for (k = 0; k < n && p->slot[i].deep < 6 && p->nslots < 4000; k++) {
 		const char *media, *layer, *link = css_import(p->slot[i].sheet,
@@ -1002,7 +1003,7 @@ doc_set(struct page *p, char *text, size_t len, bool plain)
 		p->doc->url = xstrdup(p->url);
 	}
 	p->since = now_ms();
-	p->need_style = p->need_layout = true;
+	p->need_style = p->need_all = p->need_layout = true;
 	p->later = 0;
 	p->x = p->y = 0;
 	if ((t = p->doc->title) != NULL && *t != '\0')
@@ -1179,7 +1180,7 @@ page_jump(struct page *p, const char *url)
 	}
 	if (about.moved != NULL)
 		about.moved(p, same);
-	p->need_style = true;			/* :target */
+	p->need_style = p->need_all = true;			/* :target */
 	page_to(p, h);
 	page_visited(copy);
 	if (p->world != NULL)
@@ -1200,7 +1201,7 @@ page_pop(struct page *p, const char *url, const char *state, float x, float y)
 	p->doc->url = xstrdup(url);
 	free(p->state);
 	p->state = state != NULL ? xstrdup(state) : NULL;
-	p->need_style = true;
+	p->need_style = p->need_all = true;
 	if (p->world != NULL)
 		world_popped(p->world, state != NULL ? state : "", was);
 	page_scroll(p, x, y);
@@ -1385,12 +1386,14 @@ got_entry(struct entry *e, struct request *r, struct page *p)
 			d->pic = e->pic;
 			d->pic_failed = e->failed;
 			alt = node_attr(d, "alt");
-			/* Nothing moves if its size was known. But unless both
+			/* Nothing moves if its size was known, and isn't some
+			 * share of what may depend on it. But unless both
 			 * sides were given, its text has stood in for it, and
 			 * has to go. */
-			if (st == NULL || !len_is(st->width) || (!len_is(
-			    st->height) && (st->ratio == 0 || (alt != NULL &&
-			    *alt != '\0'))) || e->failed)
+			if (st == NULL || !len_is(st->width) ||
+			    len_has_pct(st->width) || len_has_pct(st->height) ||
+			    (!len_is(st->height) && (st->ratio == 0 ||
+			    (alt != NULL && *alt != '\0'))) || e->failed)
 				p->need_layout = true;
 		}
 	}
@@ -1500,6 +1503,117 @@ background_want(struct page *p, const struct style *st)
 }
 
 static void
+looked(struct page *p, struct node *n)
+{
+	/* A picture in the page is colored by its style sheets. */
+	if (n->tag == TAG_svg && n->pic_own && n->style != NULL &&
+	    n->style->display != W_none)
+		svg_colors(p, n);
+	/* Not for what can't be seen */
+	if (n->style != NULL && n->style->display == W_none)
+		return;
+	background_want(p, n->style);
+	background_want(p, n->before);
+	background_want(p, n->backdrop);
+	background_want(p, n->after);
+}
+
+/* The <svg> that it's in */
+static struct node *
+svg_top(struct node *n)
+{
+	while (n->parent != NULL && n->parent->space == SPACE_SVG)
+		n = n->parent;
+	return n;
+}
+
+static bool
+any_of(const char *is, const char *const *ids, int n)
+{
+	int i;
+
+	for (i = 0; i < n && i < 32; i++)
+		if (ids[i] == is)
+			return true;
+	return false;
+}
+
+/* Does the picture ask for something of these names? More than 32 are too many
+ * to look for. */
+static bool
+uses_one(const struct node *svg, const char *const *ids, int n)
+{
+	const char *p = svg->text, *end = p != NULL ? p + svg->text_len : p;
+	size_t len;
+	int i;
+
+	while (p != NULL && (p = memchr(p, '#', (size_t)(end - p))) != NULL) {
+		if (n > 32)
+			return true;
+		p++;
+		for (i = 0; i < n; i++) {
+			len = strlen(ids[i]);
+			if (len <= (size_t)(end - p) && memcmp(p, ids[i],
+			    len) == 0)
+				return true;
+		}
+	}
+	return false;
+}
+
+/* Only what was marked. False if it takes more than that */
+static bool
+style_some(struct page *p)
+{
+	struct node *const *all, *n, *top;
+	const char *ids[32];
+	int i, k, news, nids = 0;
+
+	if (p->need_all || p->styles == NULL || p->moves == NULL || p->letters
+	    == NULL)
+		return false;
+	motions_time(p->moves, now_ms());
+	typecase_use(p->letters);
+	if (!css_style(p->doc, NULL, NULL, 0, &p->around, &p->styles, p->moves,
+	    page_was))
+		return false;
+	p->dark = css_dark(p->doc);
+	news = css_news(p->styles, &all, &k);
+	for (i = 0; i < k; i++) {
+		n = all[i];
+		if (n->space != SPACE_SVG) {
+			looked(p, n);
+			continue;
+		}
+		/* Others can use those that have a name, with all in them. */
+		for (top = n; top != NULL && top->space == SPACE_SVG; top =
+		    top->parent)
+			if (top->id != NULL && nids <= COUNT(ids) && !any_of(
+			    top->id, ids, nids)) {
+				if (nids < COUNT(ids))
+					ids[nids] = top->id;
+				nids++;
+			}
+		top = svg_top(n);
+		if (top != n || i == 0 || top != all[i - 1])
+			looked(p, top);
+	}
+	for (n = p->doc->root; n != NULL && (nids > 0 || p->need_svg); n =
+	    flat_next(n, NULL))
+		if (n->tag == TAG_svg && (n->pic_said == NULL || (nids > 0 &&
+		    uses_one(n, ids, nids))))
+			looked(p, n);
+	p->need_svg = false;
+	if (news == NEWS_PLACE || p->layout == NULL)
+		p->need_layout = true;
+	else if (news == NEWS_LOOK && !p->need_layout)
+		layout_items(p->layout, p->w, p->h);
+	if (news != NEWS_NONE)
+		p->need_draw = p->laid = true;
+	return true;
+}
+
+static void
 style(struct page *p)
 {
 	struct sheet **s = xmalloc(sizeof(*s) * (size_t)(p->nslots + 3));
@@ -1535,19 +1649,10 @@ style(struct page *p)
 	p->dark = css_dark(p->doc);
 	free(s);
 	free(roots);
-	for (n = p->doc->root; n != NULL; n = flat_next(n, NULL)) {
-		/* A picture in the page is colored by its style sheets. */
-		if (n->tag == TAG_svg && n->pic_own && n->style != NULL &&
-		    n->style->display != W_none)
-			svg_colors(p, n);
-		/* Not for what can't be seen */
-		if (n->style != NULL && n->style->display == W_none)
-			continue;
-		background_want(p, n->style);
-		background_want(p, n->before);
-		background_want(p, n->backdrop);
-		background_want(p, n->after);
-	}
+	for (n = p->doc->root; n != NULL; n = flat_next(n, NULL))
+		looked(p, n);
+	p->need_svg = p->need_all = false;
+	p->need_layout = true;
 }
 
 /* Get the fonts that some text turned out to need. True if one was here. */
@@ -1576,10 +1681,11 @@ letters_want(struct page *p)
 void
 page_faces(struct page *p, const char *text)
 {
+	css_forget(p->styles);
 	css_free(p->own_faces);
 	p->own_faces = css_parse(text, strlen(text), p->doc->base, NULL,
 	    NULL);
-	p->need_style = true;
+	p->need_style = p->need_all = true;
 }
 
 /* ---- <filter> for what's not in an <svg> ---- */
@@ -1766,9 +1872,14 @@ page_flush(struct page *p, bool layout)
 	    NULL))
 		return;
 	if (p->need_style || (p->layout == NULL && !p->need_layout)) {
-		style(p);
+		if (!style_some(p))
+			style(p);
 		p->need_style = false;
-		p->need_layout = p->stale = true;
+		if (p->need_layout) {
+			layout_free(p->layout);
+			p->layout = NULL;
+			p->stale = true;
+		}
 	}
 	if (!layout || !p->need_layout)
 		return;
@@ -1783,7 +1894,8 @@ page_flush(struct page *p, bool layout)
 		/* What depends on how much room there is in its container */
 		if (!again && rooms++ < 4 && css_holders(p->doc)) {
 			motions_calm(p->moves, true);
-			style(p);
+			if (!style_some(p))
+				style(p);
 			motions_calm(p->moves, false);
 			again = true;
 		}
@@ -1815,7 +1927,7 @@ page_moves(struct page *p, int64_t now)
 		p->need_layout = p->soon = true;
 		break;
 	case MOVES_STYLE:
-		p->need_style = p->soon = true;
+		p->need_style = p->need_layout = p->soon = true;
 		break;
 	}
 }
@@ -1922,7 +2034,8 @@ page_size(struct page *p, float w, float h, float zoom)
 
 	if (p->wide == w && p->h == h && p->zoom == zoom)
 		return;
-	p->need_style = p->resized = true;	/* media queries, and vw */
+	/* Media queries, and vw */
+	p->need_style = p->need_all = p->resized = true;
 	p->wide = w;
 	p->w = w - (p->barred ? p->bar : 0);
 	p->h = h;
@@ -2302,6 +2415,7 @@ page_sheet_text(struct page *p, struct node *n, const char *text)
 	for (k = 0; k < p->nslots; k++)
 		if (p->slot[k].parent == i)
 			slot_drop(p, k);
+	css_forget(p->styles);
 	css_free(p->slot[i].sheet);
 	p->slot[i].sheet = NULL;
 	free(p->slot[i].own);
@@ -2339,7 +2453,7 @@ page_svg(struct page *p, struct node *n)
 	n->pic_said = NULL;
 	n->pic_other = NULL;
 	svg_in(p, n);
-	p->need_style = true;
+	p->need_style = p->need_svg = true;
 }
 
 static void
@@ -2654,7 +2768,7 @@ page_push(struct page *p, const char *url, const char *state, bool replace)
 		p->npast++;
 	free(p->state);
 	p->state = xstrdup(state);
-	p->need_style = true;
+	p->need_style = p->need_all = true;
 	page_visited(p->url);
 	if (about.moved != NULL)
 		about.moved(p, replace);
@@ -2681,8 +2795,10 @@ cares(struct page *p, const struct node *was, const struct node *is, char what)
 			for (i = 0; n->type == NODE_ELEMENT && i < k; i++)
 				if (css_cares(s[i], n, what)) {
 					p->need_style = p->soon = true;
-					free(s);
-					return;
+					p->need_all = p->need_all ||
+					    !css_mark_kind(p->styles,
+					    (struct node *)(uintptr_t)n, what);
+					break;
 				}
 			if (what == 'f')
 				break;

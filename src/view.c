@@ -1157,7 +1157,7 @@ use(struct node *at, bool tab)
 		if (n->tag == TAG_summary && n->parent != NULL &&
 		    n->parent->tag == TAG_details) {
 			page_details(p, n->parent, !n->parent->open);
-			p->need_style = true;
+			p->need_style = p->need_all = true;
 			p->later = 0;
 			return true;
 		}
@@ -2319,7 +2319,8 @@ hear(struct msg *m)
 		about.compat = get_int(r) != 0;
 		about.no_ads = get_int(r) != 0;
 		about.jumps = get_int(r) != 0;
-		p->need_style = p->lit = p->doc != NULL;
+		p->need_style = p->need_all = p->lit = p->doc !=
+		    NULL;
 		break;
 	case TO_SIZE:
 		me.w = get_num(r, 1, 20000);

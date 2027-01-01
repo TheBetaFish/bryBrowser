@@ -9,6 +9,9 @@
 #include "seen.h"
 #include "svgint.h"
 
+#ifdef __SSE2__
+#include <emmintrin.h>
+#endif
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -1485,6 +1488,24 @@ struct sheet_of_paper {
 /* The four parts of a pixel, with room to add many up */
 typedef uint32_t four_sums __attribute__((vector_size(16)));
 
+#ifdef __SSE2__
+static inline four_sums
+parts_of(uint32_t c)
+{
+	__m128i none = _mm_setzero_si128();
+
+	return (four_sums)_mm_unpacklo_epi16(_mm_unpacklo_epi8(
+	    _mm_cvtsi32_si128((int)c), none), none);
+}
+
+static inline uint32_t
+whole_of(four_sums v)
+{
+	__m128i half = _mm_packs_epi32((__m128i)v, (__m128i)v);
+
+	return (uint32_t)_mm_cvtsi128_si32(_mm_packus_epi16(half, half));
+}
+#else
 static inline four_sums
 parts_of(uint32_t c)
 {
@@ -1492,10 +1513,16 @@ parts_of(uint32_t c)
 }
 
 static inline uint32_t
+whole_of(four_sums v)
+{
+	return v[0] | v[1] << 8 | v[2] << 16 | v[3] << 24;
+}
+#endif
+
+static inline uint32_t
 shared(four_sums sum, uint32_t by)
 {
-	sum = sum * by >> 24;
-	return sum[0] | sum[1] << 8 | sum[2] << 16 | sum[3] << 24;
+	return whole_of(sum * by >> 24);
 }
 
 /* Each pixel becomes what's around it on average: "by" of them to both sides.
@@ -1561,14 +1588,124 @@ blur_down(uint32_t *px, int w, int h, int by)
 }
 
 static void
-blur(struct sheet_of_paper *p, float by)
+blur_whole(uint32_t *px, int w, int h, float by)
 {
 	int r = (int)(by * 0.94f + 0.5f), i;
 
 	for (i = 0; i < 3 && r > 0; i++) {
-		blur_across(p->px, p->w, p->h, r);
-		blur_down(p->px, p->w, p->h, r);
+		blur_across(px, w, h, r);
+		blur_down(px, w, h, r);
 	}
+}
+
+/* Each "step" by "step" pixels as one */
+static void
+made_small(const struct sheet_of_paper *p, int step, uint32_t *to, int w,
+    int h)
+{
+	int x, y, i, k;
+
+	for (y = 0; y < h; y++)
+		for (x = 0; x < w; x++) {
+			four_sums sum = { 0 };
+			int high = p->h - y * step, wide = p->w - x * step;
+
+			high = high < step ? high : step;
+			wide = wide < step ? wide : step;
+			for (i = 0; i < high; i++)
+				for (k = 0; k < wide; k++)
+					sum += parts_of(p->px[(size_t)(y *
+					    step + i) * (size_t)p->w +
+					    (size_t)(x * step + k)]);
+			sum += (uint32_t)(high * wide / 2);
+			*to++ = whole_of(sum / (uint32_t)(high * wide));
+		}
+}
+
+/* Which two of the small ones a pixel is between, and how far (of 256) */
+static int
+small_at(int at, int step, int n, int *next)
+{
+	int far = (at * 2 + 1 - step) * 128 / step, i = far >> 8;
+
+	*next = i + 1 < 0 ? 0 : i + 1 < n ? i + 1 : n - 1;
+	return (i < 0 ? 0 : i) << 8 | (far & 255);
+}
+
+static void
+made_large(const uint32_t *from, int w, int h, int step,
+    struct sheet_of_paper *p)
+{
+	/* Times 128, so that it still fits into 16 bits with a sign */
+	int16_t (*row)[4] = xmalloc(sizeof(*row) * (size_t)w);
+	int x, y, next, at, k;
+	struct { int a, b; int16_t f[8]; } *where = xmalloc(sizeof(*where) *
+	    (size_t)p->w);
+
+	for (x = 0; x < p->w; x++) {
+		at = small_at(x, step, w, &where[x].b);
+		where[x].a = at >> 8;
+		for (k = 0; k < 8; k += 2) {
+			where[x].f[k] = (int16_t)(256 - (at & 255));
+			where[x].f[k + 1] = (int16_t)(at & 255);
+		}
+	}
+	for (y = 0; y < p->h; y++) {
+		uint32_t *to = p->px + (size_t)y * (size_t)p->w;
+		const uint32_t *a, *b;
+		int f;
+
+		at = small_at(y, step, h, &next);
+		a = from + (size_t)(at >> 8) * (size_t)w;
+		b = from + (size_t)next * (size_t)w;
+		f = at & 255;
+		for (x = 0; x < w; x++)
+			for (k = 0; k < 4; k++)
+				row[x][k] = (int16_t)(((int)(a[x] >> k * 8 &
+				    255) * (256 - f) + (int)(b[x] >> k * 8 &
+				    255) * f) >> 1);
+		for (x = 0; x < p->w; x++) {
+			const int16_t *c = row[where[x].a], *d = row[where[
+			    x].b], *by = where[x].f;
+#ifdef __SSE2__
+			__m128i v = _mm_madd_epi16(_mm_unpacklo_epi16(
+			    _mm_loadl_epi64((const __m128i *)(const void *)c),
+			    _mm_loadl_epi64((const __m128i *)(const void *)d)),
+			    _mm_loadu_si128((const __m128i *)(const void *)
+			    by));
+
+			to[x] = whole_of((four_sums)_mm_srli_epi32(
+			    _mm_add_epi32(v, _mm_set1_epi32(1 << 14)), 15));
+#else
+			to[x] = 0;
+			for (k = 0; k < 4; k++)
+				to[x] |= (uint32_t)((c[k] * by[0] + d[k] *
+				    by[1] + (1 << 14)) >> 15) << k * 8;
+#endif
+		}
+	}
+	free(where);
+	free(row);
+}
+
+/* A wide blur leaves nothing small to be seen, so a smaller copy will do. */
+static void
+blur(struct sheet_of_paper *p, float by)
+{
+	int step = by >= 16 ? 4 : by >= 6 ? 2 : 1, w, h;
+	uint32_t *px;
+
+	if (step == 1) {
+		blur_whole(p->px, p->w, p->h, by);
+		return;
+	}
+	w = (p->w + step - 1) / step;
+	h = (p->h + step - 1) / step;
+	px = xmalloc(sizeof(*px) * (size_t)w * (size_t)h);
+	made_small(p, step, px, w, h);
+	blur_whole(px, w, h, by / (float)step);
+	made_large(px, w, h, step, p);
+	free(px);
 }
 
 /* One line under, through or over text. along: where it is on the page, so that

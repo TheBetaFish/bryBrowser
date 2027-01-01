@@ -880,6 +880,17 @@ weight_of(const struct motion *m)
 	return most;
 }
 
+/* Nobody sees whether it moves. Once it's shown, its styles are new anyway. */
+static bool
+is_hidden(const struct node *n)
+{
+	for (; n != NULL; n = flat_up(n))
+		if (n->type == NODE_ELEMENT && (n->style == NULL ||
+		    n->style->display == W_none))
+			return true;
+	return false;
+}
+
 enum moves
 motions_tick(struct motions *all, int64_t now, const struct surround *around,
     void (*colored)(struct page *p, struct node *svg),
@@ -923,10 +934,14 @@ motions_tick(struct motions *all, int64_t now, const struct surround *around,
 				break;
 		if (k != m)
 			continue;
-		for (k = m; k != NULL; k = k->next)
+		/* Its own display may be what moves. */
+		for (k = is_hidden(m->pseudo != 0 ? m->node :
+		    flat_up(m->node)) ? NULL : m; k != NULL; k = k->next)
 			if (k->node == m->node && k->pseudo == m->pseudo &&
 			    k->seen) {
 				w = weight_of(k);
+				if (w > 1)
+					css_mark(m->node, REACH_ITSELF);
 				if ((enum moves)(w + 1) > r)
 					r = (enum moves)(w + 1);
 			}
@@ -1044,6 +1059,8 @@ motion_do(struct motions *all, int id, char what, float v)
 		;
 	if (m == NULL)
 		return -1;
+	if (what != 'g')
+		css_mark(m->node, REACH_ITSELF);
 	switch (what) {
 	case 'p':
 		if (m->over)

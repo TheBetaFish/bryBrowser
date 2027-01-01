@@ -73,6 +73,8 @@ struct node {
 	 * it doesn't fit any more. The hash is of what it's made from. */
 	uint32_t styled, remade;
 	uint64_t made_from;
+	uint8_t marked;			/* other rules can fit: REACH_ITSELF, or
+					 * REACH_INSIDE for what's in it, too */
 	int index;			/* its place among elements around it */
 	/* It's shown over all of the page: the later, the higher. */
 	unsigned over;
@@ -133,6 +135,7 @@ struct doc {
 	unsigned overs;
 	struct node **slots;		/* that have something in them */
 	int nslots, slots_room;
+	bool slots_full;		/* slots_fill() was the last one */
 };
 
 /* The text has to be UTF-8, and stay for as long as the document does. */

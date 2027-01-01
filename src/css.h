@@ -260,11 +260,28 @@ const struct face_rule *css_face(const struct sheet *s, int i,
 struct motions;
 struct kept;
 void css_kept_free(struct kept *k);
-/* Each sheet is for the page (its root is NULL) or for one shadow tree. */
-void css_style(struct doc *d, struct sheet *const *sheets,
+void css_forget(struct kept *k);	/* before a sheet is freed */
+/* What came of it: nothing, what only looks different, or what can have other
+ * sizes and places */
+enum { NEWS_NONE, NEWS_LOOK, NEWS_PLACE };
+/* Each sheet is for the page (its root is NULL) or for one shadow tree. With
+ * sheets NULL only what was marked gets new ones; false if that can't be. */
+bool css_style(struct doc *d, struct sheet *const *sheets,
     const struct node *const *roots, int n,
     const struct surround *around, struct kept **keep, struct motions *moving,
     bool (*visited)(const char *url));
+int css_news(const struct kept *k, struct node *const **nodes, int *n);
+/* Marking: what can be different after something changed. The attribute has its
+ * new value; what it was can be NULL. What: see css_cares(), and 'v' for what
+ * fields are like. True if it did. What came into or out of an element, or NULL
+ * for some text */
+enum { REACH_NOTHING, REACH_ITSELF, REACH_INSIDE, REACH_BESIDE, REACH_ALL };
+bool css_mark(struct node *n, int reach);	/* false: all can be */
+bool css_mark_attr(const struct kept *k, struct node *n, const char *name,
+    const char *was);
+bool css_mark_kind(const struct kept *k, struct node *n, char what);
+bool css_mark_inside(const struct kept *k, struct node *n,
+    const struct node *came);
 bool css_holders(struct doc *d);
 /* The style of a box that no element stands for */
 struct style *css_plain(const struct style *parent, struct arena *a,
@@ -283,6 +300,13 @@ len_px(struct len l, float of)
 		return a;
 	b = l.px2 + l.pct2 * of / 100;
 	return l.op == '<' ? (a < b ? a : b) : (a > b ? a : b);
+}
+
+/* Inside a line, one has an area only if there's something to be seen of it. */
+static inline bool
+css_filled(const struct style *s)
+{
+	return (s->bg >> 24) != 0 || s->bg_image != NULL;
 }
 
 static inline bool
