@@ -18,10 +18,22 @@ extern struct settings {
 	bool backs;			/* backgrounds are printed */
 	bool no_scripts;		/* the user doesn't want any */
 	bool fresh;			/* don't open the last tabs again */
+	bool jumps;			/* pages don't glide when scrolled */
+	int search;			/* which of searches */
+	float zoom;
 	bool private;			/* nothing stays: it's all forgotten
 					 * when this window is closed */
 } settings;
 void settings_changed(void);
+
+/* Who looks for words in the web */
+extern const struct search { const char *name, *url; } searches[];
+extern const int nsearches;
+
+/* The small pictures of sites, which tabs have: 32x32, premultiplied */
+enum { ICON = 32 };
+const uint32_t *icon_for(const char *url);	/* or NULL */
+void icon_keep(const char *url, const uint8_t *px);
 /* Compatibility mode: the browser tells this address's site that it's Firefox.
  * Any thread may ask. */
 bool compat_for(const char *url);

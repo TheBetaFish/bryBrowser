@@ -33,7 +33,8 @@ enum { FILE_MOST = 200 * 1024 * 1024, NAME_MOST = 200, URL_MOST = 1 << 20,
 struct ask {
 	char what;		/* 'd' a download; 'r' read, 'w' write, 'n'
 				 * write without an answer, 'a' add to the end
-				 * without one, 'x' remove. On the shelf: 'o'
+				 * without one, 'x' remove, 'e' that download is
+				 * all there, 'c' it isn't wanted. On the shelf: 'o'
 				 * open, 'n' the same, 'f' forget */
 	char name[NAME_MOST + 1];
 	uint32_t n;		/* how many bytes follow */
@@ -167,7 +168,7 @@ static bool
 known(const char *name)
 {
 	static const char *const names[] = { "bookmarks", "cookies", "history",
-	    "tabs", "settings", "sites", "data", "passwords" };
+	    "tabs", "settings", "sites", "data", "passwords", "icons" };
 	int i;
 
 	for (i = 0; i < COUNT(names); i++)
@@ -267,9 +268,33 @@ visitor(int listener, int to)
 	close(fd);
 }
 
+struct names { char **s; int n; };
+
+static void
+names_add(struct names *l, const char *name)
+{
+	l->s = xrealloc(l->s, sizeof(*l->s) * (size_t)(l->n + 1));
+	l->s[l->n++] = xstrdup(name);
+}
+
+static bool
+names_drop(struct names *l, const char *name)
+{
+	int i;
+
+	for (i = 0; i < l->n && strcmp(l->s[i], name) != 0; i++)
+		;
+	if (i == l->n)
+		return false;
+	free(l->s[i]);
+	l->s[i] = l->s[--l->n];
+	return true;
+}
+
 static void
 keep(int fd, int listener, int visits, int folder, int downloads)
 {
+	struct names made = { NULL, 0 };
 	struct ask q;
 
 	for (;;) {
@@ -285,8 +310,12 @@ keep(int fd, int listener, int visits, int folder, int downloads)
 			visitor(listener, visits);
 		if (p[0].revents == 0)
 			continue;
-		if (!read_all(fd, &q, sizeof(q)))
+		if (!read_all(fd, &q, sizeof(q))) {
+			/* A half of a file is worth nothing. */
+			while (made.n > 0)
+				unlinkat(downloads, made.s[--made.n], 0);
 			break;
+		}
 		memset(&a, 0, sizeof(a));
 		q.name[NAME_MOST] = '\0';
 		if (q.what == 'd') {
@@ -294,8 +323,18 @@ keep(int fd, int listener, int visits, int folder, int downloads)
 			file = new_file(downloads, a.name);
 			a.error = file < 0 ? errno : 0;
 			answer(fd, &a, file);
-			if (file >= 0)
+			if (file >= 0) {
 				close(file);
+				names_add(&made, a.name);
+			}
+			continue;
+		}
+		/* Only what it has made itself can be removed. */
+		if (q.what == 'e' || q.what == 'c') {
+			if (!names_drop(&made, q.name))
+				_exit(1);
+			if (q.what == 'c')
+				unlinkat(downloads, q.name, 0);
 			continue;
 		}
 		if (!known(q.name) || q.n > FILE_MOST || (secret && !(q.what ==
@@ -848,30 +887,35 @@ keeper_remove(const char *name)
 	file_ask('x', name, "", 0, NULL);
 }
 
-char *
-keeper_download(const char *name, const void *data, size_t n)
+int
+keeper_download(const char *name, char **got)
 {
 	struct ask q;
 	struct answer a;
 	char *clean = keeper_name(name);
-	int file, e = 0;
+	int file;
 
 	memset(&q, 0, sizeof(q));
 	q.what = 'd';
 	snprintf(q.name, sizeof(q.name), "%s", clean);
 	free(clean);
 	if (!ask(&link_fd, &q, "", 0, &a, &file) || file < 0)
-		return NULL;
-	if (!write_all(file, data, n))
-		e = errno;
-	if (close(file) < 0 && e == 0)
-		e = errno;
-	if (e != 0) {
-		errno = e;
-		return NULL;
-	}
+		return -1;
 	a.name[NAME_MOST] = '\0';
-	return xstrdup(a.name);
+	*got = xstrdup(a.name);
+	return file;
+}
+
+void
+keeper_download_end(const char *name, bool all)
+{
+	struct ask q;
+
+	memset(&q, 0, sizeof(q));
+	q.what = all ? 'e' : 'c';
+	snprintf(q.name, sizeof(q.name), "%s", name);
+	if (link_fd >= 0)
+		write_all(link_fd, &q, sizeof(q));
 }
 
 int

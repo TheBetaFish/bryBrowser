@@ -95,6 +95,7 @@ bool url_split(const char *url, struct url *u);
  * caller frees it. */
 char *url_join(const char *base, const char *link);
 /* What's typed by the user: an address, or words to search for. */
+extern const char *url_search;	/* what words to look for go behind */
 char *url_typed(const char *text);
 bool url_same_page(const char *a, const char *b);	/* but for the #part */
 /* "https://a.test:8080", which is what scripts are bound to; or "null". The

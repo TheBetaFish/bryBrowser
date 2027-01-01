@@ -175,6 +175,7 @@ for_page(const char *url, const char *want)
 static void
 first(void)
 {
+	static uint8_t icon[ICON * ICON * 4];
 	/* A known answer: "password" and "salt", 4096 times */
 	static const uint8_t known[] = { 0xc5, 0xe4, 0x78, 0xd5, 0x92, 0x88,
 	    0xc8, 0x41, 0xaa, 0x53, 0x0d, 0xb6, 0x84, 0x5c, 0x4c, 0x8d };
@@ -239,6 +240,9 @@ first(void)
 	been_add("https://a.test/2", "Two", "a.test");
 	been_title("https://a.test/2", "Two, really");
 	mark_toggle("https://a.test/", "A mark");
+	memset(icon, 200, sizeof(icon));
+	icon[0] = 255;			/* brighter than it can be */
+	icon_keep("https://a.test/1", icon);
 	settings.no_scripts = true;
 	compat_toggle("https://www.a.test/x");
 	compat_toggle("https://b.test/");
@@ -299,6 +303,9 @@ second(void)
 	for (i = 0; i < k; i++)
 		free(host[i]);
 	free(host);
+	is("the small pictures", icon_for("https://a.test/2") != NULL &&
+	    icon_for("https://a.test/2")[0] == 0xc8c8c8c8 && icon_for(
+	    "https://b.test/") == NULL);
 	sites_forget("a.test");
 	been_forget();
 }
@@ -318,17 +325,46 @@ third(void)
 	    0);
 	is("so it was in IndexedDB", *in_vault("https://a.test") == '\0' &&
 	    strcmp(in_vault("https://b.test"), "a,of b,") == 0);
-	is("the history was", nbeen == 0);
+	is("the history was", nbeen == 0 && icon_for("https://a.test/") ==
+	    NULL);
 	is("its compatibility mode too", !compat_for("https://a.test/") &&
 	    compat_for("https://c.test/"));
 	is("bookmarks weren't", nmarks == 1);
 	sites_forget(NULL);
 }
 
+/* A file that comes, and one that the user doesn't want any more */
+static void
+downloads(void)
+{
+	char *name, *other, path[300];
+	int fd = keeper_download("../a/x.bin", &name), no;
+	struct stat st;
+
+	is("a download has a place", fd >= 0 && write(fd, "abc", 3) == 3);
+	no = keeper_download("../a/x.bin", &other);
+	is("each has its own", no >= 0 && strcmp(name, other) != 0 &&
+	    strchr(name, '/') == NULL);
+	close(fd);
+	close(no);
+	keeper_download_end(name, true);
+	keeper_download_end(other, false);
+	usleep(200000);
+	snprintf(path, sizeof(path), "%s/Downloads/%s", getenv("HOME"), name);
+	is("it's there", stat(path, &st) == 0 && st.st_size == 3);
+	unlink(path);
+	snprintf(path, sizeof(path), "%s/Downloads/%s", getenv("HOME"), other);
+	is("and the other isn't", stat(path, &st) != 0);
+	snprintf(path, sizeof(path), "%s/Downloads", getenv("HOME"));
+	rmdir(path);
+}
+
 static void
 fourth(void)
 {
 	char **host;
+
+	downloads();
 
 	is("all sites were forgotten", sites_all(&host) == 0);
 	is("no passwords either", nlogins == 0 && !logins_guarded());
@@ -339,7 +375,7 @@ main(void)
 {
 	static void (*const part[])(void) = { first, second, third, fourth };
 	static const char *const file[] = { "bookmarks", "cookies", "history",
-	    "tabs", "settings", "sites", "data", "lock", "open" };
+	    "icons", "tabs", "settings", "sites", "data", "lock", "open" };
 	char home[] = "/tmp/bryBrowser.XXXXXX", path[200];
 	struct stat st;
 	int i, status, wrong = 0;

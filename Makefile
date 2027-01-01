@@ -25,13 +25,13 @@ OBJS	= src/base.o src/url.o src/inflate.o src/net.o src/shelf.o src/h2.o src/soc
 	  src/layout.o src/lines.o src/flex.o src/grid.o src/table.o src/font.o \
 	  src/edit.o src/paint.o src/seen.o src/page.o src/choose.o src/jsdom.o src/world.o src/motion.o src/canvas.o src/jsmedia.o \
 	  src/keeper.o src/hands.o src/fence.o src/wire.o src/cell.o src/cookies.o src/fetch.o \
-	  src/recall.o src/wasm.o src/wasmrun.o src/wasmfast.o src/jswasm.o src/ads.o src/logins.o src/pack.o src/pdf.o src/print.o src/own.o src/view.o src/tab.o src/kin.o src/vault.o src/inner.o $(MEDIA) $(JS)
+	  src/recall.o src/wasm.o src/wasmrun.o src/wasmfast.o src/jswasm.o src/ads.o src/logins.o src/pack.o src/pdf.o src/print.o src/own.o src/view.o src/tab.o src/downs.o src/kin.o src/vault.o src/inner.o $(MEDIA) $(JS)
 HDRS	= src/base.h src/blend.h src/cert.h src/colors.h src/crypto.h src/css.h src/cssint.h \
 	  src/curves.h src/dom.h src/edit.h src/entities.h src/font.h src/keeper.h src/hands.h src/fence.h src/letters.h src/typeface.h src/layout.h src/layoutint.h \
 	  src/net.h src/shelf.h src/h2.h src/page.h src/paint.h src/seen.h src/picture.h src/roots.h src/shape.h \
 	  src/js.h src/jsint.h src/wasm.h src/x86.h src/tls.h src/unicode.h src/usual.h src/webptab.h \
 	  src/canvas.h src/choose.h src/jsdom.h src/motion.h src/web.h src/world.h src/wire.h src/cell.h src/zone.h \
-	  src/cookies.h src/fetch.h src/recall.h src/ads.h src/logins.h src/pack.h src/pdf.h src/print.h src/own.h src/tab.h src/view.h \
+	  src/cookies.h src/fetch.h src/recall.h src/ads.h src/logins.h src/pack.h src/pdf.h src/print.h src/own.h src/tab.h src/downs.h src/view.h \
 	  src/kin.h src/vault.h src/inner.h src/netint.h src/sock.h \
 	  src/bools.h src/box.h src/film.h src/filmint.h src/mp3tab.h src/aactab.h \
 	  src/opus.h src/opustab.h src/sound.h src/vp9tab.h src/player.h src/tone.h \
@@ -39,14 +39,17 @@ HDRS	= src/base.h src/blend.h src/cert.h src/colors.h src/crypto.h src/css.h src
 
 all: bryBrowser
 
-bryBrowser: $(OBJS) src/main.o $(BDELIB)
-	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ src/main.o $(OBJS) $(LIBS)
+# The window
+UI	= src/main.o src/strip.o src/offer.o src/panel.o
+
+bryBrowser: $(OBJS) $(UI) $(BDELIB)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $(UI) $(OBJS) $(LIBS)
 
 .SUFFIXES: .c .o
 .c.o:
 	$(CC) $(FLAGS) -c -o $@ $<
 
-$(OBJS) src/main.o: $(HDRS)
+$(OBJS) $(UI): $(HDRS) src/ui.h
 
 # A script as a piece of text in C, without the space in front of its lines
 src/web.h: src/web.js
@@ -154,6 +157,6 @@ install: bryBrowser
 	    $(DESTDIR)$(PREFIX)/share/bde/apps/
 
 clean:
-	rm -f bryBrowser $(OBJS) src/main.o src/web.h
+	rm -f bryBrowser $(OBJS) $(UI) src/web.h
 
 .PHONY: all check install clean

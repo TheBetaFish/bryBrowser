@@ -226,6 +226,12 @@ evil(int fd)
 					put_int(b, (int)roll(2));
 					put_bytes(b, "value", roll(6));
 				}
+			} else if (what == FROM_ICON && roll(4) != 0) {
+				static uint8_t px[32 * 32 * 4];
+
+				px[roll(sizeof(px))] = (uint8_t)roll(256);
+				put_bytes(b, px, roll(9) != 0 ? sizeof(px) :
+				    roll(sizeof(px)));
 			} else if (what == FROM_STATE && roll(2) == 0) {
 				put_text(b, texts[roll(COUNT(texts))]);
 				for (k = 0; k < 4; k++)

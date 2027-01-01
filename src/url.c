@@ -403,6 +403,8 @@ bad:
 	return NULL;
 }
 
+const char *url_search = "https://html.duckduckgo.com/html/?q=";
+
 char *
 url_typed(const char *text)
 {
@@ -431,7 +433,7 @@ url_typed(const char *text)
 			if (*p == ' ')
 				address = false;
 		if (!address) {
-			buf_str(&b, "https://html.duckduckgo.com/html/?q=");
+			buf_str(&b, url_search);
 			url_escape(&b, text, (size_t)(end - text), true);
 			return b.p;
 		}

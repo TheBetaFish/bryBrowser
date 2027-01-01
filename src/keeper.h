@@ -31,9 +31,10 @@ void keeper_remove(const char *name);
 int keeper_fd(void);
 bool keeper_visit(char **url, struct buf *data);
 
-/* Write a new file in ~/Downloads. Returns the name that it got, or NULL and
- * errno. The caller frees it. */
-char *keeper_download(const char *name, const void *data, size_t n);
+/* A new file in ~/Downloads, to write it: or -1 and errno. The name that it got
+ * has to be freed. At the end, was it all? If not, it's removed again. */
+int keeper_download(const char *name, char **got);
+void keeper_download_end(const char *name, bool all);
 /* A name that can't do any harm: no folders, no dots in front */
 char *keeper_name(const char *name);
 

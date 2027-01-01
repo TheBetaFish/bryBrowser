@@ -10,7 +10,7 @@
 /* From the window to a page */
 enum {
 	TO_LOOK = 1,		/* dark, accent, scripts, talks, compat,
-				 * without ads */
+				 * without ads, jumps when it's scrolled */
 	TO_SIZE,		/* w, h, zoom, width of a scroll bar */
 	TO_ROOM,		/* bytes for each of two pictures; and a file */
 	TO_FREE,		/* this picture can be drawn on again */
@@ -101,6 +101,7 @@ enum {
 	FROM_KEEP,		/* for IndexedDB: see vault.h */
 	FROM_LOGIN,		/* name, password or NULL: that was sent */
 	FROM_LOGINS,		/* the user could sign in here */
+	FROM_ICON,		/* 32x32 pixels: the site's small picture */
 	FROM_PAPER,		/* print() */
 	FROM_PRINT,		/* pages, bytes of a PDF file; none: the end */
 	FROM_SOUND,		/* there's some to play: it wants TO_SOUND, or

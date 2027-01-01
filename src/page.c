@@ -209,6 +209,8 @@ doc_drop(struct page *p)
 
 	world_free(p->world);
 	p->world = NULL;
+	free(p->icon);
+	p->icon = NULL;
 	inner_free(p);
 	while ((w = p->wish) != NULL) {
 		p->wish = w->next;
@@ -703,6 +705,70 @@ picture_want(struct page *p, struct node *n)
 		page_wait(p, n, e);
 }
 
+/* How good a <link> is for that, or 0 */
+static int
+icon_rank(const struct node *n)
+{
+	const char *rel = node_attr(n, "rel"), *v;
+	int size;
+
+	if (n->tag != TAG_link || rel == NULL || find_in(rel, "icon") == NULL ||
+	    find_in(rel, "mask-icon") != NULL || (v = node_attr(n, "href")) ==
+	    NULL || *v == '\0')
+		return 0;
+	v = node_attr(n, "sizes");
+	size = v != NULL ? atoi(v) : 0;
+	if (find_in(rel, "apple") != NULL)
+		return 1;
+	if ((v = node_attr(n, "media")) != NULL && find_in(v, "dark") != NULL)
+		return about.dark ? 6 : 1;
+	return size >= 32 && size <= 128 ? 5 : size == 0 ? 4 : 3;
+}
+
+const uint32_t *
+page_icon(struct page *p, int w, bool *done)
+{
+	struct node *n, *best = NULL;
+	char *url = NULL, *s;
+	struct entry *e;
+	int rank, most = 0;
+
+	*done = true;
+	if (p->doc == NULL || p->url == NULL)
+		return NULL;
+	if (p->icon == NULL) {
+		for (n = p->doc->root; n != NULL; n = node_next(n,
+		    p->doc->root))
+			if ((rank = icon_rank(n)) > most) {
+				most = rank;
+				best = n;
+			}
+		if (best != NULL)
+			url = url_join(p->doc->base, node_attr(best, "href"));
+		else if (starts(p->url, "http"))
+			url = url_join(p->url, "/favicon.ico");
+		if (url == NULL || !page_allowed(page_from(p), url)) {
+			free(url);
+			return NULL;
+		}
+		if ((s = strchr(url, '#')) != NULL && !starts(url, "data:"))
+			*s = '\0';
+		/* The page is done without it. */
+		e = entry_get(url, WHAT_PICTURE);
+		rank = e == NULL;
+		e = entry_use(p, url, WHAT_PICTURE);
+		if (rank)
+			e->given_up = true;
+		p->icon = url;
+	}
+	e = entry_get(p->icon, WHAT_PICTURE);
+	if (e == NULL || e->failed)
+		return NULL;
+	*done = e->pic != NULL;
+	return e->pic != NULL ? picture_at(e->pic, 0, w, w, about.dark ?
+	    0xffffffff : 0xff000000) : NULL;
+}
+
 static void
 refresh_read(struct page *p, const char *v)
 {
@@ -989,7 +1055,10 @@ say_error(struct page *p, const char *url, const char *why)
 	buf_str(&b, "<!doctype html><meta name=color-scheme content='light "
 	    "dark'><title>Can't be shown</title><style>body{max-width:34em;"
 	    "margin:12vh auto;padding:0 1em;line-height:1.5}h1{font-size:"
-	    "1.5em}code{overflow-wrap:anywhere}</style><h1>This page can't be "
+	    "1.5em}code{overflow-wrap:anywhere;opacity:.7}a{display:"
+	    "inline-block;margin-top:1em;padding:.5em 1.4em;border-radius:"
+	    "8px;background:#3b76d6;color:#fff;"
+	    "text-decoration:none;font-weight:bold}</style><h1>This page can't be "
 	    "shown</h1><p>");
 	for (s = why; *s != '\0'; s++)
 		if (*s == '<')
@@ -1007,6 +1076,17 @@ say_error(struct page *p, const char *url, const char *why)
 		else
 			buf_char(&b, *s);
 	buf_str(&b, "</code>");
+	if (starts(url, "http")) {
+		buf_str(&b, "<p><a href=\"");
+		for (s = url; *s != '\0'; s++)
+			if (*s == '"')
+				buf_str(&b, "&quot;");
+			else if (*s == '&')
+				buf_str(&b, "&amp;");
+			else
+				buf_char(&b, *s);
+		buf_str(&b, "\">Try again</a>");
+	}
 	show(p, url, b.p, b.n, false);
 }
 

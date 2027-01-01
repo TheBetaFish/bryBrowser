@@ -29,6 +29,7 @@ struct ring {
 	/* A page could change what's in there, so this is what counts. */
 	uint64_t read[VOICES];
 	float gain[VOICES];
+	_Atomic bool hush;		/* the user doesn't want to hear it */
 	_Atomic int64_t heard;		/* when there was sound, or 0 */
 };
 
@@ -191,7 +192,7 @@ voice_mix(struct ring *r, int i, float mix[PART][2], bool *loud)
 	}
 	n = there <= read ? 0 : there - read > PART ? PART : (int)(there -
 	    read);
-	g = atomic_load(&v->gain);
+	g = atomic_load(&r->hush) ? 0 : atomic_load(&v->gain);
 	/* It doesn't click when it's made louder. */
 	gain = r->gain[i];
 	step = ((float)(g > 65536 ? 65536 : g) / 65536 - gain) / PART;
@@ -312,6 +313,18 @@ speaker_drop(struct voices *v)
 	}
 	pthread_mutex_unlock(&lock);
 	munmap(v, sizeof(*v));
+}
+
+void
+speaker_hush(const struct voices *v, bool on)
+{
+	struct ring *r;
+
+	pthread_mutex_lock(&lock);
+	for (r = rings; r != NULL; r = r->next)
+		if (r->v == v)
+			atomic_store(&r->hush, on);
+	pthread_mutex_unlock(&lock);
 }
 
 void

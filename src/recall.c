@@ -17,11 +17,11 @@
 enum {
 	MAGIC = 0x62727931,		/* the way that files are written now */
 	BEEN_MOST = 10000, KNOWN_MOST = 3000, MARKS_MOST = 5000,
-	SITES_MOST = 1000, SITE_MOST = 5 * 1024 * 1024,
+	ICONS_MOST = 150, SITES_MOST = 1000, SITE_MOST = 5 * 1024 * 1024,
 	SOON = 2000, LATER = 10000,	/* ms until it's written */
 };
 
-struct settings settings;
+struct settings settings = { .zoom = 1 };
 struct mark *marks;
 int nmarks;
 struct been *been;
@@ -30,7 +30,7 @@ void (*recall_tabs)(struct buf *b);
 
 /* What has to be written, and when */
 static struct { bool changed; int64_t when; } cookies_file, been_file,
-    settings_file, sites_file, tabs_file, data_file;
+    settings_file, sites_file, tabs_file, data_file, icons_file;
 
 #define CHANGED(f, in) changed(&(f).changed, &(f).when, in)
 #define DUE(f) ((f).changed && (now || now_ms() >= (f).when))
@@ -132,6 +132,151 @@ mark_toggle(const char *url, const char *title)
 	return ok;
 }
 
+/* ---- The small pictures of sites ---- */
+
+static struct icon {
+	char *host;
+	int64_t used;
+	uint32_t px[ICON * ICON];
+} *icons;
+static int nicons;
+
+static struct icon *
+icon_find(const char *url)
+{
+	struct url u;
+	int i;
+
+	if (!url_split(url, &u) || u.host[0] == '\0')
+		return NULL;
+	for (i = 0; i < nicons; i++)
+		if (strcmp(icons[i].host, u.host) == 0)
+			return &icons[i];
+	return NULL;
+}
+
+const uint32_t *
+icon_for(const char *url)
+{
+	struct icon *i = icon_find(url);
+
+	return i != NULL ? i->px : NULL;
+}
+
+static void
+icon_put(struct icon *to, const uint8_t *px)
+{
+	int i, c;
+
+	/* No color can be brighter than it's there. */
+	for (i = 0; i < ICON * ICON; i++) {
+		uint8_t p[4];
+
+		memcpy(p, px + i * 4, 4);
+		for (c = 0; c < 3; c++)
+			p[c] = p[c] < p[3] ? p[c] : p[3];
+		memcpy(&to->px[i], p, 4);
+	}
+}
+
+static struct icon *
+icon_new(const char *host)
+{
+	struct icon *at;
+	int i;
+
+	if (nicons < ICONS_MOST) {
+		icons = xrealloc(icons, sizeof(*icons) * (size_t)(nicons + 1));
+		at = &icons[nicons++];
+	} else {
+		for (at = icons, i = 1; i < nicons; i++)
+			if (icons[i].used < at->used)
+				at = &icons[i];
+		free(at->host);
+	}
+	at->host = xstrdup(host);
+	return at;
+}
+
+void
+icon_keep(const char *url, const uint8_t *px)
+{
+	struct icon *i = icon_find(url);
+	struct url u;
+
+	if (!url_split(url, &u) || u.host[0] == '\0')
+		return;
+	if (i == NULL)
+		i = icon_new(u.host);
+	else if (memcmp(i->px, px, sizeof(i->px)) == 0) {
+		i->used = time(NULL);
+		return;
+	}
+	i->used = time(NULL);
+	icon_put(i, px);
+	if (!settings.private)
+		CHANGED(icons_file, LATER);
+}
+
+static void
+icons_forget(void)
+{
+	while (nicons > 0)
+		free(icons[--nicons].host);
+	CHANGED(icons_file, 0);
+}
+
+static void
+icons_load(void)
+{
+	struct reader r;
+	struct icon *i;
+	char *all;
+
+	if (!open_file("icons", &all, &r))
+		return;
+	while (r.p < r.end && nicons < ICONS_MOST) {
+		const char *host = get_line(&r);
+		int64_t used = get_int(&r);
+		size_t n;
+		const char *px = get_bytes(&r, &n);
+
+		if (r.bad || px == NULL || n != sizeof(i->px))
+			break;
+		i = icon_new(host);
+		i->used = used;
+		icon_put(i, (const uint8_t *)px);
+	}
+	free(all);
+}
+
+static void
+icons_save(void)
+{
+	struct buf b = { 0 };
+	int i;
+
+	put_int(&b, MAGIC);
+	for (i = 0; i < nicons; i++) {
+		put_text(&b, icons[i].host);
+		put_int(&b, icons[i].used);
+		put_bytes(&b, icons[i].px, sizeof(icons[i].px));
+	}
+	write_file("icons", &b);
+}
+
+/* ---- Who looks for words ---- */
+
+const struct search searches[] = {
+	{ "DuckDuckGo", "https://html.duckduckgo.com/html/?q=" },
+	{ "Startpage", "https://www.startpage.com/sp/search?query=" },
+	{ "Ecosia", "https://www.ecosia.org/search?q=" },
+	{ "Google", "https://www.google.com/search?q=" },
+	{ "Bing", "https://www.bing.com/search?q=" },
+	{ "Wikipedia", "https://en.wikipedia.org/w/index.php?search=" },
+};
+const int nsearches = COUNT(searches);
+
 /* ---- Where the user was ---- */
 
 static void
@@ -199,6 +344,7 @@ been_forget(void)
 	while (nbeen > 0)
 		been_free(&been[--nbeen]);
 	CHANGED(been_file, 0);
+	icons_forget();
 }
 
 void
@@ -753,6 +899,7 @@ sites_forget(const char *host)
 void
 settings_changed(void)
 {
+	url_search = searches[settings.search].url;
 	CHANGED(settings_file, 0);
 	CHANGED(cookies_file, SOON);	/* more or fewer of them stay */
 }
@@ -762,8 +909,20 @@ settings_load(void)
 {
 	size_t n;
 	char *all = keeper_read("settings", &n);
+	int i;
 
+	settings.zoom = 1;
 	if (all != NULL) {
+		const char *at = strstr(all, "\nsearch ");
+
+		for (i = 0; at != NULL && i < nsearches; i++)
+			if (strncmp(at + 8, searches[i].name, strlen(
+			    searches[i].name)) == 0)
+				settings.search = i;
+		at = strstr(all, "\nzoom ");
+		i = at != NULL ? atoi(at + 6) : 100;
+		settings.zoom = i >= 30 && i <= 400 ? (float)i / 100 : 1;
+		settings.jumps = strstr(all, "scrolling jumps\n") != NULL;
 		settings.no_scripts = strstr(all, "scripts off\n") != NULL;
 		settings.backs = strstr(all, "backgrounds on\n") != NULL;
 		if (strstr(all, "paper ") != NULL)
@@ -775,6 +934,7 @@ settings_load(void)
 		names_load(&ads_more, all, "block");
 		names_load(&never, all, "nopassword");
 	}
+	url_search = searches[settings.search].url;
 	free(all);
 }
 
@@ -787,6 +947,9 @@ settings_save(void)
 	    "letter" : "a4", settings.backs ? "on" : "off");
 	buf_printf(&b, "scripts %s\ntabs %s\n", settings.no_scripts ? "off" :
 	    "on", settings.fresh ? "new" : "last");
+	buf_printf(&b, "search %s\nscrolling %s\nzoom %d\n",
+	    searches[settings.search].name, settings.jumps ? "jumps" :
+	    "glides", (int)(settings.zoom * 100 + 0.5f));
 	names_save(&compat, &b, "firefox");
 	names_save(&ads_let, &b, "ads");
 	names_save(&ads_more, &b, "block");
@@ -805,6 +968,7 @@ recall_load(void)
 	if (settings.private)
 		return;
 	been_load();
+	icons_load();
 	logins_load();
 	sites_load();
 	vault_load();
@@ -848,6 +1012,10 @@ recall_save(bool now)
 		been_save();
 		been_file.changed = false;
 	}
+	if (DUE(icons_file)) {
+		icons_save();
+		icons_file.changed = false;
+	}
 	if (DUE(settings_file)) {
 		settings_save();
 		settings_file.changed = false;
@@ -876,6 +1044,7 @@ recall_save(bool now)
 	when = (f).when
 	SOONER(cookies_file);
 	SOONER(been_file);
+	SOONER(icons_file);
 	SOONER(settings_file);
 	SOONER(data_file);
 	SOONER(sites_file);

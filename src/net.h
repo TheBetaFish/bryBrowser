@@ -13,6 +13,8 @@
 
 struct picture;
 
+/* Files to save come in pieces, for down_piece(). */
+extern bool net_saves;
 bool net_plays(const char *type);	/* a film or sound */
 
 struct request {
@@ -52,6 +54,7 @@ struct request {
 	char *charset;		/* or NULL */
 	char *name;		/* it's a file to save, by this name */
 	bool save;
+	int64_t size;		/* of a file to save, or -1 */
 	char *refresh;		/* the header, or NULL */
 	char *heads;		/* the answer's headers, if method was given */
 	struct buf data;
@@ -67,6 +70,7 @@ struct request {
 	 * has all of the above, and others only data. What came last is in the
 	 * request then. */
 	bool part;
+	struct request *whole;	/* of a piece of a file to save */
 	/* What the one who asked didn't use yet. If it's too much, the rest
 	 * has to wait. */
 	_Atomic size_t ahead;

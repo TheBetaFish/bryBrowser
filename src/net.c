@@ -330,12 +330,15 @@ conn_more(const struct conn *c)
 
 /* ---- What's wanted as it comes ---- */
 
+bool net_saves;
+
 struct flow {
 	const char *url;		/* after redirects, without its #part */
 	const char *part;		/* or NULL */
 	struct gunzip *z;		/* or NULL */
 	struct buf out;			/* what it made, for what comes */
 	bool begun;
+	bool pieces;			/* of a file to save */
 };
 
 /* What there is now, as it's meant */
@@ -383,6 +386,8 @@ flow_on(struct conn *c, struct request *r)
 	q->part = true;
 	q->who = r->who;
 	q->what = r->what;
+	q->save = r->save;
+	q->whole = f->pieces ? r : NULL;
 	q->url = xstrdup(f->url);
 	if (!f->begun) {
 		q->final = xprintf("%s%s", f->url, f->part != NULL ? f->part :
@@ -391,6 +396,8 @@ flow_on(struct conn *c, struct request *r)
 		q->type = r->type != NULL ? xstrdup(r->type) : NULL;
 		q->charset = r->charset != NULL ? xstrdup(r->charset) : NULL;
 		q->heads = r->heads != NULL ? xstrdup(r->heads) : NULL;
+		q->name = r->name != NULL ? xstrdup(r->name) : NULL;
+		q->size = r->size;
 	}
 	f->begun = true;
 	r->ahead += q->data.n;
@@ -809,6 +816,7 @@ ask_once(struct request *r, const char *url, bool post, bool fresh,
 	enum result result = FAILED;
 	bool cross = r->referrer != NULL && !site_same(r->referrer, url);
 	const char *within = r->within;
+	bool pieces = false;
 	struct flow flow = { .url = url, .part = strchr(r->url, '#') };
 
 	*redirect = NULL;
@@ -975,9 +983,19 @@ ask_once(struct request *r, const char *url, bool post, bool fresh,
 	free(r->heads);
 	r->heads = heads.p;
 	memset(&heads, 0, sizeof(heads));
+	r->save = r->save || r->what == WHAT_SAVE;
+	r->size = packed == NULL && !chunked && length < SIZE_MAX / 2 ?
+	    (int64_t)length : -1;
+	if (net_saves && r->save && (r->what == WHAT_PAGE || r->what ==
+	    WHAT_SAVE)) {
+		pieces = true;
+		r->flow = true;
+		stand_in();		/* This can take long. */
+	}
 	if (r->flow && ok && (location == NULL || r->status < 300 ||
 	    r->status >= 400) && (packed == NULL || same(packed, "gzip"))) {
 		flow.z = packed != NULL ? gunzip_new() : NULL;
+		flow.pieces = pieces;
 		r->now = &flow;
 	}
 	if (chunked) {

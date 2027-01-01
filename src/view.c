@@ -69,6 +69,14 @@ static struct {
 	bool loaded;			/* the window knows that, too */
 	int focus_doc;			/* where autofocus has been seen to */
 	bool done;			/* it was written down: that's all */
+	bool icon_told;
+	struct glide {			/* what's being scrolled */
+		bool on, aside;
+		struct node *n;		/* or NULL: the page */
+		float at, to;
+		int x, y, doc;
+		int64_t then;
+	} glide;
 	bool on_bar;			/* the scroll bar of a frame is held */
 	float grab;			/* and where */
 
@@ -376,6 +384,17 @@ state_tell(void)
 }
 
 static void
+icon_tell(void)
+{
+	const uint32_t *px = page_icon(me.p, 32, &me.icon_told);
+
+	if (px != NULL) {
+		put_bytes(wire_begin(&me.to, FROM_ICON), px, 32 * 32 * 4);
+		wire_end(&me.to);
+	}
+}
+
+static void
 over_tell(char *link, bool words)
 {
 	struct buf *b;
@@ -565,6 +584,101 @@ hover(int x, int y)
 	if (n != NULL && words && node_up(n, TAG_button) != NULL)
 		words = false;
 	over_tell(link, words);
+}
+
+/* ---- Scrolling that the eye can follow ---- */
+
+static float
+glide_at(const struct node *n, bool aside)
+{
+	return n == NULL ? aside ? me.p->x : me.p->y : aside ? n->scroll_x :
+	    n->scroll_y;
+}
+
+static void
+glide_put(struct node *n, bool aside, float at)
+{
+	struct page *p = me.p;
+
+	if (n != NULL)
+		page_scroll_in(p, n, aside ? at : n->scroll_x, aside ?
+		    n->scroll_y : at);
+	else
+		page_scroll(p, aside ? at : p->x, aside ? p->y : at);
+}
+
+/* The next step. Returns when there's another one, or 0. */
+static int64_t
+glide_on(int64_t now)
+{
+	struct glide *g = &me.glide;
+	struct node *n = NULL;
+	float at, left, by;
+
+	if (!g->on)
+		return 0;
+	if (now < g->then + 10)
+		return g->then + 10;
+	/* What's scrolled may be gone by now. It has to be under the mouse, as
+	 * it was. */
+	if (g->n != NULL)
+		for (n = node_of(item_at(g->x, g->y)); n != NULL && n != g->n;
+		    n = flat_up(n))
+			;
+	at = n == g->n ? glide_at(n, g->aside) : 0;
+	if (n != g->n || me.p->doc_id != g->doc || fabsf(at - g->at) > 1) {
+		g->on = false;		/* The page went somewhere else. */
+		return 0;
+	}
+	left = g->to - at;
+	by = left * (1 - expf(-(float)(now - g->then) / 55));
+	if (fabsf(by) < 1)
+		by = left < 0 ? fmaxf(left, -1) : fminf(left, 1);
+	glide_put(n, g->aside, at + by);
+	g->at = glide_at(n, g->aside);
+	g->then = now;
+	/* It's there, or it can't go on. */
+	if (fabsf(g->to - g->at) < 1 || g->at == at)
+		g->on = false;
+	return g->on ? now + 10 : 0;
+}
+
+/* False if it's at its end already */
+static bool
+glide(struct node *n, bool aside, float by, float most)
+{
+	struct glide *g = &me.glide;
+	bool goes = g->on && g->n == n && g->aside == aside;
+	float at = glide_at(n, aside), to = roundf(fminf(fmaxf((goes ? g->to :
+	    at) + by, 0), fmaxf(most, 0)));
+
+	if (to == at && !goes)
+		return false;
+	if (me.dump >= 0 || about.jumps) {
+		glide_put(n, aside, to);
+		return true;
+	}
+	g->to = to;
+	if (!goes) {
+		g->n = n;
+		g->aside = aside;
+		g->at = at;
+		g->doc = me.p->doc_id;
+		g->then = now_ms() - 16;
+		g->on = true;
+	}
+	g->x = me.x;
+	g->y = me.y;
+	return true;
+}
+
+static bool
+glide_page(bool aside, float by)
+{
+	const struct page *p = me.p;
+
+	return p->layout != NULL && glide(NULL, aside, by, aside ?
+	    p->layout->w - p->w : p->layout->h - p->h);
 }
 
 /* ---- Doing things ---- */
@@ -1508,31 +1622,22 @@ key(const struct bde_event *e)
 		return;
 	switch (e->key) {
 	case BDE_UP:
-		page_scroll(p, p->x, p->y - 60);
-		break;
 	case BDE_DOWN:
-		page_scroll(p, p->x, p->y + 60);
+		glide_page(false, e->key == BDE_UP ? -60 : 60);
 		break;
 	case BDE_LEFT:
-		page_scroll(p, p->x - 60, p->y);
-		break;
 	case BDE_RIGHT:
-		page_scroll(p, p->x + 60, p->y);
+		glide_page(true, e->key == BDE_LEFT ? -60 : 60);
 		break;
 	case BDE_PAGE_UP:
-		page_scroll(p, p->x, p->y - p->h * 0.9f);
-		break;
 	case BDE_PAGE_DOWN:
-		page_scroll(p, p->x, p->y + p->h * 0.9f);
-		break;
 	case ' ':
-		page_scroll(p, p->x, p->y + p->h * (shift ? -0.9f : 0.9f));
+		glide_page(false, p->h * (e->key == BDE_PAGE_UP || (e->key ==
+		    ' ' && shift) ? -0.9f : 0.9f));
 		break;
 	case BDE_HOME:
-		page_scroll(p, p->x, 0);
-		break;
 	case BDE_END:
-		page_scroll(p, p->x, 1e9f);
+		glide_page(false, e->key == BDE_HOME ? -1e9f : 1e9f);
 		break;
 	}
 }
@@ -1785,7 +1890,7 @@ wheel(const struct bde_event *e)
 {
 	struct page *p = me.p;
 	struct node *n;
-	float by = -e->wheel * 90, x, y;
+	float by = -e->wheel * 90;
 	bool aside = (e->mods & BDE_SHIFT) != 0;
 	struct buf *b;
 
@@ -1833,19 +1938,12 @@ wheel(const struct bde_event *e)
 		if (most < 1 || (by < 0 && *at <= 0) || (by > 0 && *at >= most -
 		    0.5f))
 			continue;
-		*at = roundf(fminf(fmaxf(*at + by, 0), most));
-		layout_items(p->layout, p->w, p->h);
-		p->need_draw = p->laid = true;
-		p->scrolled_in = n;
+		glide(n, aside, by, most);
 		return;
 	}
-	x = p->x;
-	y = p->y;
-	if (!about.kin.bare)
-		page_scroll(p, p->x + (aside ? by : 0), p->y + (aside ? 0 :
-		    by));
 	/* A frame that has no more to show leaves it to the page around. */
-	if (about.kin.kind == KIN_FRAME && p->x == x && p->y == y) {
+	if ((about.kin.bare || !glide_page(aside, by)) && about.kin.kind ==
+	    KIN_FRAME) {
 		b = wire_begin(&me.to, FROM_WHEEL);
 		put_real(b, (double)e->wheel);
 		put_int(b, e->mods);
@@ -2146,6 +2244,7 @@ hear(struct msg *m)
 		world_talks = get_int(r) != 0;
 		about.compat = get_int(r) != 0;
 		about.no_ads = get_int(r) != 0;
+		about.jumps = get_int(r) != 0;
 		p->need_style = p->lit = p->doc != NULL;
 		break;
 	case TO_SIZE:
@@ -2637,6 +2736,7 @@ work(void)
 	}
 	if (p->doc == NULL)
 		return 0;
+	glide_on(now);
 	if (me.shown) {
 		if (page_ready(p, now)) {
 			me.dirty = true;
@@ -2715,6 +2815,9 @@ work(void)
 		p->next = 0;
 		me.dirty = true;
 	}
+	if (me.loaded && !me.icon_told && me.dump < 0 && about.kin.kind ==
+	    KIN_TAB)
+		icon_tell();
 	if (me.dump >= 0 && !me.printing) {
 		if (settled())
 			dump();
@@ -2733,6 +2836,8 @@ work(void)
 	}
 	if (me.shown)
 		when = sooner(when, p->next);
+	if (me.glide.on)
+		when = sooner(when, me.glide.then + 10);
 	if (me.focus_doc != p->doc_id)
 		autofocus();
 	when = sooner(when, login_look(now_ms()));

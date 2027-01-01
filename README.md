@@ -55,15 +55,20 @@ It also works without a window:
     ./bryBrowser -c -t page.html                also print what its scripts say
 
 `-w 2000` gives scripts two seconds before that, and `-j` leaves them out. In the
-app's menu, scripts can be turned off too, and films and sound with them.
+settings (Ctrl+,), scripts can be turned off too, and films and sound with them.
 
-Some sites turn away browsers they don't know. *Compatibility mode* in the menu
-tells the site you're at that this is Firefox, until you uncheck it there.
+The address bar also searches: your bookmarks, the tabs that are open, where you
+were, and the web, with whom you pick in the settings. Tabs can be dragged, and a
+right click on one of them, or on *Back*, shows more. Downloads go straight to
+`~/Downloads`, whatever their size, and Ctrl+J shows how far they are.
+
+Some sites turn away browsers they don't know. *Compatibility mode*,
+behind the lock in front of the address, tells the site you're at that this is
+Firefox, until you turn it off there.
 
 Ads and what follows people around are blocked, by a list of our own in
 `src/ads.c`: the browser doesn't even ask for them. Where that breaks a site,
-or where you'd rather see them, uncheck *Block ads* in the menu while you're
-there. `about:ads` shows those sites, and takes more hosts to block.
+or where you'd rather see them, turn *Block ads* off: it's behind the lock, too. `about:ads` shows those sites, and takes more hosts to block.
 
 *Print* in the menu, or Ctrl+P, makes a PDF file in `~/Downloads`, and if CUPS'
 `lp` is installed, it also prints. The pages are pictures with 300 dots per inch,
@@ -142,7 +147,7 @@ for your bank.
 When you sign in somewhere, the browser asks whether it should save the password.
 The next time, click in the field for your name and pick yourself. Only then does
 the page get it, and only a page from the very same address, that came encrypted.
-*Passwords* in the menu shows them all.
+*Passwords* in the settings shows them all.
 
 They're in `~/.config/bryBrowser/passwords`. Only you can read that file, but any
 program that you run can, too. So give them a password of their own there: then
@@ -167,9 +172,9 @@ the folder whenever you like.
 
 Cookies aren't sent along when a page loads something from another site, so those
 can't follow you around. Another site's frame gets cookies and `localStorage`
-that are only for frames in that page's site. *Sites and sign-ins* in the menu
-shows who keeps something and can make them forget it, and `about:forget` clears
-everything. If the last tabs shouldn't open again, uncheck that in the menu;
+that are only for frames in that page's site. *Sites and sign-ins* in the
+settings shows who keeps something and can make them forget it, and `about:forget` clears
+everything. If the last tabs shouldn't open again, turn that off in the settings;
 cookies that are only meant to last until the browser is closed then do just
 that.
 

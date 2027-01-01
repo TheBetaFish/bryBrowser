@@ -121,6 +121,7 @@ struct page {
 	float wide, bar;	/* that and the scroll bar; how wide that is */
 	bool barred;		/* there is one now */
 	char *want;		/* the #part to go to */
+	char *icon;		/* the address of the site's small picture */
 	struct inner *inner;	/* frames and workers */
 	int last_inner;
 	char *script;		/* a worker's: its address or text */
@@ -153,6 +154,7 @@ struct about {			/* what's around the page */
 	bool no_scripts;		/* the user doesn't want any */
 	bool compat;			/* it's to be like Firefox */
 	bool no_ads;
+	bool jumps;		/* it scrolls at once */
 	bool print;			/* the page is made ready for paper */
 	/* It needs a file. The request belongs to that one then. */
 	void (*want)(struct request *r);
@@ -224,6 +226,9 @@ const char *page_from(const struct page *p);
 void page_focus(struct page *p, struct node *n);
 /* The mouse is over this one; it's pressed, or not. For :hover and :active */
 void page_over(struct page *p, struct node *n);
+/* The site's small picture, when it's there: w by w pixels, or NULL. It's only
+ * loaded if this is called. Done: there's nothing to wait for. */
+const uint32_t *page_icon(struct page *p, int w, bool *done);
 void page_press(struct page *p, struct node *n);
 /* Do what scripts asked for. */
 void page_wishes(struct page *p);

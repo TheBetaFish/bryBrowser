@@ -37,6 +37,7 @@ int64_t speaker_now(void);		/* in microseconds, always going up */
  * speaker_drop(). */
 void speaker_add(struct voices *v);
 void speaker_drop(struct voices *v);
+void speaker_hush(const struct voices *v, bool on);	/* not to be heard */
 void speaker_wake(void);		/* there's something to play */
 bool speaker_plays(const struct voices *v);	/* that can be heard */
 

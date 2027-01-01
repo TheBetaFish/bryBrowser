@@ -52,7 +52,7 @@ static const char own_css[] = "<!doctype html><meta name=color-scheme "
     "h1{font-size:28px;margin:0 0 20px}h2{font-size:16px;margin:28px 0 10px;"
     "color:var(--soft)}"
     "form{display:flex;gap:8px;margin:0 0 8px}"
-    "input[name=q],input[name=block],input[type=password]{flex:1;font-size:16px;padding:9px 12px;"
+    "input[name=q],.q,input[name=block],input[type=password]{flex:1;font-size:16px;padding:9px 12px;"
     "border-radius:8px}"
     "button{font-size:15px;padding:0 18px;border-radius:8px;min-height:38px}"
     ".grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,"
@@ -62,6 +62,7 @@ static const char own_css[] = "<!doctype html><meta name=color-scheme "
     "solid var(--line);border-radius:8px;padding:10px 30px 10px 14px;"
     "text-decoration:none}"
     ".grid b,.grid span{display:block;white-space:nowrap;overflow:hidden;"
+    "text-overflow:ellipsis;"
     "color:canvastext}.grid span{font-size:13px;color:var(--soft)}"
     ".x{position:absolute;right:8px;top:6px;color:var(--soft);"
     "text-decoration:none}"
@@ -129,10 +130,13 @@ start_page(struct buf *b)
 		    "#1d1826)}body{background:none}</style>");
 	buf_printf(b, "<title>New tab</title><h1>%s</h1>", settings.private ?
 	    "Private window" : "bryBrowser");
-	buf_str(b, ""
-	    "<form action='https://html.duckduckgo.com/html/'>"
-	    "<input name=q placeholder='Search the web with "
-	    "DuckDuckGo'><button>Search</button></form>");
+	i = (int)strcspn(url_search, "?");
+	n = (int)strcspn(url_search + i + 1, "=");
+	buf_printf(b, "<form action='%.*s'><input name='%.*s' class=q "
+	    "placeholder='Search the web with %s'><button>Search</button>"
+	    "</form>", i, url_search, n, url_search + i + 1, searches[
+	    settings.search].name);
+	n = 0;
 	if (settings.private)
 		buf_str(b, "<p>What you do in here isn't kept: not where you "
 		    "were, not who you are to sites, and no copies of what's "
@@ -166,7 +170,7 @@ start_page(struct buf *b)
 		buf_str(b, "</div>");
 	buf_printf(b, "<p>%s<a href=about:sites>Sites</a> &nbsp; "
 	    "<a href=about:passwords>Passwords</a> &nbsp; "
-	    "<a href=about:ads>Ads</a> &nbsp; "
+	    "<a href=about:settings>Settings</a> &nbsp; "
 	    "<a href=about:help>Help</a>", settings.private ? "" :
 	    "<a href=about:history>History</a> &nbsp; ");
 }
@@ -281,6 +285,8 @@ help_page(struct buf *b)
 		    "ones" },
 		{ "Ctrl+Plus, Ctrl+Minus, Ctrl+0", "Bigger, smaller, "
 		    "as it was" },
+		{ "Ctrl+J", "Downloads" },
+		{ "Ctrl+,", "Settings" },
 		{ "Ctrl+D", "Add a bookmark, or remove it" },
 		{ "Ctrl+S, Ctrl+U", "Save the page, show its source" },
 		{ "Ctrl+P", "Print it, or make a PDF file" },
@@ -297,7 +303,7 @@ help_page(struct buf *b)
 	    "and <a href=about:sites>what sites keep here</a>, so that you "
 	    "stay signed in. It's all on this computer, and <a "
 	    "href=about:forget>you can make it forget</a>. The tabs only open "
-	    "again if that's checked in the menu.<h2>What it can't do yet</h2>"
+	    "again if that's on in the <a href=about:settings>settings</a>.<h2>What it can't do yet</h2>"
 	    "<p>It can't show H.264 films, which most MP4 files have: "
 	    "of those it only plays the sound. There are no 3D graphics or AVIF pictures. Pages "
 	    "that need a lot of JavaScript are slow.<h2>About</h2><p>This is bryBrowser " VERSION ", a "
@@ -472,8 +478,9 @@ ads_page(struct buf *b, const char *url)
 	}
 	buf_str(b, "<title>Ads</title><h1>Ads</h1><p>What's only there to "
 	    "show ads or to follow you around isn't loaded. If a site doesn't "
-	    "work because of that, or you want it to earn something, uncheck "
-	    "<b>Block ads</b> in the menu while you're there.</p><h2>Sites "
+	    "work because of that, or you want it to earn something, click on "
+	    "the lock in front of its address, and turn <b>Block ads</b> off."
+	    "</p><h2>Sites "
 	    "that may show them</h2>");
 	for (i = 0, at = NULL; (v = ads_let_next(&at)) != NULL; free(v)) {
 		buf_str(b, i++ == 0 ? "<div class=grid>" : "");
@@ -503,6 +510,87 @@ ads_page(struct buf *b, const char *url)
 	}
 	buf_str(b, i > 0 ? "</div>" : "<p>Sites can't load anything from "
 	    "these, but you can still go there.");
+	return done;
+}
+
+/* One thing that can be on or off: a click changes it. */
+static void
+put_switch(struct buf *b, const char *name, bool on, const char *title,
+    const char *more)
+{
+	buf_printf(b, "<a class='set%s' href='about:settings?%s=%d'><span><b>%s"
+	    "</b><small>%s</small></span><i></i></a>", on ? " on" : "", name,
+	    !on, title, more);
+}
+
+static bool
+settings_page(struct buf *b, const char *url)
+{
+	static const struct { const char *name; bool *is, not; } which[] = {
+		{ "scripts", &settings.no_scripts, true },
+		{ "tabs", &settings.fresh, true },
+		{ "glide", &settings.jumps, true },
+	};
+	bool done = false;
+	char *v;
+	int i, k;
+
+	for (i = 0; i < COUNT(which); i++) {
+		if ((v = value_of(url, which[i].name)) != NULL) {
+			*which[i].is = (strcmp(v, "1") == 0) != which[i].not;
+			done = true;
+		}
+		free(v);
+	}
+	if ((v = value_of(url, "search")) != NULL) {
+		k = atoi(v);
+		if (k >= 0 && k < nsearches)
+			settings.search = k;
+		done = true;
+	}
+	free(v);
+	if (done) {
+		settings_changed();
+		tabs_changed();
+	}
+	buf_str(b, "<title>Settings</title><style>.set{display:flex;"
+	    "align-items:center;gap:16px;padding:12px 16px;margin:0 0 8px;"
+	    "background:var(--card);border:1px solid var(--line);border-radius:"
+	    "8px;color:canvastext;text-decoration:none}.set span{flex:1}"
+	    ".set b{display:block;font-weight:normal}.set small{color:"
+	    "var(--soft)}.set i{width:38px;height:20px;border-radius:10px;"
+	    "background:light-dark(#bbb,#666);position:relative}.set i:after{"
+	    "content:'';position:absolute;left:2px;top:2px;width:16px;height:"
+	    "16px;border-radius:8px;background:#fff}.on i{background:#3b76d6}"
+	    ".on i:after{left:20px}.pick{display:flex;flex-wrap:wrap;gap:8px}"
+	    ".pick a{padding:7px 16px;border:1px solid var(--line);"
+	    "border-radius:8px;background:var(--card);color:canvastext;"
+	    "text-decoration:none}.pick .now{background:#3b76d6;color:#fff;"
+	    "border-color:#3b76d6}</style><h1>Settings</h1>");
+	if (settings.private)
+		buf_str(b, "<p>This is a private window: what you change here "
+		    "only counts until it's closed.");
+	buf_str(b, "<h2>Search the web with</h2><div class=pick>");
+	for (i = 0; i < nsearches; i++)
+		buf_printf(b, "<a%s href='about:settings?search=%d'>%s</a>",
+		    i == settings.search ? " class=now" : "", i,
+		    searches[i].name);
+	buf_str(b, "</div><h2>The browser</h2>");
+	put_switch(b, "tabs", !settings.fresh, "Open the last tabs at start",
+	    "You also stay signed in where a site only remembers you until "
+	    "the browser is closed.");
+	put_switch(b, "glide", !settings.jumps, "Scroll smoothly",
+	    "Pages glide instead of jumping.");
+	put_switch(b, "scripts", !settings.no_scripts, "Run scripts",
+	    "Without them, pages are faster and safer, but many don't work.");
+	buf_str(b, "<h2>More</h2><div class=pick>"
+	    "<a href=about:ads>Ads</a><a href=about:passwords>Passwords</a>"
+	    "<a href=about:sites>Sites and sign-ins</a>"
+	    "<a href=about:history>History</a>"
+	    "<a href=about:forget>Forget things</a>"
+	    "<a href=about:help>Help</a></div><p>What's about one site only, "
+	    "like <b>compatibility mode</b>, is behind the lock in front of its "
+	    "address.");
 	return done;
 }
 
@@ -576,6 +664,9 @@ own_page(const char *url, char **shown)
 		*shown = xstrdup(name);
 	} else if (strcmp(name, "about:ads") == 0) {
 		if (ads_page(&b, url))
+			*shown = xstrdup(name);
+	} else if (strcmp(name, "about:settings") == 0) {
+		if (settings_page(&b, url))
 			*shown = xstrdup(name);
 	} else if (strcmp(name, "about:passwords") == 0) {
 		if (passwords_page(&b, url))

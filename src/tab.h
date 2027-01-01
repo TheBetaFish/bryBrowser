@@ -96,6 +96,8 @@ struct tab {
 	int says;
 	bool hush;		/* the user doesn't want any more of them */
 	int ads;		/* that this page didn't get */
+	bool muted, loud;	/* loud: it can be heard */
+	float sx, sw;		/* where it is on top of the window */
 
 	/* What it was told */
 	int w, h;

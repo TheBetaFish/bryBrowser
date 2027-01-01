@@ -5,8 +5,8 @@
 #include "speaker.h"
 #include "cell.h"
 #include "cookies.h"
+#include "downs.h"
 #include "fetch.h"
-#include "keeper.h"
 #include "kin.h"
 #include "own.h"
 #include "page.h"
@@ -176,6 +176,8 @@ hear_sound(struct tab *t)
 		}
 		t->voices = p;
 		speaker_add(t->voices);
+		t->muted = tab_top(t)->muted;
+		speaker_hush(t->voices, t->muted);
 		wire_begin(&t->to, TO_SOUND);
 		wire_give(&t->to, fd);
 		wire_end(&t->to);
@@ -267,6 +269,7 @@ look_tell(struct tab *t)
 	put_int(b, tabs.talks);
 	put_int(b, compat_for(tab_top(t)->url));
 	put_int(b, ads_off(tab_top(t)->url));
+	put_int(b, settings.jumps);
 	wire_end(&t->to);
 }
 
@@ -554,6 +557,9 @@ own_show(struct tab *t, const char *url, bool new)
 	char *shown, *html = own_page(url, &shown);
 	struct past *q;
 
+	if (starts(url, "about:settings?"))
+		tabs_look();
+
 	if (new) {
 		past_leave(t);
 		q = past_add(t, shown);
@@ -823,56 +829,6 @@ tab_source(struct tab *t)
 
 /* ---- Files ---- */
 
-/* The last part of the address, as a file's name */
-static char *
-name_from(const char *url, const char *type)
-{
-	struct url u;
-	size_t n;
-	const char *end, *p;
-	char *name;
-
-	if (!url_split(url, &u) || starts(url, "data:"))
-		return xstrdup("download");
-	end = memchr(u.path, '?', u.path_len);
-	end = end != NULL ? end : u.path + u.path_len;
-	for (p = end; p > u.path && p[-1] != '/'; p--)
-		;
-	n = (size_t)(end - p);
-	name = n > 0 ? url_unescape(p, n, NULL) : xstrdup(u.host);
-	if (type != NULL && strstr(type, "html") != NULL && strstr(name,
-	    ".htm") == NULL) {
-		char *more = xprintf("%s.html", name);
-
-		free(name);
-		name = more;
-	}
-	return name;
-}
-
-static void
-save(struct request *r)
-{
-	char *name, *got, *text;
-
-	if (r->error != NULL && r->data.n == 0) {
-		text = xprintf("It can't be saved: %s", r->error);
-		tabs.notice(text);
-		free(text);
-		return;
-	}
-	name = r->name != NULL ? xstrdup(r->name) : name_from(r->final != NULL ?
-	    r->final : r->url, r->type);
-	buf_add(&r->data, "", 0);
-	got = keeper_download(name, r->data.p, r->data.n);
-	text = got != NULL ? xprintf("Saved in Downloads: %s", got) :
-	    xprintf("%s can't be saved: %s", name, strerror(errno));
-	tabs.notice(text);
-	free(text);
-	free(got);
-	free(name);
-}
-
 void
 tab_save(struct tab *t, const char *url)
 {
@@ -882,10 +838,49 @@ tab_save(struct tab *t, const char *url)
 	r->referrer = xstrdup(t->url);
 	r->what = WHAT_SAVE;
 	net_ask(r);
-	tabs.notice("Saving it...");
 }
 
 /* ---- What came from the network ---- */
+
+/* Nobody wants files from a frame that does so by itself. */
+static bool
+may_save(const struct tab *t)
+{
+	return tabs.dump < 0 && (t->up == NULL || now_ms() - tabs.acted < 5000);
+}
+
+/* What came is a file, so the page that's there stays. */
+static void
+tab_stays(struct tab *t)
+{
+	t->loading = NULL;
+	free(t->going);
+	t->going = NULL;
+	t->step = 0;
+	t->again = t->replace = false;
+	if (t->live)
+		wire_say(&t->to, TO_STAY);
+	/* A tab that was only opened for a file */
+	t->shut = t->npast == 0 && t->up == NULL;
+	if (t->npast == 0)
+		kin_loaded(t);
+	tabs.changed = true;
+}
+
+/* A file comes in pieces. The first one of them tells that it's one. */
+static void
+file_came(struct request *q)
+{
+	struct tab *t = q->what == WHAT_PAGE ? q->whole->who : NULL;
+
+	if (t != NULL && t->loading == q->whole) {
+		if (!may_save(t))
+			q->whole->stop = true;
+		tab_stays(t);
+	}
+	q->whole->who = NULL;
+	down_piece(q);
+}
 
 /* The page itself */
 static void
@@ -904,18 +899,9 @@ tab_got(struct tab *t, struct request *r)
 	free(t->going);
 	t->going = NULL;
 	if (r->save && (r->error == NULL || r->data.n > 0) && !source) {
-		if (tabs.dump < 0 && (t->up == NULL || now_ms() - tabs.acted <
-		    5000))
-			save(r);
-		t->step = 0;
-		t->again = t->replace = false;
-		if (t->live)
-			wire_say(&t->to, TO_STAY);
-		/* A tab that was only opened for a file */
-		t->shut = t->npast == 0 && t->up == NULL;
-		if (t->npast == 0)
-			kin_loaded(t);
-		tabs.changed = true;
+		if (may_save(t))
+			down_all(r);
+		tab_stays(t);
 		return;
 	}
 	from = xstrdup(r->referrer != NULL && url_split(r->referrer, &u) ?
@@ -1039,10 +1025,16 @@ tabs_network(void)
 	struct wanted *w;
 
 	while ((r = net_done()) != NULL) {
-		if (r->what == WHAT_SAVE)
-			save(r);
-		else if (r->what == WHAT_PAGE) {
-			if (r->who != NULL)
+		if (r->part && r->whole != NULL)
+			file_came(r);
+		else if (down_end(r))
+			;
+		else if (r->what == WHAT_SAVE) {
+			if (!r->stop)
+				down_all(r);
+		} else if (r->what == WHAT_PAGE) {
+			if (r->who != NULL && ((struct tab *)r->who)->loading ==
+			    r)
 				tab_got(r->who, r);
 		} else if ((w = r->who) != NULL && (r->part || w->begun)) {
 			flowed(w, r);
@@ -1479,6 +1471,14 @@ hear(struct tab *t, struct msg *m)
 		break;
 	case FROM_STATE:
 		hear_state(t, r);
+		break;
+	case FROM_ICON:
+		s = get_bytes(r, &n);
+		if (!r->bad && n == ICON * ICON * 4 && t->up == NULL &&
+		    !t->crashed) {
+			icon_keep(t->url, (const uint8_t *)s);
+			tabs.changed = true;
+		}
 		break;
 	case FROM_MOVED:
 		hear_moved(t, r);
