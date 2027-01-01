@@ -270,6 +270,8 @@ bool css_style(struct doc *d, struct sheet *const *sheets,
     const struct node *const *roots, int n,
     const struct surround *around, struct kept **keep, struct motions *moving,
     bool (*visited)(const char *url));
+/* What the styles are made in */
+struct arena *css_arena(struct kept *k);
 int css_news(const struct kept *k, struct node *const **nodes, int *n);
 /* Marking: what can be different after something changed. The attribute has its
  * new value; what it was can be NULL. What: see css_cares(), and 'v' for what

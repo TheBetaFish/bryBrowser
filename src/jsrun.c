@@ -3401,6 +3401,12 @@ often(js *J, struct js_frame *f)
 	    js_fast_call(J, f->code));
 }
 
+/* "way" below never changes, so it's still right after an error was thrown. New
+ * compilers warn about it all the same. */
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wclobbered"
+#endif
 static jsv
 execute(js *J, struct js_frame *base, enum how how)
 {
@@ -4649,6 +4655,9 @@ too_early: {
 		    "initialization", s != NULL ? s : "it");
 	}
 }
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic pop
+#endif
 
 /* ---- For jsfast.c: single instructions ---- */
 

@@ -84,7 +84,7 @@ void flow_space(const struct flow *f, float y, float h, float *x0, float *x1);
 float flow_below(const struct flow *f, float y);	/* where the next one ends */
 float flow_clear(const struct flow *f, enum word which, float y);
 void flow_float(struct place *p, struct flow *f, struct box *b, float space_w,
-    float x0, float x1, float y, float *at_x, float *at_y);
+    float space_h, float x0, float x1, float y, float *at_x, float *at_y);
 float flow_end(const struct flow *f);
 
 #endif

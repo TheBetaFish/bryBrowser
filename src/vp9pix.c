@@ -635,7 +635,7 @@ void
 film_guess(uint8_t *to, int stride, int bits, int way, const uint8_t *up,
     const uint8_t *left, bool has_up, bool has_left)
 {
-	int n = 1 << bits, i, k;
+	int n = 4 << ((bits - 2) & 3), i, k;	/* from 4 to 32 */
 	uint8_t line[2][64 + 32];
 
 	switch (way) {

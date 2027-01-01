@@ -38,15 +38,15 @@ struct style *motion_style(struct motions *m, struct ctx *c, struct node *n,
  * the styles have to be made again */
 enum moves { MOVES_NOTHING, MOVES_LOOK, MOVES_PLACE, MOVES_STYLE };
 enum moves motions_tick(struct motions *m, int64_t now,
-    const struct surround *around, void (*colored)(struct page *p,
-    struct node *svg), struct page *p);
+    const struct surround *around, struct arena *stays,
+    void (*colored)(struct page *p, struct node *svg), struct page *p);
 void motions_time(struct motions *m, int64_t now);
 /* When it's the time for that again, or 0 */
 int64_t motions_when(const struct motions *m, int64_t now);
 /* The next thing that happened. False if there's none */
 bool motions_next(struct motions *m, struct moved *e);
 bool motions_said(const struct motions *m);	/* there's something */
-void motions_gone(struct motions *m, const struct node *n);
+void motions_gone(struct motions *m, struct node *n);
 
 /* A script's: the frames are the inside of @keyframes, the way is like a value
  * of "animation" without a name. */

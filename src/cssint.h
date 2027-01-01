@@ -112,9 +112,13 @@ bool css_mixes(int prop, const struct style *a, const struct style *b);
 /* What it's worth for the page: 0 it's drawn, 1 others move, 2 it's handed
  * down */
 int css_weight(int prop);
+bool css_handed(int prop);
+bool css_draws(int prop);		/* how a picture inside is drawn */
 /* Copy one property, with its text */
 void css_take(struct arena *a, int prop, struct style *to,
     const struct style *from);
+/* After css_apply: what these values point to is as old as st now. */
+void css_own(struct arena *a, struct style *st, const uint8_t *which);
 void css_apply(struct ctx *c, const struct decl *d, int n);
 void css_settle(struct style *st);	/* after things were set */
 bool css_length_in(const struct style *st, const struct surround *around,

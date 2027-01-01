@@ -11,6 +11,7 @@
 #include "logins.h"
 #include "page.h"
 #include "recall.h"
+#include "trace.h"
 #include "ui.h"
 #include "view.h"
 
@@ -78,8 +79,18 @@ notice(const char *text)
 static const char *
 note(void)
 {
-	if (tab_stuck(tab()))
-		return "This page doesn't answer. Click here to stop it.";
+	if (tab_stuck(tab())) {
+		static char text[1200];
+		struct tab *t;
+
+		for (t = tab(); t != NULL && !t->stuck; t = tab_next_in(tab(),
+		    t))
+			;
+		snprintf(text, sizeof(text), "This page doesn't answer. Click "
+		    "here to stop it.%s%.1000s", t != NULL && t->why != NULL ?
+		    "  " : "", t != NULL && t->why != NULL ? t->why : "");
+		return text;
+	}
 	if (tab()->scripts)
 		return "This page needs JavaScript, which is turned off in the "
 		    "settings. There may be nothing to see.";
@@ -2561,6 +2572,7 @@ main(int argc, char **argv)
 			return 1;
 		}
 		hands_start(false);
+		trace_ready();
 		fence_window(NULL);
 		net_start();
 		return alone(typed_url, file, out, w, h, zoom);
@@ -2575,6 +2587,7 @@ main(int argc, char **argv)
 	    "", tabs.given != NULL ? tabs.given->data.n : 0,
 	    settings.private))
 		return 0;		/* the one that runs has it */
+	trace_ready();
 	fence_window(NULL);
 	recall_load();
 	tabs.zoom = settings.zoom;

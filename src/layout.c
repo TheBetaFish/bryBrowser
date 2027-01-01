@@ -568,14 +568,14 @@ flow_end(const struct flow *f)
 /* Lay out a float and find its place, at y or below. */
 void
 flow_float(struct place *p, struct flow *f, struct box *b, float space_w,
-    float x0, float x1, float y, float *at_x, float *at_y)
+    float space_h, float x0, float x1, float y, float *at_x, float *at_y)
 {
 	bool left = b->style->floating != W_right;
 	struct side *s;
 	float w, h, a, c, next;
 	int i;
 
-	box_layout(p, b, space_w, -1, -1, -1, NULL, 0, 0);
+	box_layout(p, b, space_w, space_h, -1, -1, NULL, 0, 0);
 	w = b->w + b->margin[LEFT] + b->margin[RIGHT];
 	h = b->h + b->margin[TOP] + b->margin[BOTTOM];
 	y = fmaxf(y, f->last);
@@ -712,8 +712,8 @@ blocks_layout(struct place *p, struct box *b, float w, float h,
 			continue;
 		}
 		if (k->out) {
-			flow_float(p, flow, k, w, x, x + w, y + at + (first &&
-			    leaked ? 0 : margin), &fx, &fy);
+			flow_float(p, flow, k, w, h, x, x + w, y + at + (first
+			    && leaked ? 0 : margin), &fx, &fy);
 			k->from = b;
 			k->x = left + fx - x;
 			k->y = top + fy - y;
@@ -818,7 +818,8 @@ blocks_layout(struct place *p, struct box *b, float w, float h,
 	return at + (first && leaked ? 0 : fmaxf(margin, -at));
 }
 
-/* What's in a button that's higher than it has to be is in its middle. */
+/* What's in a button that's higher than it has to be is in its middle. What's
+ * too high for it begins at its top. */
 static void
 button_center(struct box *b)
 {
@@ -830,7 +831,7 @@ button_center(struct box *b)
 	    TAG_button)
 		return;
 	by = (b->h - b->full_h) / 2;
-	if (fabsf(by) < 0.5f)
+	if (by < 0.5f)
 		return;
 	b->full_h += 2 * by;
 	if (b->lines) {

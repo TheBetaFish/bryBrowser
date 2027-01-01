@@ -4033,6 +4033,58 @@ set_from(struct ctx *c, const struct prop *p, const struct style *from)
 	return true;
 }
 
+static uint32_t
+shadow_color(const struct shadow *s, const struct style *st)
+{
+	return s->color == COLOR_CURRENT ? st->color : s->color;
+}
+
+/* What a value points to can go before the value does. So it gets its own copy,
+ * unless what it's put on has the same already. */
+static const char *
+own_text(struct arena *a, const char *s, const char *same)
+{
+	if (s == NULL || s == same)
+		return s;
+	return same != NULL && strcmp(s, same) == 0 ? same : arena_text(a, s,
+	    strlen(s));
+}
+
+static void
+own_value(struct arena *a, const struct prop *p, struct style *to,
+    const struct style *from, const struct style *base)
+{
+	int i;
+
+#define OWN(f) to->f = own_text(a, to->f, base != NULL ? base->f : NULL)
+	if (p->call == call_transform)
+		OWN(transform);
+	else if (p->kind == K_TEXT || p->call == call_svg || p->call ==
+	    call_bg_image) {
+		const char **s = (const char **)((char *)to + p->at);
+
+		*s = own_text(a, *s, base != NULL ? *(const char *const *)(
+		    (const char *)base + p->at) : NULL);
+	} else if (p->call == call_font_family || p->call == call_font)
+		OWN(family);
+	else if (p->kind == K_LEN) {
+		for (i = 0; i < 4; i++)
+			OWN(by_anchor[i]);
+		for (i = 0; i < 2; i++)
+			OWN(size_anchor[i]);
+	} else if (p->call == call_shadow && shadows_of(p, to) != NULL &&
+	    (base == NULL || shadows_of(p, to) != shadows_of(p, base))) {
+		const struct shadows *had = shadows_of(p, to);
+		struct shadows *copy = shadows_new(a, had->n);
+
+		memcpy(copy->s, had->s, sizeof(had->s[0]) * (size_t)had->n);
+		for (i = 0; i < had->n; i++)
+			copy->s[i].color = shadow_color(&had->s[i], from);
+		*(const struct shadows **)((char *)to + p->at) = copy;
+	}
+#undef OWN
+}
+
 static bool
 set(struct ctx *c, int prop, struct span v)
 {
@@ -4061,8 +4113,14 @@ set(struct ctx *c, int prop, struct span v)
 				set(c, css_property(intern(one.s, one.n)), v);
 			return true;
 		}
-		return set_from(c, p, span_is(v, "inherit") || (span_is(v,
-		    "unset") && p->handed_down) ? c->parent : &first_style);
+		if (!span_is(v, "inherit") && !(span_is(v, "unset") &&
+		    p->handed_down))
+			return set_from(c, p, &first_style);
+		set_from(c, p, c->parent);
+		/* It may be about to change there. */
+		if (!p->handed_down)
+			own_value(c->a, p, c->st, c->parent, NULL);
+		return true;
 	}
 	switch (p->kind) {
 	case K_WORD:
@@ -5084,6 +5142,12 @@ finders_make(struct kept *k, struct sheet *const *sheets,
 	free(mine);
 	k->scopes = new;
 	k->nscopes = count;
+}
+
+struct arena *
+css_arena(struct kept *k)
+{
+	return &k->a;
 }
 
 /* Is there anything that all styles depend on, and that's different now? */
@@ -6264,6 +6328,18 @@ css_moves(int i)
 	    grid_rows)));
 }
 
+bool
+css_handed(int i)
+{
+	return props[i].handed_down;
+}
+
+bool
+css_draws(int i)
+{
+	return props[i].call == call_svg;
+}
+
 int
 css_weight(int i)
 {
@@ -6294,12 +6370,6 @@ color_at(const struct prop *p, const struct style *st)
 	uint32_t c = *(const uint32_t *)((const char *)st + p->at);
 
 	return c == COLOR_CURRENT ? st->color : c;
-}
-
-static uint32_t
-shadow_color(const struct shadow *s, const struct style *st)
-{
-	return s->color == COLOR_CURRENT ? st->color : s->color;
 }
 
 bool
@@ -6351,37 +6421,29 @@ css_differs(int i, const struct style *a, const struct style *b)
 	    p->at, p->size) != 0;
 }
 
+/* What from has of this, for later: nothing of it belongs to others. */
 void
 css_take(struct arena *a, int i, struct style *to, const struct style *from)
 {
 	const struct prop *p = &props[i];
 	struct ctx c = { .st = to };
-	const char *s = text_of(p, from);
 
 	set_from(&c, p, from);
 	if (p->kind == K_COLOR)
 		*(uint32_t *)((char *)to + p->at) = color_at(p, from);
 	if (p->kind == K_LEN)
 		by_anchor(to, p, NULL, NULL);
-	if (s != NULL)
-		s = arena_text(a, s, strlen(s));
-	if ((p->call == call_font_family || p->call == call_font) &&
-	    from->family != NULL)
-		to->family = arena_text(a, from->family, strlen(from->family));
-	if (p->call == call_shadow && shadows_of(p, from) != NULL) {
-		const struct shadows *had = shadows_of(p, from);
-		struct shadows *copy = shadows_new(a, had->n);
-		int k;
+	own_value(a, p, to, from, NULL);
+}
 
-		memcpy(copy->s, had->s, sizeof(had->s[0]) * (size_t)had->n);
-		for (k = 0; k < had->n; k++)
-			copy->s[k].color = shadow_color(&had->s[k], from);
-		*(const struct shadows **)((char *)to + p->at) = copy;
-	}
-	if (p->call == call_transform)
-		to->transform = s;
-	else if (p->kind == K_TEXT)
-		*(const char **)((char *)to + p->at) = s;
+void
+css_own(struct arena *a, struct style *st, const uint8_t *which)
+{
+	int i;
+
+	for (i = 0; i < COUNT(props); i++)
+		if (which[i])
+			own_value(a, &props[i], st, st, NULL);
 }
 
 static bool
@@ -6683,8 +6745,12 @@ css_mix(struct ctx *c, int i, const struct style *a, const struct style *b,
 {
 	const struct prop *p = &props[i];
 
-	if (!mix(c, i, a, b, t))
-		set_from(c, p, t < 0.5f ? a : b);
+	if (!mix(c, i, a, b, t)) {
+		a = t < 0.5f ? a : b;
+		set_from(c, p, a);
+		if (a != c->st->base)
+			own_value(c->a, p, c->st, a, c->st->base);
+	}
 	if (p->at == offsetof(struct style, bg_image) || p->at == offsetof(
 	    struct style, bg_place) || p->at == offsetof(struct style,
 	    bg_sizes) || p->at == offsetof(struct style, mask_image) ||

@@ -3,6 +3,7 @@
 #include "crew.h"
 #include "fence.h"
 #include "keeper.h"
+#include "trace.h"
 
 #include <sys/mman.h>
 #include <sys/resource.h>
@@ -11,6 +12,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -28,15 +30,29 @@
 #endif
 
 struct order {
-	int what;		/* 'n' new, with a file; 'k' end it */
+	int what;		/* 'n' new, with a file; 'k' end it; 'w' what
+				 * does it do, or why did it end? */
 	int id;
+	int turn;		/* 'w': this is in the answer */
+};
+
+struct answer {
+	int turn;
+	int status;		/* as waitpid has it, or -1: it's still there */
+	char text[TRACE_ROOM];
 };
 
 static int nursery_fd = -1;
 
 /* ---- The nursery ---- */
 
-static struct kid { pid_t pid; int id; } *kids;
+static struct kid {
+	pid_t pid;
+	int id;
+	int tells;			/* trace.h */
+	int status;
+	bool ended;			/* but it can still be asked for */
+} *kids;
 static int nkids;
 
 /* Those that ended by themselves. Until this, their numbers aren't given to
@@ -46,11 +62,59 @@ bury(void)
 {
 	int i;
 
-	for (i = 0; i < nkids;)
-		if (waitpid(kids[i].pid, NULL, WNOHANG) == kids[i].pid)
-			kids[i] = kids[--nkids];
-		else
-			i++;
+	for (i = 0; i < nkids; i++) {
+		if (!kids[i].ended && waitpid(kids[i].pid, &kids[i].status,
+		    WNOHANG) == kids[i].pid)
+			kids[i].ended = true;
+		if (kids[i].ended && kids[i].id == 0)
+			kids[i--] = kids[--nkids];
+	}
+}
+
+static void
+say_why(int fd, const struct order *o)
+{
+	struct answer a = { .turn = o->turn, .status = -1 };
+	struct kid *k = NULL;
+	size_t have = 0;
+	ssize_t n;
+	int i;
+
+	for (i = 0; i < nkids; i++)
+		if (kids[i].id == o->id)
+			k = &kids[i];
+	if (k != NULL && !k->ended)
+		kill(k->pid, SIGUSR1);
+	/* It's told in two parts. One that can't say anything isn't waited for
+	 * long. */
+	for (i = 0; k != NULL && i < 20 && have < sizeof(a.text) - 1; i++) {
+		struct pollfd p = { k->tells, POLLIN, 0 };
+
+		if (poll(&p, 1, 10) <= 0) {
+			bury();
+			if (k->ended)
+				break;
+			continue;
+		}
+		n = read(k->tells, a.text + have, sizeof(a.text) - 1 - have);
+		if (n <= 0)
+			break;
+		have += (size_t)n;
+		if (memchr(a.text, 0, have) != NULL)
+			break;
+	}
+	for (i = 0; k != NULL && i < 20 && !k->ended; i++) {
+		struct pollfd p = { k->tells, 0, 0 };
+
+		/* One that ends has let go of it, but not always at once. */
+		if (poll(&p, 1, 0) <= 0)
+			break;
+		usleep(5000);
+		bury();
+	}
+	if (k != NULL && k->ended)
+		a.status = k->status;
+	send(fd, &a, sizeof(a), MSG_NOSIGNAL);
 }
 
 static void
@@ -67,7 +131,7 @@ nursery(int fd, void (*run)(int fd))
 		    .msg_control = c.room, .msg_controllen = sizeof(c.room) };
 		struct cmsghdr *h;
 		ssize_t n = recvmsg(fd, &m, MSG_WAITALL);
-		int i, file = -1;
+		int i, file = -1, tells[2];
 		pid_t pid;
 
 		if (n < 0 && errno == EINTR)
@@ -79,27 +143,47 @@ nursery(int fd, void (*run)(int fd))
 		if (h != NULL && h->cmsg_type == SCM_RIGHTS)
 			memcpy(&file, CMSG_DATA(h), sizeof(file));
 		if (o.what == 'n' && file >= 0) {
+			if (pipe(tells) != 0)
+				tells[0] = tells[1] = -1;
 			pid = fork();
 			if (pid == 0) {
 				close(fd);
+				close(tells[0]);
+				for (i = 0; i < nkids; i++)
+					close(kids[i].tells);
+				fcntl(tells[1], F_SETFL, O_NONBLOCK);
+				trace_begin(tells[1]);
 				fcntl(file, F_SETFD, FD_CLOEXEC);
 				run(file);
 				_exit(0);
 			}
-			if (pid > 0) {
+			close(tells[1]);
+			if (pid <= 0)
+				close(tells[0]);
+			else {
 				kids = xrealloc(kids, sizeof(*kids) *
 				    (size_t)(nkids + 1));
-				kids[nkids++] = (struct kid){ pid, o.id };
+				kids[nkids++] = (struct kid){ .pid = pid, .id =
+				    o.id, .tells = tells[0] };
 			}
 		} else if (o.what == 'k')
-			for (i = 0; i < nkids; i++)
-				if (kids[i].id == o.id)
+			for (i = 0; i < nkids; i++) {
+				if (kids[i].id != o.id)
+					continue;
+				if (!kids[i].ended)
 					kill(kids[i].pid, SIGKILL);
+				close(kids[i].tells);
+				kids[i].tells = -1;
+				kids[i].id = 0;		/* nobody asks for it */
+			}
+		else if (o.what == 'w')
+			say_why(fd, &o);
 		if (file >= 0)
 			close(file);
 	}
-	while (nkids > 0)
-		kill(kids[--nkids].pid, SIGKILL);
+	while (nkids-- > 0)
+		if (!kids[nkids].ended)
+			kill(kids[nkids].pid, SIGKILL);
 	_exit(0);
 }
 
@@ -138,10 +222,12 @@ cell_nursery(void (*run)(int fd), void (*warm)(void))
 	nursery_fd = fd[0];
 }
 
+static int asked;
+
 static bool
 order(int what, int id, int file)
 {
-	struct order o = { what, id };
+	struct order o = { what, id, asked };
 	struct iovec v = { &o, sizeof(o) };
 	union {
 		struct cmsghdr head;
@@ -188,6 +274,28 @@ void
 cell_end(int id)
 {
 	order('k', id, -1);
+}
+
+char *
+cell_why(int id)
+{
+	struct pollfd p = { nursery_fd, POLLIN, 0 };
+	struct answer a;
+	int i;
+
+	asked++;
+	if (!order('w', id, -1))
+		return NULL;
+	/* One that came too late the last time is still there. */
+	for (i = 0; i < 8 && poll(&p, 1, 1000) > 0; i++) {
+		if (recv(nursery_fd, &a, sizeof(a), MSG_WAITALL) != sizeof(a))
+			return NULL;
+		if (a.turn != asked)
+			continue;
+		a.text[sizeof(a.text) - 1] = '\0';
+		return trace_text(a.text, a.status);
+	}
+	return NULL;
 }
 
 int

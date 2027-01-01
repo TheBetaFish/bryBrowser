@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<!-- SPDX-License-Identifier: 0BSD -->
+<!-- What the controls of a film need, and colors that change while all of the
+  styles do. tests/player.txt has what's right -->
+<title>Player</title>
+<style>
+.bar { position: absolute; left: 0; top: 50px; width: 300px; height: 6px }
+.part { position: relative; height: 100%; left: 0 }
+.now { float: left; width: 100px }
+button { position: absolute; top: 200px; height: 40px; padding: 0; border: 0;
+  line-height: 56px; display: block }
+#low { top: 300px; line-height: 10px }
+.mixed { position: absolute; top: 400px; height: 80px; width: 300px }
+.mixed i { display: inline-block; height: 50%; width: 5px }
+.mixed b { float: left; height: 25%; width: 5px }
+.icon { fill: #f00; transition: fill .15s, filter .15s }
+.on .icon { fill: #00f; filter: blur(2px) }
+.icon > span { transition: clip-path .1s; clip-path: inherit }
+</style>
+<div class="bar"><div class="part"><div class="part now">
+<div class="part" id="red"></div></div></div></div>
+<button><svg width="40" height="40"></svg></button>
+<button id="low"><svg width="20" height="20"></svg></button>
+<div class="mixed">text <i></i> <b></b><p>block</p></div>
+<div id="icons"></div>
+<pre id="out"></pre>
+<script>
+'use strict';
+let count = 0;
+const say = (...a) => document.getElementById('out').append(`${++count} ${
+	a.join(' ')}\n`);
+const wait = ms => new Promise(r => setTimeout(r, ms));
+const all = s => [...document.querySelectorAll(s)];
+const at = e => { const r = e.getBoundingClientRect(); return `${
+	Math.round(r.y)}+${Math.round(r.height)}`; };
+const icons = document.getElementById('icons');
+
+addEventListener('load', async () => {
+	say('bar', ...all('.part').map(at));
+	say('buttons', ...all('button svg').map(at));
+	say('mixed', ...all('.mixed i, .mixed b').map(e => Math.round(
+		e.getBoundingClientRect().height)));
+	document.querySelector('.bar').style.height = '9px';
+	say('higher', at(document.getElementById('red')));
+	for (let i = 0; i < 30; i++)
+		icons.insertAdjacentHTML('beforeend', `<div class="icon"><span>a
+			<svg width="9" height="9"><g><path d="M0 0h9v9z"/></g>
+			</svg></span></div>`);
+	const paths = all('path');
+	getComputedStyle(paths[0]).fill;
+	for (let i = 0; i < 24; i++) {
+		const s = document.createElement('style');
+		icons.classList.toggle('on');
+		s.textContent = `#n${i} { color: red }
+			.icon { clip-path: inset(${i}px) }`;
+		document.head.append(s);
+		paths[i].getBoundingClientRect();
+		await wait(20);
+		if (i % 3 === 0)
+			s.remove();
+	}
+	icons.classList.add('on');
+	await wait(400);
+	say('icons', [...new Set(paths.map(p => getComputedStyle(p).fill))],
+		getComputedStyle(icons.firstChild).filter);
+	icons.classList.remove('on');
+	await wait(400);
+	say('back', [...new Set(paths.map(p => getComputedStyle(p).fill))],
+		getComputedStyle(icons.firstChild).filter);
+});
+</script>

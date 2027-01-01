@@ -92,6 +92,7 @@ struct tab {
 	bool much;		/* that it said wasn't all heard yet */
 	bool crashed;		/* and this only says so */
 	bool stuck;		/* it doesn't answer */
+	char *why;		/* what it does instead, or NULL */
 	int64_t pinged;		/* when it was asked, or 0 */
 	struct msg *said;	/* alert() and so on: it waits for the user */
 	int says;

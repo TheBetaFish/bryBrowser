@@ -811,15 +811,22 @@ lines_layout(struct place *p, struct box *b, float w, struct flow *flow,
 	struct line l = { .b = b, .out = &out };
 	struct box *waiting[32];
 	const struct style *st = b->style;
-	float at = 0, usual, up, down, wide;
+	const struct box *from = b;
+	float at = 0, usual, up, down, wide, h;
 	int i = 0, k, nwaiting = 0, done = 0;
 	bool first = true;
 
 	l.tight = p->tight;
 	l.left = b->border[LEFT] + b->padding[LEFT];
 	l.top = b->border[TOP] + b->padding[TOP];
-	bits_make(p, &t, b, w, b->want_h >= 0 ? b->want_h - box_extra_h(b) :
-	    -1, false);
+	/* Lines next to blocks are in a box that no element stands for. What's
+	 * in them is as high as a part of the element's. */
+	while (from->made_up && !from->styled && from->kind == BOX_BLOCK &&
+	    from->want_h < 0 && from->parent != NULL && from->parent->kind ==
+	    BOX_BLOCK)
+		from = from->parent;
+	h = from->want_h >= 0 ? from->want_h - box_extra_h(from) : -1;
+	bits_make(p, &t, b, w, h, false);
 	for (k = 0; k < t.n; k++)
 		if (t.v[k].kind == BIT_OPEN)
 			t.v[k].box->from = NULL;
@@ -874,7 +881,7 @@ again:
 					waiting[nwaiting++] = r->box;
 					continue;
 				}
-				flow_float(p, flow, r->box, w, x, x + w, y +
+				flow_float(p, flow, r->box, w, h, x, x + w, y +
 				    at, &fx, &fy);
 				r->box->from = b;
 				r->box->x = l.left + fx - x;
@@ -1003,8 +1010,8 @@ again:
 		for (k = 0; k < nwaiting; k++) {
 			float fx, fy;
 
-			flow_float(p, flow, waiting[k], w, x, x + w, y + at,
-			    &fx, &fy);
+			flow_float(p, flow, waiting[k], w, h, x, x + w, y +
+			    at, &fx, &fy);
 			waiting[k]->from = b;
 			waiting[k]->x = l.left + fx - x;
 			waiting[k]->y = l.top + fy - y;

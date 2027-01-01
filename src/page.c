@@ -2079,9 +2079,10 @@ page_flush(struct page *p, bool layout)
 void
 page_moves(struct page *p, int64_t now)
 {
-	if (p->moves == NULL || p->need_style)
+	if (p->moves == NULL || p->styles == NULL || p->need_style)
 		return;
-	switch (motions_tick(p->moves, now, &p->around, svg_colors, p)) {
+	switch (motions_tick(p->moves, now, &p->around, css_arena(
+	    p->styles), svg_colors, p)) {
 	case MOVES_NOTHING:
 		break;
 	case MOVES_LOOK:

@@ -17,6 +17,9 @@ void cell_nursery(void (*run)(int fd), void (*warm)(void));
 /* Another cell: what to talk with it on, or -1. The number is for cell_end. */
 int cell_new(int *id);
 void cell_end(int id);
+/* What it does now, or did when it ended by itself, in words for people, or
+ * NULL. Before cell_end. */
+char *cell_why(int id);
 /* Called in the cell when it has all that it needs. False if this system can't
  * do that. */
 bool cell_lock(int wire);

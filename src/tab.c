@@ -200,6 +200,8 @@ cell_leave(struct tab *t)
 	t->live = false;
 	t->cell = 0;
 	t->to.fd = -1;
+	free(t->why);
+	t->why = NULL;
 	for (w = wanted; w != NULL; w = w->next)
 		if (w->t == t) {
 			w->t = NULL;
@@ -492,9 +494,10 @@ page_show_past(struct tab *t, bool back, const char *error, int status)
 
 /* The process ended by itself, or had to. */
 static void
-crashed(struct tab *t, const char *why)
+crashed(struct tab *t, const char *what, const char *why)
 {
 	struct buf *b;
+	char *all;
 
 	cell_leave(t);
 	if (t->kind > KIN_FRAME) {
@@ -506,11 +509,14 @@ crashed(struct tab *t, const char *why)
 	}
 	if (t->npast == 0 || t->crashed) {
 		if (t->up == NULL)
-			tabs.notice(why);
+			tabs.notice(what);
 		kin_loaded(t);
 		return;
 	}
-	page_show_past(t, false, why, 0);
+	all = why != NULL && *why != '\0' ? xprintf("%s\n\nWhere it was: %s",
+	    what, why) : xstrdup(what);
+	page_show_past(t, false, all, 0);
+	free(all);
 	t->crashed = true;
 }
 
@@ -546,9 +552,14 @@ tab_stop(struct tab *top)
 			wire_say(&t->to, TO_STOP);
 			wire_say(&t->to, TO_STAY);
 		}
-		if (t->stuck)
+		if (t->stuck) {
+			char *why = t->why;
+
+			t->why = NULL;
 			crashed(t, "You stopped this page, as it didn't answer "
-			    "any more. F5 loads it again.");
+			    "any more. F5 loads it again.", why);
+			free(why);
+		}
 	}
 }
 
@@ -1649,14 +1660,29 @@ work(struct tab *t, int64_t now)
 		t->much = k == 2000;
 	if (k == 2000)
 		when = now;
-	if (t->live && t->cell == cell && t->to.dead && k < 2000)
+	if (t->live && t->cell == cell && t->to.dead && k < 2000) {
+		char *why = cell_why(t->cell);
+
+		if (why != NULL)
+			fprintf(stderr, "bryBrowser: the process of %.200s "
+			    "ended: %s\n", t->url != NULL ? t->url : "a worker",
+			    why);
 		crashed(t, "The page's process has ended by itself. F5 loads "
-		    "it again.");
+		    "it again.", why);
+		free(why);
+	}
 	if (t->pinged != 0 && t->said != NULL)
 		t->pinged = 0;		/* it waits for the user */
 	if (t->pinged != 0 && !t->stuck) {
-		if (now - t->pinged > STUCK)
+		if (now - t->pinged > STUCK) {
 			t->stuck = tabs.changed = true;
+			free(t->why);
+			t->why = cell_why(t->cell);
+			if (t->why != NULL)
+				fprintf(stderr, "bryBrowser: %.200s doesn't "
+				    "answer: %s\n", t->url != NULL ? t->url :
+				    "a worker", t->why);
+		}
 		else if (when == 0 || t->pinged + STUCK + 1 < when)
 			when = t->pinged + STUCK + 1;
 	}

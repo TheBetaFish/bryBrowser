@@ -366,8 +366,23 @@ place_of(struct motions *all, struct motion *m)
 
 /* ---- Putting them on a style ---- */
 
+/* What's inside has the same values, if they're handed down. So they have to
+ * stay as long as all styles do, and not only until the next moment. */
 static void
-put(struct ctx *c, struct motion *m, const struct style *base, float x)
+mix(struct ctx *c, struct arena *stays, int i, const struct style *a,
+    const struct style *b, float t)
+{
+	struct arena *usual = c->a;
+
+	if (stays != NULL && css_handed(i))
+		c->a = stays;
+	css_mix(c, i, a, b, t);
+	c->a = usual;
+}
+
+static void
+put(struct ctx *c, struct arena *stays, struct motion *m,
+    const struct style *base, float x)
 {
 	int i, k, a, b, n = css_count();
 
@@ -376,7 +391,7 @@ put(struct ctx *c, struct motion *m, const struct style *base, float x)
 		return;
 	}
 	if (m->kind == 't') {
-		css_mix(c, m->prop, m->f[0].st, base, eased(&m->ease, x));
+		mix(c, stays, m->prop, m->f[0].st, base, eased(&m->ease, x));
 		return;
 	}
 	for (i = 0; i < n; i++) {
@@ -407,14 +422,14 @@ put(struct ctx *c, struct motion *m, const struct style *base, float x)
 		} else if (a >= 0 && x0 >= 1)
 			to = from;
 		t = x1 > x0 ? eased(e, (x - x0) / (x1 - x0)) : 1;
-		css_mix(c, i, from, to, t);
+		mix(c, stays, i, from, to, t);
 	}
 }
 
 /* All of an element's: the animations first, transitions on top */
 static void
-put_all(struct motions *all, struct ctx *c, const struct node *n, char pseudo,
-    const struct style *base)
+put_all(struct motions *all, struct ctx *c, struct arena *stays,
+    const struct node *n, char pseudo, const struct style *base)
 {
 	struct motion *m;
 	int round;
@@ -423,7 +438,7 @@ put_all(struct motions *all, struct ctx *c, const struct node *n, char pseudo,
 		for (m = all->first; m != NULL; m = m->next)
 			if (m->node == n && m->pseudo == pseudo && (m->kind ==
 			    't') == (round == 1) && m->at >= 0)
-				put(c, m, base, m->at);
+				put(c, stays, m, base, m->at);
 	css_settle(c->st);
 }
 
@@ -618,6 +633,7 @@ frames_make(struct motion *m, const struct frames *from, struct ctx *c,
 		own.st = st;
 		own.marks = has;
 		css_apply(&own, key->decls, key->ndecls);
+		css_own(&m->made, st, has);
 		for (k = 0; k < count; k++) {
 			const char *name = css_name_of(k);
 
@@ -818,7 +834,7 @@ motion_style(struct motions *all, struct ctx *c, struct node *n, char pseudo,
 	*copy = *st;
 	copy->base = st;
 	c->st = copy;
-	put_all(all, c, n, pseudo, st);
+	put_all(all, c, NULL, n, pseudo, st);
 	return copy;
 }
 
@@ -871,12 +887,19 @@ weight_of(const struct motion *m)
 {
 	int i, w, most = 0, n = css_count();
 
+	/* What's in a picture has its colors, too, if there's anything. */
 	if (m->kind == 't')
-		return css_weight(m->prop);
+		return css_weight(m->prop) < 2 && css_handed(m->prop) &&
+		    css_draws(m->prop) && m->pseudo == 0 && flat_first(
+		    m->node) != NULL ? 2 : css_weight(m->prop);
 	for (i = 0; i < n; i++)
 		if (m->props != NULL && m->props[i] && (w = css_weight(i)) >
 		    most)
 			most = w;
+	for (i = 0; i < n && most < 2; i++)
+		if (m->props != NULL && m->props[i] && css_draws(i) &&
+		    m->pseudo == 0 && flat_first(m->node) != NULL)
+			most = 2;
 	return most;
 }
 
@@ -893,6 +916,7 @@ is_hidden(const struct node *n)
 
 enum moves
 motions_tick(struct motions *all, int64_t now, const struct surround *around,
+    struct arena *stays,
     void (*colored)(struct page *p, struct node *svg),
     struct page *p)
 {
@@ -953,7 +977,7 @@ motions_tick(struct motions *all, int64_t now, const struct surround *around,
 		st->base = base;
 		c.st = st;
 		c.parent = base;
-		put_all(all, &c, m->node, m->pseudo, base);
+		put_all(all, &c, stays, m->node, m->pseudo, base);
 		if (m->pseudo == 0 && (st->color != color || st->visibility !=
 		    seen))
 			color_down(m->node, color, st->color, st->visibility !=
@@ -1005,7 +1029,7 @@ motions_when(const struct motions *all, int64_t now)
 }
 
 void
-motions_gone(struct motions *all, const struct node *n)
+motions_gone(struct motions *all, struct node *n)
 {
 	struct motion *m, *next;
 	int i, k = 0;
@@ -1014,6 +1038,16 @@ motions_gone(struct motions *all, const struct node *n)
 		next = m->next;
 		if (m->node == n)
 			take_away(all, m);
+	}
+	/* Should it come back, this was how it looked. */
+	for (i = 0; i < 4; i++) {
+		struct style *st = *place_for(n, "\0bad"[i]), *base;
+
+		if (st != NULL && st->base != NULL) {
+			base = (struct style *)st->base;
+			*st = *base;
+			st->base = NULL;
+		}
 	}
 	for (i = 0; i < all->nevents; i++)
 		if (all->events[i].node != n)

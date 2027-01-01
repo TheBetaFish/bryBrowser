@@ -10,6 +10,7 @@
 
 #include "crypto.h"
 #include "inner.h"
+#include "trace.h"
 #include "wasm.h"
 #include "web.h"
 
@@ -125,6 +126,46 @@ world_call(struct world *w, jsv (*f)(js *J, void *with), void *with,
 	if (J->fatal)
 		die(w);
 	return ok;
+}
+
+/* ---- When it doesn't answer, or has to end ---- */
+
+static js *traced;
+
+/* This can be in the middle of anything, so it only looks. */
+static void
+script_where(char *to, size_t room)
+{
+	const js *J = traced;
+	const struct js_frame *f;
+	char *end = to + room;
+	int n, i;
+
+	*to = '\0';
+	if (J == NULL)
+		return;
+	n = snprintf(to, room, "%zu MB", J->used >> 20);
+	for (f = J->frame, i = 0; f != NULL && i < 8; f = f->outer, i++) {
+		const struct js_code *c = f->code;
+		const struct js_source *s = c->source;
+		const char *name = s->name, *slash;
+		uint32_t k, line = (uint32_t)s->line, from = 0, at = 0;
+		uint32_t pc = (uint32_t)(f->pc - c->ins);
+
+		to += n;
+		if (n < 0 || end - to < 120)
+			break;
+		for (k = 0; (int)k < c->npos && c->pos[k].ins <= pc; k++)
+			at = c->pos[k].pos;
+		for (k = 0; k < at && k < s->n; k++)
+			if (s->text[k] == '\n') {
+				line++;
+				from = k + 1;
+			}
+		slash = strrchr(name, '/');
+		n = snprintf(to, (size_t)(end - to), " < %.60s:%u:%u", slash !=
+		    NULL ? slash + 1 : name, line, at - from + 1);
+	}
 }
 
 struct fired { const struct happening *h; bool ok; };
@@ -1752,6 +1793,8 @@ world_new(struct page *p)
 	J->report = report;
 	J->module_want = module_want;
 	J->module_url = module_url;
+	traced = J;
+	trace_script = script_where;
 	p->world = w;
 	if (!world_call(w, begin, NULL, NULL)) {
 		/* Only if web.js is broken */
@@ -1821,6 +1864,7 @@ world_free(struct world *w)
 			css_query_free(w->queries[i].q);
 	media_free(w);
 	canvas_free(w);
+	traced = traced == w->J ? NULL : traced;
 	js_free(w->J);
 	free(w);
 }
