@@ -66,6 +66,138 @@ node_next(const struct node *n, const struct node *within)
 }
 
 struct node *
+node_next_all(const struct node *n, const struct node *within)
+{
+	if (n->shadow != NULL)
+		return n->shadow;
+	if (n->first != NULL)
+		return n->first;
+	while (n != within && n != NULL) {
+		if (n->type == NODE_FRAGMENT && n->host != NULL) {
+			n = n->host;
+			if (n->first != NULL)
+				return n->first;
+			continue;
+		}
+		if (n->next != NULL)
+			return n->next;
+		n = n->parent != NULL ? n->parent : n->host;
+	}
+	return NULL;
+}
+
+struct node *
+flat_up(const struct node *n)
+{
+	struct node *up = n->slot != NULL ? n->slot : n->parent;
+
+	return up != NULL && up->type == NODE_FRAGMENT && up->host != NULL ?
+	    up->host : up;
+}
+
+struct node *
+flat_next(const struct node *n, const struct node *within)
+{
+	struct node *k = flat_first(n);
+
+	if (k != NULL)
+		return k;
+	while (n != within && n != NULL) {
+		if ((k = flat_beside(n)) != NULL)
+			return k;
+		n = flat_up(n);
+	}
+	return NULL;
+}
+
+void
+slots_clear(struct doc *d)
+{
+	struct node *n, *next;
+	int i;
+
+	for (i = 0; i < d->nslots; i++) {
+		for (n = d->slots[i]->slotted; n != NULL; n = next) {
+			next = n->slot_next;
+			n->slot = n->slot_next = NULL;
+		}
+		d->slots[i]->slotted = NULL;
+	}
+	d->nslots = 0;
+}
+
+/* Nothing in there is shown. */
+static void
+unseen(struct node *top)
+{
+	struct node *n;
+
+	for (n = top; n != NULL; n = node_next_all(n, top))
+		n->style = n->before = n->after = n->backdrop = NULL;
+}
+
+static void
+slots_of(struct doc *d, struct node *host)
+{
+	struct node *slot[64], *last[64], *n;
+	const char *name[64], *v;
+	int nslots = 0, i;
+
+	for (n = host->shadow->first; n != NULL && nslots < COUNT(slot); n =
+	    node_next(n, host->shadow)) {
+		if (n->type != NODE_ELEMENT || n->tag != TAG_slot)
+			continue;
+		v = node_attr(n, "name");
+		slot[nslots] = n;
+		last[nslots] = NULL;
+		name[nslots++] = v != NULL ? v : "";
+	}
+	for (n = host->first; n != NULL; n = n->next) {
+		if (n->type != NODE_ELEMENT && n->type != NODE_TEXT)
+			continue;
+		v = n->type == NODE_ELEMENT ? node_attr(n, "slot") : NULL;
+		for (i = 0; i < nslots && strcmp(name[i], v != NULL ? v :
+		    "") != 0; i++)
+			;
+		if (i == nslots) {
+			unseen(n);
+			continue;
+		}
+		n->slot = slot[i];
+		if (last[i] != NULL)
+			last[i]->slot_next = n;
+		else
+			slot[i]->slotted = n;
+		last[i] = n;
+	}
+	for (i = 0; i < nslots; i++) {
+		if (slot[i]->slotted == NULL)
+			continue;
+		for (n = slot[i]->first; n != NULL; n = n->next)
+			unseen(n);
+		if (d->nslots == d->slots_room) {
+			d->slots_room = d->slots_room * 2 + 16;
+			d->slots = xrealloc(d->slots, sizeof(*d->slots) *
+			    (size_t)d->slots_room);
+		}
+		d->slots[d->nslots++] = slot[i];
+	}
+}
+
+void
+slots_fill(struct doc *d)
+{
+	struct node *n;
+
+	slots_clear(d);
+	if (d->shadows == 0)
+		return;
+	for (n = d->root; n != NULL; n = node_next_all(n, NULL))
+		if (n->shadow != NULL)
+			slots_of(d, n);
+}
+
+struct node *
 node_after(const struct node *n, const struct node *within)
 {
 	while (n != within && n != NULL) {
@@ -1203,6 +1335,31 @@ template_move(struct doc *d, struct node *t)
 	}
 }
 
+/* <template shadowrootmode=open>: a shadow tree for what it's in */
+static void
+shadows_declared(struct doc *d, struct node *top)
+{
+	struct node *n, *host, *next;
+	const char *v;
+
+	for (n = top; n != NULL; n = next) {
+		next = node_next(n, top);
+		host = n->parent;
+		if (n->tag != TAG_template || n->inside == NULL || host == NULL ||
+		    host->type != NODE_ELEMENT || host->shadow != NULL ||
+		    (v = node_attr(n, "shadowrootmode")) == NULL ||
+		    (!same(v, "open") && !same(v, "closed")))
+			continue;
+		host->shadow = n->inside;
+		host->shadow->host = host;
+		host->shadow->name = same(v, "open") ? "open" : "closed";
+		d->shadows++;
+		node_take(n);
+		node_count(host);
+		shadows_declared(d, host->shadow);
+	}
+}
+
 static void
 finish(struct parser *s)
 {
@@ -1449,6 +1606,7 @@ html_parse(const char *text, size_t len, const char *url, bool scripts)
 	d->url = xstrdup(url);
 	d->scripts = scripts;
 	parse_all(d, text, len);
+	shadows_declared(d, d->root);
 	return d;
 }
 
@@ -1668,6 +1826,7 @@ node_copy(struct doc *d, const struct node *n, bool all)
 		at->tag = k->tag;
 		at->name = k->name;
 		at->space = k->space;
+		at->space_name = k->space_name;
 		at->attrs = k->attrs;
 		at->nattrs = k->nattrs;
 		at->id = k->id;
@@ -1843,6 +2002,7 @@ doc_free(struct doc *d)
 	if (d == NULL)
 		return;
 	arena_free(&d->arena);
+	free(d->slots);
 	free(d->url);
 	free(d->base);
 	free(d);

@@ -3587,6 +3587,9 @@ old_ways(struct ctx *c, const struct node *n)
 		if ((v = node_attr(n, "height")) != NULL)
 			set_size(c, "height", v);
 	}
+	if (t == TAG_iframe && (v = node_attr(n, "frameborder")) != NULL &&
+	    atoi(v) == 0 && !same(v, "yes"))
+		set_name(c, "border-width", "0");
 	if (t == TAG_img || t == TAG_video || t == TAG_canvas) {
 		const char *w = node_attr(n, "width"), *h =
 		    node_attr(n, "height");
@@ -3830,6 +3833,12 @@ finish(struct ctx *c, const struct node *n, bool pseudo)
 	css_settle(s);
 	if (s->bg_clip == W_text)
 		s->clip_from = s;
+	if (n->over != 0 && !pseudo) {
+		if (s->position != W_fixed)
+			s->position = W_absolute;
+		if (s->display == W_contents)
+			s->display = W_block;
+	}
 	if (s->floating != W_none || s->position == W_absolute ||
 	    s->position == W_fixed || (!pseudo && n->tag == TAG_html) ||
 	    c->parent->items)
@@ -3978,6 +3987,13 @@ make(struct job *j, const struct node *n, const struct style *parent,
 static struct sheet *usual_sheet;
 static bool page_dark;
 
+/* The index of its root says which one it is: + 1, or 0. */
+struct scope {
+	const struct node *root;
+	struct finder *f;
+	uint64_t ids;			/* of its sheets, mixed */
+};
+
 /* What stays from one time to the next one: the styles, as long as what they're
  * made from is the same */
 struct kept {
@@ -3992,8 +4008,10 @@ struct kept {
 	char *base;
 	bool dark;
 	struct finder *usual, *own;
+	struct scope *scopes;		/* of shadow trees that have sheets */
+	int nscopes;
 	struct vars *known;
-	struct { const struct node *n; struct crowd c; } *above;
+	struct { const struct node *n, *root; struct crowd c; } *above;
 	int room;
 };
 
@@ -4006,16 +4024,78 @@ css_kept_free(struct kept *k)
 	free(k->pool.v);
 	finder_free(k->usual);
 	finder_free(k->own);
+	while (k->nscopes > 0)
+		finder_free(k->scopes[--k->nscopes].f);
+	free(k->scopes);
 	free(k->ids);
 	free(k->base);
 	free(k->above);
 	free(k);
 }
 
+static uint64_t
+stir(uint64_t h, uint64_t v)
+{
+	h = (h ^ v) * 11400714819323198485u;
+	return h ^ h >> 29;
+}
+
+/* One finder for the page and one for each shadow tree. Those whose sheets
+ * are the same stay, unless all is new. */
+static void
+finders_make(struct kept *k, struct sheet *const *sheets,
+    const struct node *const *roots, int n, const struct surround *around,
+    bool all)
+{
+	struct scope *old = k->scopes, *new = xcalloc((size_t)n + 1,
+	    sizeof(*new));
+	struct sheet **mine = xmalloc(sizeof(*mine) * (size_t)(n + 1));
+	int i, j, m, count = 0, nold = k->nscopes, at;
+
+	for (i = m = 0; i < n; i++)
+		if (roots[i] == NULL)
+			mine[m++] = sheets[i];
+	finder_free(k->own);
+	k->own = finder_new(mine, m, around);
+	for (i = 0; i < n; i++) {
+		struct node *root = (struct node *)(uintptr_t)roots[i];
+
+		if (root == NULL || root->index < 0)
+			continue;
+		at = root->index - 1;
+		root->index = -1;	/* It had its turn. */
+		for (j = i, m = 0; j < n; j++)
+			if (roots[j] == root) {
+				mine[m++] = sheets[j];
+				new[count].ids = stir(new[count].ids, sheet_id(
+				    sheets[j]));
+			}
+		new[count].root = root;
+		if (at >= 0 && at < nold && old[at].root == root && !all &&
+		    old[at].ids == new[count].ids) {
+			new[count].f = old[at].f;
+			old[at].f = NULL;
+		} else
+			new[count].f = finder_new(mine, m, around);
+		count++;
+	}
+	for (i = 0; i < nold; i++) {
+		finder_free(old[i].f);
+		((struct node *)(uintptr_t)old[i].root)->index = 0;
+	}
+	for (i = 0; i < count; i++)
+		((struct node *)(uintptr_t)new[i].root)->index = i + 1;
+	free(old);
+	free(mine);
+	k->scopes = new;
+	k->nscopes = count;
+}
+
 /* Is there anything that all styles depend on, and that's different now? */
 static bool
-all_new(struct kept *k, const struct doc *d, struct sheet *const *sheets, int n,
-    const struct surround *around, bool dark)
+all_new(struct kept *k, const struct doc *d, struct sheet *const *sheets,
+    const struct node *const *roots, int n, const struct surround *around,
+    bool dark)
 {
 	bool other = k->nids != n, all;
 	const struct known_var *v;
@@ -4044,18 +4124,54 @@ all_new(struct kept *k, const struct doc *d, struct sheet *const *sheets, int n,
 	for (i = 0; i < n; i++)
 		k->ids[i] = sheet_id(sheets[i]);
 	k->around = *around;
-	finder_free(k->usual);
-	finder_free(k->own);
-	k->usual = finder_new(&usual_sheet, 1, around);
-	k->own = finder_new(sheets, n, around);
+	if (all) {
+		finder_free(k->usual);
+		k->usual = finder_new(&usual_sheet, 1, around);
+	}
+	finders_make(k, sheets, roots, n, around, all);
 	return all;
 }
 
-static uint64_t
-stir(uint64_t h, uint64_t v)
+/* The rules for an element: what's in shadow trees counts less than what's
+ * around them. */
+static int
+rules_find(struct kept *k, const struct job *j, const struct crowd *around,
+    const struct node *n, const struct node *root, struct found *out)
 {
-	h = (h ^ v) * 11400714819323198485u;
-	return h ^ h >> 29;
+	const struct node *s;
+	int count = 0;
+
+#define SCOPE(r, way) do { \
+	const struct node *at = (r); \
+	if (at != NULL && at->index > 0) \
+		count += finder_find(k->scopes[at->index - 1].f, j->d, \
+		    j->visited, around, n, at->host, way, out + count, \
+		    FOUND_MOST - count); \
+} while (0)
+	for (s = n->slot; s != NULL; s = s->slot) {
+		const struct node *r = s;
+
+		while (r->parent != NULL)
+			r = r->parent;
+		SCOPE(r, '/');
+	}
+	SCOPE(n->shadow, 0);
+	if (root != NULL)
+		SCOPE(root, 0);
+	else
+		count += finder_find(k->own, j->d, j->visited, around, n, NULL,
+		    0, out + count, FOUND_MOST - count);
+	if (root != NULL && node_attr(n, "part") != NULL) {
+		for (s = root->host; s->parent != NULL; s = s->parent)
+			;
+		if (s->type == NODE_FRAGMENT)
+			SCOPE(s, '|');
+		else
+			count += finder_find(k->own, j->d, j->visited, around,
+			    n, NULL, '|', out + count, FOUND_MOST - count);
+	}
+#undef SCOPE
+	return count;
 }
 
 static uint64_t
@@ -4090,7 +4206,8 @@ still(struct style *st, const struct style *was)
 }
 
 void
-css_style(struct doc *d, struct sheet *const *sheets, int nsheets,
+css_style(struct doc *d, struct sheet *const *sheets,
+    const struct node *const *roots, int nsheets,
     const struct surround *around, struct kept **keep, struct motions *moving,
     bool (*visited)(const char *))
 {
@@ -4135,7 +4252,7 @@ css_style(struct doc *d, struct sheet *const *sheets, int nsheets,
 			call_scheme(c, NULL, span_of(v));
 			last_around.dark = c->dark;
 		}
-	fresh = all_new(kept, d, sheets, nsheets, around, j->c.dark);
+	fresh = all_new(kept, d, sheets, roots, nsheets, around, j->c.dark);
 	if (fresh) {
 		old = kept->a;		/* to see what's different */
 		memset(&kept->a, 0, sizeof(kept->a));
@@ -4151,8 +4268,10 @@ css_style(struct doc *d, struct sheet *const *sheets, int nsheets,
 		known = kept->known;
 	last = kept->run;
 	kept->run = runs = runs == UINT32_MAX ? 1 : runs + 1;
-	for (n = d->root; n != NULL; n = node_next(n, NULL)) {
+	slots_fill(d);
+	for (n = d->root; n != NULL; n = flat_next(n, NULL)) {
 		const struct style *parent;
+		const struct node *over, *root;
 		int nusual, nfound, i;
 		bool before = false, after = false;
 		const struct style *was = n->style, *was_before = n->before,
@@ -4162,25 +4281,35 @@ css_style(struct doc *d, struct sheet *const *sheets, int nsheets,
 		    j->c.dark;
 
 		if (n->type != NODE_ELEMENT) {
-			n->style = n->before = n->after = NULL;
+			n->style = n->before = n->after = n->backdrop = NULL;
 			continue;
 		}
-		parent = n->parent->style != NULL ? n->parent->style :
-		    &first_style;
-		while (up > 0 && kept->above[up - 1].n != n->parent)
+		over = flat_up(n);
+		parent = over->style != NULL ? over->style : &first_style;
+		while (up > 0 && kept->above[up - 1].n != over)
 			up--;
+		root = up > 0 ? kept->above[up - 1].root : NULL;
+		if (n->parent->type == NODE_FRAGMENT)
+			root = n->parent;
+		else if (n->slot != NULL)
+			for (i = up; i > 0; i--)
+				if (kept->above[i - 1].n == n->parent) {
+					root = kept->above[i - 1].root;
+					break;
+				}
 		if (up + 1 >= kept->room) {
 			kept->room = kept->room * 2 + 32;
 			kept->above = xrealloc(kept->above,
 			    sizeof(*kept->above) * (size_t)kept->room);
 		}
 		kept->above[up].n = n;
+		kept->above[up].root = root;
 		kept->above[up].c = up > 0 ? kept->above[up - 1].c : none;
 		nusual = finder_find(kept->usual, d, visited,
-		    &kept->above[up].c, n, j->usual_found,
+		    &kept->above[up].c, n, NULL, 0, j->usual_found,
 		    COUNT(j->usual_found));
-		nfound = finder_find(kept->own, d, visited, &kept->above[up].c,
-		    n, j->found, FOUND_MOST);
+		nfound = rules_find(kept, j, &kept->above[up].c, n, root,
+		    j->found);
 		crowd_add(&kept->above[up++].c, n);
 		from = found_mix(found_mix(start, j->usual_found, nusual),
 		    j->found, nfound);
@@ -4188,7 +4317,7 @@ css_style(struct doc *d, struct sheet *const *sheets, int nsheets,
 		if (!fresh && was != NULL && !n->moves && was->anim_names ==
 		    NULL && n->styled != 0 &&
 		    n->styled == last && n->made_from == from &&
-		    n->parent->remade != kept->run &&
+		    over->remade != kept->run &&
 		    (was_before == NULL || was_before->anim_names == NULL) &&
 		    (was_after == NULL || was_after->anim_names == NULL)) {
 			n->styled = kept->run;
@@ -4201,7 +4330,7 @@ css_style(struct doc *d, struct sheet *const *sheets, int nsheets,
 		}
 		n->styled = n->remade = kept->run;
 		n->made_from = from;
-		n->before = n->after = NULL;
+		n->before = n->after = n->backdrop = NULL;
 		n->style = NULL;
 		n->style = make(j, n, parent, nusual, nfound, 0, was);
 		n->dark = j->c.dark;
@@ -4219,6 +4348,9 @@ css_style(struct doc *d, struct sheet *const *sheets, int nsheets,
 		}
 		if (n->style->display == W_none)
 			continue;
+		if (n->over != 0)
+			n->backdrop = make(j, n, n->style, nusual, nfound, 'd',
+			    NULL);
 		if (before) {
 			n->before = make(j, n, n->style, nusual, nfound, 'b',
 			    was_before);

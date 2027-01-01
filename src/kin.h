@@ -24,6 +24,8 @@ void kin_network(void);			/* what connections brought */
 /* May it be shown there? NULL, or why not */
 const char *kin_refused(const struct tab *t, const struct request *r);
 struct tab *kin_find(const struct tab *t, int who, int id);
+/* The answer to FROM_LOOK, or NULL */
+char *kin_look(const struct tab *t, struct reader *r);
 struct tab *kin_opened(struct tab *t, int id, const char *url, bool show);
 
 /* tab.c */

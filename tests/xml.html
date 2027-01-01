@@ -1,0 +1,19 @@
+<!doctype html><!-- SPDX-License-Identifier: 0BSD -->
+<title>XML</title><pre id=o></pre><script>
+const L=[],say=(...a)=>L.push(L.length+1+" "+a.join(" "));const P=new DOMParser,W=new XMLSerializer,rd=(s,t='text/xml')=>P.parseFromString(s,t);
+const svg=rd('<svg xmlns="http://www.w3.org/2000/svg" width="44" viewBox="0 0 9 9"><linearGradient id="g"/><path d="M0 0h9v9z"/></svg>','image/svg+xml');
+say(svg.documentElement.tagName,svg.contentType,svg.childNodes.length,svg.documentElement instanceof SVGSVGElement,svg.querySelectorAll('linearGradient').length,svg.constructor.name);
+say(W.serializeToString(svg));
+const rss=rd(`<?xml version="1.0"?>\n<!DOCTYPE rss [<!ENTITY me "Bry">]><rss xmlns:media="http://search.yahoo.com/mrss/" version="2.0"><channel><title>A &amp; B &#65;&#x42; &me;</title><pubDate>now</pubDate><item><media:content url="a&lt;b" n='"'/><d>&lt;b>&amp;amp;</d></item><!-- hi --></channel></rss>`);
+const q=s=>rss.querySelector(s);
+say(rss.documentElement.nodeName,q('title').textContent,q('pubDate')?.textContent,q('pubdate'),rss.getElementsByTagName('pubDate').length,rss.getElementsByTagName('media:content').length,rss.getElementsByTagNameNS('*','content').length,rss.getElementsByTagNameNS('http://search.yahoo.com/mrss/','content')[0].getAttribute('url'));
+const c=rss.getElementsByTagName('media:content')[0];say(c.localName,c.prefix,c.tagName,c.namespaceURI,q('title').namespaceURI,q('title') instanceof HTMLElement,q('d').textContent);
+say(W.serializeToString(rss.documentElement));
+for(const s of ['<a><b></a>','<a x=1/>','<a/><b/>','','<a>&nope;</a>','<p:a/>','<a b="1" b="2"/>','<a>x','text','<a><!-- x --></a>','<a\n b = "1\n2" />'])say(rd(s).getElementsByTagName('parsererror').length);
+const h=document.createElement('div');h.innerHTML='<p class=a>x<br>y<img src="a&b"></p><svg viewBox="0 0 1 1"><g/></svg><script><\/script>';say(W.serializeToString(h));
+const x=rd('<html xmlns="http://www.w3.org/1999/xhtml"><body><p>hi</p></body></html>','application/xhtml+xml');say(x.body?.firstChild.localName,x.querySelector('p') instanceof HTMLParagraphElement);
+const m=document.implementation.createDocument('','top',null);m.documentElement.append(m.createElement('kId'));say(W.serializeToString(m),m.contentType);
+try{rd('a','x/y')}catch(e){say(e.name)}
+window.ran=0;const sc=rd('<svg xmlns="http://www.w3.org/2000/svg"><script>ran=1<\/script></svg>','image/svg+xml');document.body.append(sc.documentElement);say(ran);
+document.getElementById('o').textContent=L.join('\n');
+</script>

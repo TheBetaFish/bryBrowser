@@ -1,0 +1,8 @@
+1 open true open 33 12 61
+2 nested 0 q 1
+3 closed  0 0 1
+4 had <i>old</i>
+5 now 0 true
+6 NotSupportedError
+7 made 20 <template>plain</template>
+8 not here  true

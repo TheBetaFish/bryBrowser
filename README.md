@@ -15,6 +15,10 @@ It isn't built on WebKit, Chromium or Firefox. All of this is its own code:
 - frames: pages in pages. And lasting connections (WebSocket), for chats, games
   and news
 - CSS: selectors, variables, `calc()`, media queries, layers, gradients, shadows
+- web components: elements that scripts make up, with trees of their own
+  (shadow DOM), styles that stay in there, and slots. YouTube is made of them,
+  and so are captchas
+- menus and dialogs over the page (popovers, `<dialog>`), and XML
 - fonts that pages bring along: TrueType, OpenType, WOFF and WOFF2, with ligatures
   and icons that are called by name
 - things that move: transitions, animations, turning, scaling, blur and clipping

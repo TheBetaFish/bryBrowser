@@ -3,6 +3,7 @@
  * drawn in. From the CSS 2 specification. */
 #include "layoutint.h"
 
+#include <limits.h>
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -212,6 +213,53 @@ thing_layout(struct place *p, struct box *b, float space_w, float space_h,
 	}
 }
 
+/* The same for what's in it, whatever width it says itself */
+void
+box_inside(struct place *p, struct box *b, float *least, float *most)
+{
+	float lo = 0, hi = 0;
+
+	switch (b->kind) {
+	case BOX_FLEX:
+		flex_measure(p, b, &lo, &hi);
+		break;
+	case BOX_GRID:
+		grid_measure(p, b, &lo, &hi);
+		break;
+	case BOX_TABLE:
+		table_measure(p, b, &lo, &hi);
+		break;
+	default:
+		if (b->lines)
+			lines_measure(p, b, &lo, &hi);
+		else {
+			struct box *k;
+			float a, c, floats = 0;
+
+			for (k = b->first; k != NULL;
+			    k = k->next) {
+				if (k->out && k->style->
+				    floating == W_none)
+					continue;
+				box_measure(p, k, &a, &c);
+				lo = fmaxf(lo, a);
+				if (k->out) {
+					floats += c;
+					hi = fmaxf(hi, floats);
+				} else {
+					hi = fmaxf(hi, c +
+					    (k->own_flow ?
+					    floats : 0));
+					floats = 0;
+				}
+			}
+		}
+		break;
+	}
+	*least = lo + box_extra_w(b);
+	*most = hi + box_extra_w(b);
+}
+
 void
 box_measure(struct place *p, struct box *b, float *least, float *most)
 {
@@ -235,45 +283,7 @@ box_measure(struct place *p, struct box *b, float *least, float *most)
 		if (w >= 0 && b->kind != BOX_TABLE)
 			lo = hi = w;
 		else {
-			switch (b->kind) {
-			case BOX_FLEX:
-				flex_measure(p, b, &lo, &hi);
-				break;
-			case BOX_GRID:
-				grid_measure(p, b, &lo, &hi);
-				break;
-			case BOX_TABLE:
-				table_measure(p, b, &lo, &hi);
-				break;
-			default:
-				if (b->lines)
-					lines_measure(p, b, &lo, &hi);
-				else {
-					struct box *k;
-					float a, c, floats = 0;
-
-					for (k = b->first; k != NULL;
-					    k = k->next) {
-						if (k->out && k->style->
-						    floating == W_none)
-							continue;
-						box_measure(p, k, &a, &c);
-						lo = fmaxf(lo, a);
-						if (k->out) {
-							floats += c;
-							hi = fmaxf(hi, floats);
-						} else {
-							hi = fmaxf(hi, c +
-							    (k->own_flow ?
-							    floats : 0));
-							floats = 0;
-						}
-					}
-				}
-				break;
-			}
-			lo += box_extra_w(b);
-			hi += box_extra_w(b);
+			box_inside(p, b, &lo, &hi);
 			if (w >= 0) {
 				lo = fmaxf(lo, w);
 				hi = lo;
@@ -579,7 +589,8 @@ blocks_layout(struct place *p, struct box *b, float w, float h,
 			k->margin[RIGHT] = mr;
 		} else
 			k->below = k->margin[BOTTOM];
-		if (k->base >= 0)
+		/* All browsers look past tables there. */
+		if (k->base >= 0 && k->kind != BOX_TABLE)
 			b->base = k->y + k->base;
 		if (k->base_first >= 0 && b->base_first < 0)
 			b->base_first = k->y + k->base_first;
@@ -842,8 +853,8 @@ late_layout(struct place *p, struct box *b, struct box *root)
 			    space : hw - (sx - hx > 0 && sx - hx < hw ?
 			    sx - hx : 0), 0));
 	}
-	if (is[TOP] && is[BOTTOM] && !len_is(st->height) && st->ratio <= 0 &&
-	    b->kind != BOX_THING) {
+	if (is[TOP] && is[BOTTOM] && !len_is(st->height) && st->height.word ==
+	    W_auto && st->ratio <= 0 && b->kind != BOX_THING) {
 		tell_h = box_limit_h(b, hh - side[TOP] - side[BOTTOM] -
 		    b->margin[TOP] - b->margin[BOTTOM], hh);
 	}
@@ -990,7 +1001,7 @@ stands_out(const struct box *b)
 static bool
 makes_pile(const struct box *b)
 {
-	return !nobody(b) && ((b->style->position != W_static_ &&
+	return !nobody(b) && (b->on_top || (b->style->position != W_static_ &&
 	    !b->style->z_auto) || (b->style->stacks && b->kind !=
 	    BOX_INLINE) ||
 	    b->style->position == W_fixed || b->style->position == W_sticky);
@@ -1086,7 +1097,7 @@ draw_child(struct walk *w, struct box *b, const struct box *around,
 	o = &pile->v[pile->n++];
 	o->box = b;
 	o->view = k;
-	o->z = b->style->z_auto ? 0 : b->style->z;
+	o->z = b->on_top ? INT_MAX : b->style->z_auto ? 0 : b->style->z;
 	o->items = 0;
 	o->done = false;
 	pile->below += o->z < 0;

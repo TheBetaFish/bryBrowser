@@ -34,8 +34,8 @@ enum {
 	TO_SCROLL,		/* y */
 	TO_STOP,
 	TO_STAY,		/* nothing came of where it wanted to go */
-	TO_ANSWER,		/* text or NULL: of FROM_SAY and FROM_COOKIES;
-				 * or bytes of FROM_ZONE */
+	TO_ANSWER,		/* text or NULL: of FROM_SAY, FROM_COOKIES and
+				 * FROM_LOOK; or bytes of FROM_ZONE */
 	TO_PING,
 	TO_DUMP,		/* what, w, h, after, now */
 	TO_LOADED,		/* id, blocked: all is there of what's inside,
@@ -69,6 +69,8 @@ enum {
 	FROM_UNWANT,		/* id */
 	FROM_TAKEN,		/* id, bytes of it that were used */
 	FROM_COOKIES,
+	FROM_LOOK,		/* who, id, name: a frame in that window; see
+				 * kin_look() */
 	FROM_ZONE,		/* the name of a time zone, for its file */
 	FROM_COOKIE,		/* line */
 	FROM_STORE,		/* session, key, value */

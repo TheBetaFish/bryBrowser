@@ -265,7 +265,23 @@ class Event {
 	set returnValue(v) { if (!v) this.preventDefault(); }
 	get cancelBubble() { return this._.stop > 0; }
 	set cancelBubble(v) { if (v) this.stopPropagation(); }
-	composedPath() { return this._.path.map(p => p.at); }
+	composedPath() {
+		// Nobody sees closed trees from outside.
+		const from = new Set();
+		for (let n = this._.now; n instanceof Node; n = n.host) {
+			n = rootOf(n);
+			from.add(n);
+		}
+		return this._.path.map(p => p.at).filter(at => {
+			for (let n = at; n instanceof Node; n = n.host) {
+				n = rootOf(n);
+				if (n[CUSTOM]?.mode === 'closed' &&
+					!from.has(n))
+					return false;
+			}
+			return true;
+		});
+	}
 	preventDefault() {
 		if (this.#cancelable && !this._.passive)
 			this.#prevented = true;
@@ -397,7 +413,9 @@ const TransitionEvent = kind('TransitionEvent', Event, { propertyName: '',
 	elapsedTime: 0, pseudoElement: '' });
 const MediaQueryListEvent = kind('MediaQueryListEvent', Event, { media: '',
 	matches: false });
-const ToggleEvent = kind('ToggleEvent', Event, { oldState: '', newState: '' });
+const ToggleEvent = kind('ToggleEvent', Event, { oldState: '', newState: '',
+	source: null });
+const CommandEvent = kind('CommandEvent', Event, { command: '', source: null });
 const ClipboardEvent = kind('ClipboardEvent', Event, { clipboardData: null });
 kind('DragEvent', MouseEvent, { dataTransfer: null });
 kind('BeforeUnloadEvent', Event, {});
@@ -595,8 +613,10 @@ function dispatch(target, e, trusted, checked) {
 			if (o instanceof ShadowRoot) {
 				if (!e.composed && o === rootOf(target))
 					break;
+				// What was in its slots isn't of this tree.
+				if (rootOf(to) === o)
+					to = o.host;
 				up = o.host;
-				to = up;
 			} else if (o === document && type !== 'load')
 				up = window;
 		}
@@ -931,6 +951,9 @@ class Text extends CharacterData {
 	get assignedSlot() { return slotFor(this); }
 }
 class CDATASection extends Text {}
+class ProcessingInstruction extends CharacterData {
+	get target() { return this.nodeName; }
+}
 class Comment extends CharacterData {
 	constructor(data = '') {
 		super(TRUSTED);
@@ -1179,7 +1202,7 @@ class DOMRectReadOnly {
 	}
 }
 class DOMRect extends DOMRectReadOnly {}
-class DOMPoint {
+class DOMPointReadOnly {
 	constructor(x = 0, y = 0, z = 0, w = 1) { assign(this, { x, y, z, w }); }
 	static fromPoint(p = {}) { return new this(p.x, p.y, p.z, p.w); }
 	matrixTransform(m) {
@@ -1187,13 +1210,37 @@ class DOMPoint {
 	}
 	toJSON() { return { x: this.x, y: this.y, z: this.z, w: this.w }; }
 }
+class DOMPoint extends DOMPointReadOnly {}
+class DOMQuad {
+	constructor(...p) {
+		p = [0, 1, 2, 3].map(i => DOMPoint.fromPoint(p[i]));
+		assign(this, { p1: p[0], p2: p[1], p3: p[2], p4: p[3] });
+	}
+	static fromRect({ x = 0, y = 0, width: w = 0, height: h = 0 } = {}) {
+		return new DOMQuad({ x, y }, { x: x + w, y }, { x: x + w, y: y +
+			h }, { x, y: y + h });
+	}
+	static fromQuad(q) { return new DOMQuad(q.p1, q.p2, q.p3, q.p4); }
+	getBounds() {
+		const all = [this.p1, this.p2, this.p3, this.p4], xs = all.map(
+			p => p.x), ys = all.map(p => p.y), x = Math.min(...xs),
+			y = Math.min(...ys);
+		return new DOMRect(x, y, Math.max(...xs) - x, Math.max(...ys) -
+			y);
+	}
+	toJSON() { return { ...this }; }
+}
 
 class Element extends Node {
-	get prefix() { return null; }
+	get prefix() {
+		const at = this.tagName.indexOf(':');
+		return at > 0 ? this.tagName.slice(0, at) : null;
+	}
 	get attributes() { return new NamedNodeMap(TRUSTED, this); }
 	get classList() { return tokens(this, 'class'); }
 	set classList(v) { this.className = v; }
 	get part() { return tokens(this, 'part'); }
+	set part(v) { this.setAttribute('part', v); }
 	get slot() { return this.getAttribute('slot') ?? ''; }
 	set slot(v) { this.setAttribute('slot', v); }
 	hasAttributes() { return this.getAttributeNames().length > 0; }
@@ -1229,7 +1276,7 @@ class Element extends Node {
 		this.removeAttribute(a.name);
 		return a;
 	}
-	getElementsByTagNameNS(ns, k) { return this.getElementsByTagName(k); }
+	getElementsByTagNameNS(ns, k) { return bySpace(this, ns, k); }
 	insertAdjacentElement(where, el) {
 		where = text(where).toLowerCase();
 		if (where === 'beforebegin')
@@ -1303,7 +1350,14 @@ class Element extends Node {
 			'open' && how.mode !== 'closed'))
 			throw new TypeError("Failed to read the 'mode' " +
 				'property.');
-		if (shadowOf(this))
+		const old = shadowOf(this);
+		if (old?.[CUSTOM].declared && old.mode === how.mode) {
+			// It came with the page, and now it's the script's.
+			old[CUSTOM].declared = false;
+			old.replaceChildren();
+			return old;
+		}
+		if (old)
 			fail('NotSupportedError', 'There is a shadow root ' +
 				'already.');
 		const r = $.shadow(this, true);
@@ -1579,6 +1633,12 @@ handlers(Animation.prototype, ['finish', 'cancel']);
 // ---- Shadow trees and elements of the page's own ----
 
 const shadowOf = el => $.shadow(el, false);
+// What's in a shadow tree is its host for those outside.
+function seenFrom(root, el) {
+	for (let r; el && (r = rootOf(el)) !== root && r instanceof ShadowRoot;)
+		el = r.host;
+	return el;
+}
 function slotFor(n) {
 	const p = n.parentElement, r = p && shadowOf(p);
 	if (!r)
@@ -1610,7 +1670,7 @@ class ShadowRoot extends DocumentFragment {
 	}
 	get adoptedStyleSheets() { return kept(this, 'adopted', () => []); }
 	set adoptedStyleSheets(all) { adopt(this, all); }
-	elementFromPoint(x, y) { return document.elementFromPoint(x, y); }
+	elementFromPoint(x, y) { return seenFrom(this, $.at(x, y)); }
 	getSelection() { return window.getSelection(); }
 	setHTMLUnsafe(html) { this.innerHTML = html; }
 }
@@ -1814,9 +1874,31 @@ class HTMLElement extends Element {
 			form: this.closest('form'), checkValidity: () => true,
 			reportValidity: () => true, labels: [] };
 	}
-	showPopover() { this.setAttribute('open-popover', ''); }
-	hidePopover() { this.removeAttribute('open-popover'); }
-	togglePopover() { return this.toggleAttribute('open-popover'); }
+	get popover() { return popKind(this); }
+	set popover(v) {
+		if (v === null || v === undefined)
+			this.removeAttribute('popover');
+		else
+			this.setAttribute('popover', text(v));
+	}
+	showPopover(how) {
+		popCan(this);
+		if (!popIs(this))
+			popShow(this, how?.source ?? null);
+	}
+	hidePopover() {
+		popCan(this);
+		popHide(this, true);
+	}
+	togglePopover(how) {
+		const on = typeof how === 'object' ? how?.force : how;
+		popCan(this);
+		if (popIs(this) ? on !== true : on === false)
+			popHide(this, true);
+		else if (!popIs(this))
+			popShow(this, how?.source ?? null);
+		return popIs(this);
+	}
 }
 handlers(HTMLElement.prototype, usualEvents);
 const focusable = el => el.matches('a[href],area[href],button,input,select,' +
@@ -2006,7 +2088,7 @@ const word = (c, k, words, none = words[0]) => {
 			words[0];
 	}, function (v) { this.setAttribute(name, v); });
 };
-string(HTMLElement, 'title lang dir accessKey nonce popover inputMode ' +
+string(HTMLElement, 'title lang dir accessKey nonce inputMode ' +
 	'enterKeyHint autocapitalize');
 boolean(HTMLElement, 'inert autofocus');
 
@@ -2059,6 +2141,7 @@ element('HTMLTitleElement', 'title', HTMLElement, {
 const links = {
 	toString() { return this.href; },
 	get relList() { return tokens(this, 'rel'); },
+	set relList(v) { this.setAttribute('rel', v); },
 };
 for (const k of ['protocol', 'username', 'password', 'host', 'hostname',
 	'port', 'pathname', 'search', 'hash', 'origin'])
@@ -2161,6 +2244,7 @@ nullable(Script, 'crossOrigin');
 
 const Link = element('HTMLLinkElement', 'link', HTMLElement, {
 	get relList() { return tokens(this, 'rel'); },
+	set relList(v) { this.setAttribute('rel', v); },
 	get sheet() { return /\bstylesheet\b/i.test(this.rel) ? sheetOf(this) :
 		null; },
 });
@@ -2200,20 +2284,36 @@ const Dialog = element('HTMLDialogElement', 'dialog', HTMLElement, {
 	get returnValue() { return this[KEEP]?.value ?? ''; },
 	set returnValue(v) { kept(this, 'value', () => ''); this[KEEP].value =
 		text(v); },
-	show() { this.open = true; },
+	show() {
+		if (!this.open && tellToggle(this, true)) {
+			this.open = true;
+			focusIn(this, true);
+		}
+	},
 	showModal() {
-		if (this.open)
-			fail('InvalidStateError', 'The dialog is open already.');
-		this.setAttribute('modal-dialog', '');
+		if (this.open && modals.some(m => m.el === this))
+			return;
+		if (this.open || !this.isConnected || popIs(this))
+			fail('InvalidStateError', this.isConnected ?
+				'The dialog is open already.' :
+				"The dialog isn't in the page.");
+		if (!tellToggle(this, true))
+			return;
+		popHideTo(null);
 		this.open = true;
-		(this.querySelector('[autofocus]') ?? this.querySelector(
-			'button,input,select,textarea,a[href]'))?.focus();
+		modals.push({ el: this, back: document.activeElement });
+		$.over(this, 2);
+		focusIn(this, true);
 	},
 	close(v) {
 		if (!this.open)
 			return;
+		tellToggle(this, false);
 		this.open = false;
-		this.removeAttribute('modal-dialog');
+		$.over(this, 0);
+		const i = modals.findIndex(m => m.el === this);
+		if (i >= 0)
+			modals.splice(i, 1)[0].back?.focus?.();
 		if (v !== undefined)
 			this.returnValue = v;
 		later(() => dispatch(this, new Event('close'), true));
@@ -2224,7 +2324,169 @@ const Dialog = element('HTMLDialogElement', 'dialog', HTMLElement, {
 	},
 });
 boolean(Dialog, 'open');
+string(Dialog, 'closedBy');
 const later = f => window.setTimeout(f, 0);
+
+// ---- What's shown over the page ----
+
+const modals = [];		// dialogs, the last one is the highest
+// The open popovers; those of the kind 'auto' close when the user does
+// something elsewhere.
+const popped = [];
+const popIs = el => popped.some(p => p.el === el && el.isConnected);
+function popKind(el) {
+	const v = el.getAttribute('popover')?.toLowerCase();
+	return v === undefined ? null : v === '' || v === 'auto' ? 'auto' :
+		v === 'hint' ? v : 'manual';
+}
+function popCan(el) {
+	if (!popKind(el))
+		fail('NotSupportedError', 'The element has no popover ' +
+			'attribute.');
+	if (!el.isConnected || (el.localName === 'dialog' && el.open && !popIs(
+		el)))
+		fail('InvalidStateError', "The element can't be shown over " +
+			'the page now.');
+}
+// False if a script doesn't want it
+function tellToggle(el, on) {
+	const how = { oldState: on ? 'closed' : 'open', newState: on ? 'open' :
+		'closed' };
+	if (!dispatch(el, new ToggleEvent('beforetoggle', { ...how, cancelable:
+		on }), true) && on)
+		return false;
+	// Some of them in a row are told as one.
+	const s = kept(el, 'toggled', () => ({ from: null }));
+	if (s.from === null)
+		later(() => {
+			const oldState = s.from;
+			s.from = null;
+			dispatch(el, new ToggleEvent('toggle', { oldState,
+				newState: s.to }), true);
+		});
+	s.from ??= how.oldState;
+	s.to = how.newState;
+	return true;
+}
+function focusIn(el, first) {
+	(el.hasAttribute('autofocus') ? el : el.querySelector('[autofocus]') ??
+		(first ? el.querySelector('button,input,select,textarea,' +
+		'a[href],[tabindex]') : null))?.focus();
+}
+const aboveOf = n => slotFor(n) ?? n.parentNode ?? n.host ?? null;
+// The button's popover, and what it does with it
+function popOf(b) {
+	const id = b.getAttribute?.('popovertarget');
+	return kept(b, 'pops', () => ({})).el ?? (id ? rootOf(b)
+		.getElementById?.(id) ?? null : null);
+}
+// The highest open one of the kind 'auto' that this is in, or is for
+function popAround(n) {
+	for (; n; n = aboveOf(n)) {
+		const i = popped.findLastIndex(p => p.kind !== 'manual' && (p.el
+			=== n || p.from === n || (/^(button|input)$/.test(
+			n.localName) && popOf(n) === p.el)));
+		if (i >= 0)
+			return popped[i];
+	}
+	return null;
+}
+// Close those that are over this one; all if it's null
+function popHideTo(p) {
+	for (let i = popped.length; i-- > 0;) {
+		if (popped[i] === p)
+			break;
+		if (popped[i]?.kind !== 'manual' && popped[i])
+			popHide(popped[i].el, false);
+	}
+}
+function popShow(el, from) {
+	const kind = popKind(el);
+	if (!tellToggle(el, true) || !el.isConnected || popIs(el))
+		return;
+	if (kind !== 'manual')
+		popHideTo(popAround(from ?? aboveOf(el)) ?? popAround(aboveOf(
+			el)));
+	popped.push({ el, from, kind, back: document.activeElement });
+	$.over(el, 1);
+	focusIn(el, false);
+}
+function popHide(el, back) {
+	const p = popped.find(k => k.el === el);
+	if (!p)
+		return;
+	if (p.kind !== 'manual')
+		popHideTo(p);
+	if (el.isConnected)
+		tellToggle(el, false);
+	const i = popped.indexOf(p);
+	if (i < 0)
+		return;
+	popped.splice(i, 1);
+	$.over(el, 0);
+	if (back && (el.contains(document.activeElement) || p.from ===
+		document.activeElement))
+		p.back?.focus?.();
+}
+// Of a button that says what it's for. True if there was something to do.
+function popButton(b) {
+	const el = popOf(b), what = b.popoverTargetAction;
+	if (el && popKind(el) && el.isConnected) {
+		if (popIs(el) ? what !== 'show' : what !== 'hide')
+			popIs(el) ? popHide(el, true) : popShow(el, b);
+		return true;
+	}
+	const to = b.commandForElement, command = b.command;
+	if (!to || !command)
+		return false;
+	if (!dispatch(to, new CommandEvent('command', { source: b, command,
+		cancelable: true }), true))
+		return true;
+	if (/^(show|hide|toggle)-popover$/.test(command) && popKind(to)) {
+		if (popIs(to) ? command !== 'show-popover' : command !==
+			'hide-popover')
+			popIs(to) ? popHide(to, true) : popShow(to, b);
+	} else if (to.localName === 'dialog') {
+		if (command === 'show-modal' && !to.open)
+			to.showModal();
+		else if (command === 'close' && to.open)
+			to.close(b.hasAttribute('value') ? b.value : undefined);
+		else if (command === 'request-close' && to.open)
+			to.requestClose(b.hasAttribute('value') ? b.value :
+				undefined);
+	}
+	return true;
+}
+// The Escape key. True if it closed something.
+function overEscape() {
+	const p = popped.findLast(k => k.kind !== 'manual' && k.el.isConnected);
+	if (p) {
+		popHide(p.el, true);
+		return true;
+	}
+	const m = modals.findLast(k => k.el.isConnected && k.el.open);
+	if (m && m.el.closedBy !== 'none')
+		m.el.requestClose();
+	return !!m;
+}
+let popDown = null, modalDown = null;
+const outside = (el, x, y) => {
+	const r = el.getBoundingClientRect();
+	return x < r.left || x >= r.right || y < r.top || y >= r.bottom;
+};
+function overMouse(down, el, x, y) {
+	const p = popAround(el), m = modals.at(-1)?.el, out = m && el === m &&
+		outside(m, x, y) ? m : null;
+	if (down) {
+		popDown = p;
+		modalDown = out;
+		return;
+	}
+	if (popDown === p && popped.length)
+		popHideTo(p);
+	if (out && out === modalDown && out.closedBy === 'any')
+		out.requestClose();
+}
 
 const Frame = element('HTMLIFrameElement', 'iframe', HTMLElement, {
 	get contentWindow() {
@@ -2236,9 +2498,11 @@ const Frame = element('HTMLIFrameElement', 'iframe', HTMLElement, {
 	},
 	getSVGDocument() { return null; },
 	get sandbox() { return tokens(this, 'sandbox'); },
+	set sandbox(v) { this.setAttribute('sandbox', v); },
 });
 address(Frame, 'src');
-string(Frame, 'srcdoc name width height allow referrerPolicy loading');
+string(Frame, 'srcdoc name width height allow referrerPolicy loading ' +
+	'scrolling frameBorder align longDesc marginWidth marginHeight');
 boolean(Frame, 'allowFullscreen');
 const Embed = element('HTMLEmbedElement', 'embed');
 address(Embed, 'src'); string(Embed, 'type width height');
@@ -3087,9 +3351,16 @@ class TextTrackList extends EventTarget {
 }
 handlers(TextTrackList.prototype, ['change', 'addtrack', 'removetrack']);
 handlers(TextTrack.prototype, ['cuechange']);
-class VTTCue extends EventTarget {
-	constructor(from, to, words) {
+class TextTrackCue extends EventTarget {
+	constructor(key) {
+		closed(key);
 		super();
+	}
+}
+handlers(TextTrackCue.prototype, ['enter', 'exit']);
+class VTTCue extends TextTrackCue {
+	constructor(from, to, words) {
+		super(TRUSTED);
 		assign(this, { startTime: from, endTime: to, text: text(words),
 			id: '', pauseOnExit: false, line: 'auto', position:
 			'auto', size: 100, align: 'center', vertical: '',
@@ -3480,8 +3751,8 @@ function barKey(el, key) {
 	return true;
 }
 
-give(TimeRanges, MediaError, TextTrack, TextTrackList, VTTCue, SourceBuffer,
-	SourceBufferList, MediaSource);
+give(TimeRanges, MediaError, TextTrack, TextTrackList, TextTrackCue, VTTCue,
+	SourceBuffer, SourceBufferList, MediaSource);
 
 function mediaIn(el) {
 	if (el.localName === 'source')
@@ -4619,6 +4890,35 @@ string(Group, 'label'); boolean(Group, 'disabled');
 const Button = element('HTMLButtonElement', 'button');
 mix(Button, fields);
 string(Button, 'name value formTarget formMethod formEnctype');
+const popTargets = {
+	get popoverTargetElement() { return popOf(this); },
+	set popoverTargetElement(el) {
+		kept(this, 'pops', () => ({})).el = el;
+		this.setAttribute('popovertarget', '');
+	},
+	get popoverTargetAction() {
+		const v = this.getAttribute('popovertargetaction')
+			?.toLowerCase();
+		return v === 'show' || v === 'hide' ? v : 'toggle';
+	},
+	set popoverTargetAction(v) {
+		this.setAttribute('popovertargetaction', v);
+	},
+};
+mix(Button, popTargets, {
+	get commandForElement() {
+		const id = this.getAttribute('commandfor');
+		return kept(this, 'pops', () => ({})).to ?? (id ? rootOf(this)
+			.getElementById?.(id) ?? null : null);
+	},
+	set commandForElement(el) {
+		kept(this, 'pops', () => ({})).to = el;
+		this.setAttribute('commandfor', '');
+	},
+	get command() { return this.getAttribute('command') ?? ''; },
+	set command(v) { this.setAttribute('command', v); },
+});
+mix(Input, popTargets);
 address(Button, 'formAction');
 boolean(Button, 'disabled formNoValidate');
 word(Button, 'type', ['submit', 'button', 'reset']);
@@ -4713,8 +5013,10 @@ function submit(form, button) {
 
 // A click, and what usually comes with it
 function press(el, e, trusted, checked) {
-	const f = el.closest?.('input,button,a[href],area[href],label,summary,' +
-		'option') ?? null;
+	let f = el;
+	while (f && !f.matches?.('input,button,a[href],area[href],label,' +
+		'summary,option'))
+		f = aboveOf(f);
 	const t = f?.localName === 'input' ? f.type : '';
 	let undo = null;
 	if ((t === 'checkbox' || t === 'radio') && !f.disabled) {
@@ -4749,13 +5051,18 @@ function press(el, e, trusted, checked) {
 		}
 		return false;
 	}
-	if (t === 'submit' || t === 'image' || (f.localName === 'button' &&
-		f.type === 'submit')) {
+	const button = f.localName === 'button';
+	if (t === 'submit' || t === 'image' || (button && f.type ===
+		'submit')) {
 		const form = $.form(f);
 		if (form)
 			submit(form, f);
+		else
+			popButton(f);
 		return false;
 	}
+	if ((button || t === 'button') && popButton(f))
+		return false;
 	if (t === 'reset' || (f.localName === 'button' && f.type === 'reset')) {
 		$.form(f)?.reset();
 		return false;
@@ -5306,7 +5613,7 @@ class CSSStyleSheet extends StyleSheet {
 		this.replaceSync(css);
 		return Promise.resolve(this);
 	}
-	static use(s, el) { s.#users.add(el); $.sheet(el, s.#from); }
+	static use(s, el) { s.#users.add(el); el.textContent = s.#from; }
 	static drop(s, el) { s.#users.delete(el); }
 	static change(s) { s._put(); }
 	_put() {
@@ -5314,7 +5621,7 @@ class CSSStyleSheet extends StyleSheet {
 		if (this.ownerNode)
 			$.sheet(this.ownerNode, this.#from);
 		for (const el of this.#users)
-			$.sheet(el, this.#from);
+			el.textContent = this.#from;
 	}
 }
 const useSheet = CSSStyleSheet.use, dropSheet = CSSStyleSheet.drop, changed =
@@ -5340,8 +5647,7 @@ function adopt(root, all) {
 			el.remove();
 			was.delete(s);
 		}
-	const to = root === document ? document.head ??
-		document.documentElement : root;
+	const to = $.holder(root);
 	for (const s of all) {
 		if (!(s instanceof CSSStyleSheet))
 			throw new TypeError("Failed to convert value to " +
@@ -5351,8 +5657,8 @@ function adopt(root, all) {
 			el = document.createElement('style');
 			was.set(s, el);
 		}
-		to.appendChild(el);
 		useSheet(s, el);
+		to.appendChild(el);
 	}
 	kept(root, 'adopted', () => []);
 	root[KEEP].adopted = all;
@@ -5406,7 +5712,7 @@ class Document extends Node {
 	get characterSet() { return 'UTF-8'; }
 	get charset() { return 'UTF-8'; }
 	get inputEncoding() { return 'UTF-8'; }
-	get contentType() { return 'text/html'; }
+	get contentType() { return this[KEEP]?.type ?? 'text/html'; }
 	get doctype() { return this === document ? doctype : null; }
 	get domain() { return split(origin)?.hostname ?? location.hostname; }
 	set domain(v) {}
@@ -5453,11 +5759,12 @@ class Document extends Node {
 	get dir() { return this.documentElement?.dir ?? ''; }
 	set dir(v) { this.documentElement.dir = v; }
 	get rootElement() { return null; }
-	getElementsByTagNameNS(ns, k) { return this.getElementsByTagName(k); }
-	elementFromPoint(x, y) { return $.at(x, y); }
+	getElementsByTagNameNS(ns, k) { return bySpace(this, ns, k); }
+	elementFromPoint(x, y) { return seenFrom(document, $.at(x, y)); }
 	elementsFromPoint(x, y) {
 		const all = [];
-		for (let e = $.at(x, y); e; e = e.parentElement)
+		for (let e = this.elementFromPoint(x, y); e; e = e
+			.parentElement)
 			all.push(e);
 		return all;
 	}
@@ -5602,6 +5909,9 @@ mix(Document, parents);
 handlers(Document.prototype, [...usualEvents, 'readystatechange',
 	'visibilitychange', 'fullscreenchange', 'fullscreenerror',
 	'webkitfullscreenchange', 'pointerlockchange']);
+class XMLDocument extends Document {
+	createElement(name) { return this.createElementNS(null, name); }
+}
 class HTMLDocument extends Document {
 	constructor() { closed(); super(); }
 	get embeds() { return this.getElementsByTagName('embed'); }
@@ -5626,8 +5936,8 @@ class DOMImplementation {
 		return d;
 	}
 	createDocument(ns, name) {
-		const d = $.page('');
-		list(d.childNodes).forEach(c => c.remove());
+		const d = xmlEmpty(ns === XHTML ? 'application/xhtml+xml' :
+			ns === SVG ? 'image/svg+xml' : 'application/xml');
 		if (name)
 			d.appendChild(document.createElementNS(ns, name));
 		return d;
@@ -5635,13 +5945,245 @@ class DOMImplementation {
 	createDocumentType(name) { return new DocumentType(name); }
 }
 const implementation = new DOMImplementation(TRUSTED);
+
+// ---- XML ----
+
+function bySpace(top, ns, k) {
+	ns = ns === null || ns === '' ? null : text(ns);
+	k = text(k);
+	const all = list(top.getElementsByTagName('*')).filter(el => (k ===
+		'*' || el.localName === k) && (ns === '*' || el.namespaceURI === ns));
+	all.item = i => all[i] ?? null;
+	return all;
+}
+
+const XHTML = 'http://www.w3.org/1999/xhtml', SVG =
+	'http://www.w3.org/2000/svg';
+function xmlEmpty(type) {
+	const d = $.page('');
+	list(d.childNodes).forEach(c => c.remove());
+	setPrototypeOf(d, XMLDocument.prototype);
+	kept(d, 'type', () => type);
+	return d;
+}
+class XmlWrong {
+	constructor(why) { this.why = why; }
+}
+const XML_LETTERS = { lt: '<', gt: '>', amp: '&', quot: '"', apos: "'" };
+function xmlRead(s, type) {
+	let d = xmlEmpty(type);
+	try {
+		xmlInto(s.replace(/^\ufeff/, '').replace(/\r\n?/g, '\n'), d);
+	} catch (e) {
+		if (!(e instanceof XmlWrong))
+			throw e;
+		d = xmlEmpty(type);
+		const el = d.createElementNS('http://www.mozilla.org/' +
+			'newlayout/xml/parsererror.xml', 'parsererror');
+		el.textContent = 'XML Parsing Error: ' + e.why;
+		d.appendChild(el);
+	}
+	return d;
+}
+function xmlInto(s, d) {
+	const open = [], letters = { __proto__: null, ...XML_LETTERS };
+	const name = /[:A-Z_a-z\xb7-\uffff][-.:\w\xb7-\uffff]*/y;
+	const attr =
+		/\s+([^\s=/>"'<]+)\s*=\s*(?:"([^"<]*)"|'([^'<]*)')/y;
+	const ends = /\s*(\/?)>/y;
+	const entity = /<!ENTITY\s+([^\s%]+)\s+(?:"([^"]*)"|'([^']*)')/g;
+	let at = 0, now = d, made = 0;
+	// What each name before a colon stands for; '' is for those without
+	let known = { __proto__: null, '': null, xml:
+		'http://www.w3.org/XML/1998/namespace' };
+	const wrong = why => {
+		const lines = s.slice(0, at).split('\n');
+		throw new XmlWrong(`${why}\nLine Number ${lines.length}, ` +
+			`Column ${lines.at(-1).length + 1}:`);
+	};
+	const plain = t => !t.includes('&') ? t : t.replace(
+		/&(?:#(\d+);|#x([\da-fA-F]+);|([^;\s&<]+);)?/g, (all, n, x,
+		k) => {
+		const c = n ? +n : x ? parseInt(x, 16) : -1;
+		if (c > 0 && c < 0x110000)
+			return String.fromCodePoint(c);
+		if (k === undefined || letters[k] === undefined)
+			wrong(k === undefined ? 'not well-formed' :
+				'undefined entity');
+		made += letters[k].length;
+		if (made > 1e7)
+			wrong('too many entities');
+		return letters[k];
+	});
+	// Until after this
+	const upTo = (what, from) => {
+		const i = s.indexOf(what, from);
+		if (i < 0)
+			wrong('unclosed token');
+		const t = s.slice(from, i);
+		at = i + what.length;
+		return t;
+	};
+	const said = s.match(/^<\?xml\s[^]*?\?>/);
+	if (said)
+		at = said[0].length;
+	while (at < s.length) {
+		if (s[at] !== '<') {
+			let i = s.indexOf('<', at);
+			if (i < 0)
+				i = s.length;
+			const t = s.slice(at, i);
+			if (now !== d)
+				now.appendChild(document.createTextNode(plain(
+					t)));
+			else if (t.trim())
+				wrong(d.documentElement ?
+					'junk after document element' :
+					'syntax error');
+			at = i;
+		} else if (s.startsWith('<!--', at))
+			now.appendChild(document.createComment(upTo('-->', at +
+				4)));
+		else if (s.startsWith('<![CDATA[', at) && now !== d)
+			now.appendChild(document.createTextNode(upTo(']]>', at +
+				9)));
+		else if (s.startsWith('<?', at))
+			upTo('?>', at + 2);
+		else if (s.startsWith('<!DOCTYPE', at) && !d.documentElement) {
+			const how = /<!DOCTYPE(?:"[^"]*"|'[^']*'|[^[>"'])*/y;
+			how.lastIndex = at;
+			at += how.exec(s)[0].length;
+			if (s[at] === '[')
+				for (const m of upTo(']', at + 1).matchAll(entity))
+					letters[m[1]] ??= (m[2] ?? m[3])
+						.replace(/&#(\d+);/g, (all, n) =>
+						String.fromCodePoint(Math.min(n,
+						0x10ffff)));
+			upTo('>', at);
+		} else if (s[at + 1] === '/') {
+			const t = upTo('>', at + 2).trimEnd();
+			if (!open.length || open.at(-1).name !== t)
+				wrong('mismatched tag');
+			known = open.pop().known;
+			now = now.parentNode;
+		} else {
+			name.lastIndex = at + 1;
+			const tag = name.exec(s)?.[0], all = new Map();
+			if (!tag || now === d && d.documentElement)
+				wrong(tag ? 'junk after document element' :
+					'not well-formed');
+			const was = known;
+			let m;
+			attr.lastIndex = at + 1 + tag.length;
+			while ((m = attr.exec(s))) {
+				const k = m[1], v = plain((m[2] ?? m[3])
+					.replace(/[\n\t]/g, ' '));
+				ends.lastIndex = attr.lastIndex;
+				if (all.has(k))
+					wrong('duplicate attribute');
+				all.set(k, v);
+				if (k === 'xmlns' || k.startsWith('xmlns:'))
+					known = { __proto__: null, ...known,
+						[k.slice(6)]: v || null };
+			}
+			if (!all.size)
+				ends.lastIndex = at + 1 + tag.length;
+			const end = ends.exec(s);
+			if (!end)
+				wrong('not well-formed');
+			const i = tag.indexOf(':'), before = i < 0 ? '' : tag
+				.slice(0, i);
+			if (known[before] === undefined)
+				wrong('prefix not bound to a namespace');
+			const el = document.createElementNS(known[before], tag);
+			for (const [k, v] of all) {
+				const c = k.indexOf(':');
+				if (c > 0 && known[k.slice(0, c)] ===
+					undefined && !k.startsWith('xmlns:'))
+					wrong('prefix not bound to a ' +
+						'namespace');
+				el.setAttribute(k, v);
+			}
+			if (el.localName === 'script')
+				$.spent(el);
+			now.appendChild(el);
+			at = ends.lastIndex;
+			if (end[1])
+				known = was;
+			else {
+				open.push({ name: tag, known: was });
+				now = el;
+			}
+		}
+	}
+	if (open.length || !d.documentElement)
+		wrong(open.length ? 'no element closed' :
+			'no root element found');
+}
+const xmlSafe = (s, value) => s.replace(value ? /[&<>"\n\t\r]/g :
+	/[&<>\xa0]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"':
+	'&quot;' })[c] ?? `&#${c.charCodeAt(0)};`);
+const XML_ALONE = ('area base br col embed hr img input link meta param ' +
+	'source track wbr').split(' ');
+// What's around it is of this kind.
+function xmlWrite(n, around, out) {
+	const type = n.nodeType;
+	if (type === 3)
+		out.push(xmlSafe(n.data));
+	else if (type === 8)
+		out.push('<!--', n.data, '-->');
+	else if (type === 10)
+		out.push('<!DOCTYPE ', n.name, '>');
+	else if (type === 9 || type === 11) {
+		if (type === 9 && n.doctype)
+			xmlWrite(n.doctype, null, out);
+		for (const k of n.childNodes)
+			if (k.nodeType !== 10)
+				xmlWrite(k, around, out);
+	} else if (type === 1) {
+		const ns = n.namespaceURI, at = n.prefix, html = ns === XHTML;
+		const name = html ? n.localName : n.tagName;
+		out.push('<', name);
+		if (!at && ns !== around && !n.hasAttribute('xmlns'))
+			out.push(' xmlns="', xmlSafe(ns ?? '', true), '"');
+		if (at && !n.closest(`[xmlns\\:${at}]`))
+			out.push(` xmlns:${at}="`, xmlSafe(ns ?? '', true),
+				'"');
+		for (const a of n.attributes)
+			out.push(' ', a.name, '="', xmlSafe(a.value, true),
+				'"');
+		const inside = n.localName === 'template' && html ? n.content :
+			n;
+		if (inside.firstChild) {
+			out.push('>');
+			for (const k of inside.childNodes)
+				xmlWrite(k, at ? around : ns, out);
+			out.push('</', name, '>');
+		} else
+			out.push(!html ? '/>' : XML_ALONE.includes(name) ?
+				' />' : `></${name}>`);
+	}
+}
 class DOMParser {
 	parseFromString(s, type) {
-		return $.page(text(s));
+		type = text(type);
+		if (type === 'text/html')
+			return $.page(text(s));
+		if (!['text/xml', 'application/xml', 'application/xhtml+xml',
+			'image/svg+xml'].includes(type))
+			throw new TypeError(`'${type}' is not a valid value ` +
+				'for enumeration SupportedType.');
+		return xmlRead(text(s), type);
 	}
 }
 class XMLSerializer {
-	serializeToString(n) { return $.write(n); }
+	serializeToString(n) {
+		if (!(n instanceof Node))
+			throw new TypeError('Argument 1 is not a Node.');
+		const out = [];
+		xmlWrite(n, null, out);
+		return out.join('');
+	}
 }
 
 // Fonts. They come when some text needs them.
@@ -9682,11 +10224,23 @@ class XMLHttpRequest extends XMLHttpRequestEventTarget {
 			}
 		return s.made = t === 'arraybuffer' ? b.buffer : t ===
 			'blob' ? new Blob([b], { type: s.answer.type }) :
-			$.page(fromUtf8(b));
+			this.responseXML;
 	}
 	get responseXML() {
-		return this.#s.state === 4 && this.#s.parts ? $.page(fromUtf8(
-			this.#bytes)) : null;
+		const s = this.#s;
+		if (s.state !== 4 || !s.parts)
+			return null;
+		if (s.page !== undefined)
+			return s.page;
+		const type = (s.mime ?? s.answer.type).split(';')[0].trim()
+			.toLowerCase() || 'text/xml', b = this.#bytes;
+		if (/^(text|application)\/xml$|\+xml$/.test(type)) {
+			const d = xmlRead(fromUtf8(b), type);
+			return s.page = d.documentElement.localName ===
+				'parsererror' ? null : d;
+		}
+		return s.page = type === 'text/html' && this.#type ===
+			'document' ? $.page(fromUtf8(b)) : null;
 	}
 }
 handlers(XMLHttpRequest.prototype, ['readystatechange']);
@@ -10484,7 +11038,18 @@ function otherWindow(who, id, el) {
 		},
 		focus() {}, blur() {},
 		close() { who === OPENED && $.shutOther(id); },
-		length: 0, opener: null,
+		opener: null,
+	};
+	// A frame in there
+	const inside = k => {
+		const s = typeof k === 'string' && k !== '' ? $.lookIn(who, id,
+			k) : null;
+		if (s === null)
+			return;
+		const [who2, id2] = s.split(' ').map(Number);
+		return who2 < 0 ? window : otherWindow(who2, id2, who2 ===
+			INNER ? $.frames().find(f => $.frame(f) === id2) :
+			undefined);
 	};
 	const w = new Proxy(all, {
 		get(o, k) {
@@ -10501,6 +11066,7 @@ function otherWindow(who, id, el) {
 				return who === OPENED ? window : null;
 			case 'location': return its;
 			case 'closed': return isShut();
+			case 'length': return Number($.lookIn(who, id, ''));
 			}
 			if (k in o)
 				return o[k];
@@ -10509,8 +11075,8 @@ function otherWindow(who, id, el) {
 				return k === 'document' ? blankPage(el) : k ===
 					'frameElement' ? el : typeof k ===
 					'string' ? window[k] : undefined;
-			return quiet(k) || /^\d+$/.test(k) ? undefined :
-				denied(k);
+			return quiet(k) ? undefined : inside(k) ?? (/^\d+$/
+				.test(k) ? undefined : denied(k));
 		},
 		set(o, k, v) {
 			if (k === 'location')
@@ -10520,7 +11086,7 @@ function otherWindow(who, id, el) {
 			return true;
 		},
 		has: (o, k) => k in o || ['window', 'self', 'frames', 'parent',
-			'top', 'location', 'closed'].includes(k),
+			'top', 'location', 'closed', 'length'].includes(k),
 		getPrototypeOf: () => null,
 		setPrototypeOf: () => false,
 		deleteProperty: (o, k) => denied(k),
@@ -12336,13 +12902,15 @@ class Navigator {
 	get maxTouchPoints() { return 0; }
 	get webdriver() { return false; }
 	get pdfViewerEnabled() { return false; }
-	get plugins() { return none; }
-	get mimeTypes() { return none; }
+	get plugins() { return noPlugins; }
+	get mimeTypes() { return noMimes; }
 	get clipboard() { return clipboard; }
 	get locks() { return locks; }
 	get storage() { return storageOf; }
 	get userActivation() { return activation; }
 	get permissions() { return permissions; }
+	get mediaCapabilities() { return capabilities; }
+	get mediaSession() { return session; }
 	javaEnabled() { return false; }
 	sendBeacon(url, data = null) {
 		window.fetch(url, { method: 'POST', body: data, mode: 'no-cors',
@@ -12353,8 +12921,24 @@ class Navigator {
 	registerProtocolHandler() {}
 }
 const langs = freeze(['en-US', 'en']);
-const none = freeze({ length: 0, item: () => null, namedItem: () => null,
-	refresh: nothing, [Symbol.iterator]: () => [].values() });
+class MimeTypeArray {
+	constructor(key) { closed(key); }
+	get length() { return 0; }
+	item() { return null; }
+	namedItem() { return null; }
+	*[Symbol.iterator]() {}
+}
+class PluginArray {
+	constructor(key) { closed(key); }
+	get length() { return 0; }
+	item() { return null; }
+	namedItem() { return null; }
+	refresh() {}
+	*[Symbol.iterator]() {}
+}
+give(MimeTypeArray, PluginArray);
+const noPlugins = new PluginArray(TRUSTED), noMimes =
+	new MimeTypeArray(TRUSTED);
 const refused = () => Promise.reject(new DOMException('Not allowed.',
 	'NotAllowedError'));
 class ClipboardItem {
@@ -12418,6 +13002,46 @@ handlers(Notification.prototype, ['click', 'close', 'error', 'show']);
 const permissions = { query: how => Promise.resolve({ name: how?.name, state:
 	'denied', onchange: null, addEventListener: nothing,
 	removeEventListener: nothing }) };
+// How well a film would play. Larger ones than this may jump.
+const SMOOTH = 1920 * 1088 * 60;
+class MediaCapabilities {
+	constructor(key) { closed(key); }
+	async decodingInfo(how) {
+		const all = [how?.video, how?.audio].filter(x => x);
+		if (!all.length || !['file', 'media-source'].includes(how.type) ||
+			!all.every(x => typeof x.contentType === 'string'))
+			throw new TypeError('That is no configuration.');
+		const v = how.video, supported = !how.keySystemConfiguration &&
+			all.every(x => how.type === 'file' ? canPlay(
+			x.contentType) !== '' : MediaSource.isTypeSupported(
+			x.contentType)), smooth = supported && !(v && v.width *
+			v.height * v.framerate > SMOOTH);
+		return { supported, smooth, powerEfficient: smooth,
+			keySystemAccess: null, configuration: how };
+	}
+	async encodingInfo(how) {
+		return { supported: false, smooth: false, powerEfficient: false,
+			configuration: how };
+	}
+}
+class MediaMetadata {
+	constructor({ title = '', artist = '', album = '', artwork = [] } = {}) {
+		assign(this, { title: text(title), artist: text(artist), album:
+			text(album), artwork: freeze([...artwork]) });
+	}
+}
+// Nothing outside of the page shows or controls what's played.
+class MediaSession {
+	constructor(key) {
+		closed(key);
+		assign(this, { metadata: null, playbackState: 'none' });
+	}
+	setActionHandler() {}
+	setPositionState() {}
+}
+const capabilities = new MediaCapabilities(TRUSTED), session =
+	new MediaSession(TRUSTED);
+give(MediaCapabilities, MediaMetadata, MediaSession);
 const navigator = new Navigator(TRUSTED);
 class Screen {
 	constructor(key) { closed(key); }
@@ -12478,8 +13102,16 @@ const doctype = $.quirks ? null : new DocumentType('html');
 	} }.createElement;
 }
 
-give(Node, CharacterData, Text, CDATASection, Comment, Attr, NamedNodeMap,
-	DOMTokenList, DOMRectReadOnly, DOMRect, DOMPoint, Element, Animation,
+class VisualViewport extends EventTarget {
+	constructor(key) {
+		closed(key);
+		super();
+	}
+}
+give(VisualViewport);
+give(Node, CharacterData, Text, CDATASection, ProcessingInstruction, Comment,
+	Attr, NamedNodeMap, DOMTokenList, DOMRectReadOnly, DOMRect, DOMPointReadOnly, DOMPoint,
+	DOMQuad, Element, Animation,
 	KeyframeEffect,
 	DocumentFragment, ShadowRoot, CustomElementRegistry, HTMLElement,
 	DOMStringMap, ...Object.values(html), ValidityState,
@@ -12492,7 +13124,7 @@ give(Node, CharacterData, Text, CDATASection, Comment, Attr, NamedNodeMap,
 	CSSConditionRule, CSSMediaRule, CSSSupportsRule, CSSKeyframesRule,
 	CSSFontFaceRule, CSSImportRule, CSSStyleSheet, StyleSheetList,
 	FontFace, FontFaceSet,
-	Document, HTMLDocument, DocumentType, DOMImplementation, DOMParser,
+	Document, HTMLDocument, XMLDocument, DocumentType, DOMImplementation, DOMParser,
 	XMLSerializer, TreeWalker, NodeIterator, AbstractRange, Range,
 	IDBFactory, IDBKeyRange, IDBRequest, IDBOpenDBRequest, IDBDatabase,
 	IDBTransaction, IDBObjectStore, IDBIndex, IDBCursor, IDBCursorWithValue,
@@ -12581,7 +13213,7 @@ for (const [k, i] of [['innerWidth', 0], ['innerHeight', 1], ['outerWidth',
 	get(window, k, () => $.window(false)[i], v => hidden(window, k, v));
 for (const k of ['screenX', 'screenY', 'screenLeft', 'screenTop'])
 	get(window, k, () => 0, v => hidden(window, k, v));
-const viewport = new EventTarget();
+const viewport = new VisualViewport(TRUSTED);
 for (const [k, i] of [['width', 0], ['height', 1], ['pageLeft', 2],
 	['pageTop', 3]])
 	get(viewport, k, () => $.window(false)[i]);
@@ -12595,7 +13227,8 @@ const functions = {
 			throw new TypeError("parameter 1 is not of type " +
 				"'Element'.");
 		return $.style(el, true, part ? /after/.test(part) ? 'after' :
-			/before/.test(part) ? 'before' : undefined : undefined);
+			/before/.test(part) ? 'before' : /backdrop/.test(part) ?
+			'backdrop' : undefined : undefined);
 	},
 	matchMedia(q) {
 		const m = new MediaQueryList(TRUSTED, text(q));
@@ -13186,6 +13819,7 @@ function fire(type, target, other, x, y, button, buttons, detail, m, key, code,
 			movementY: dy }));
 		return !barMouse(type, target, x, y, button);
 	case 'mousedown':
+		overMouse(true, target, x, y);
 		if (!send(new PointerEvent('pointerdown', { ...mouse,
 			...pointer, pressure: 0.5 })))
 			return true;
@@ -13193,6 +13827,7 @@ function fire(type, target, other, x, y, button, buttons, detail, m, key, code,
 			target, x, y, button);
 	case 'mouseup':
 		send(new PointerEvent('pointerup', { ...mouse, ...pointer }));
+		overMouse(false, target, x, y);
 		barMouse(type, target, x, y, button);
 		return send(new MouseEvent(type, mouse));
 	case 'click':
@@ -13222,12 +13857,15 @@ function fire(type, target, other, x, y, button, buttons, detail, m, key, code,
 		}
 		const press2 = type === 'keypress', char = key === 'Enter' ? 13
 			: key.codePointAt(0);
-		return send(new KeyboardEvent(type, { ...how, ...held, key,
+		const ok = send(new KeyboardEvent(type, { ...how, ...held, key,
 			code: c, keyCode: press2 ? char : code, charCode: press2
 			? char : 0, repeat:
-			detail > 0 }), target ?? document.body ?? document) &&
-			!(type === 'keydown' && !(m & 14) && target && barKey(
-			target, key));
+			detail > 0 }), target ?? document.body ?? document);
+		if (ok && type === 'keydown' && key === 'Escape' &&
+			overEscape())
+			return false;
+		return ok && !(type === 'keydown' && !(m & 14) && target &&
+			barKey(target, key));
 	}
 	case 'beforeinput':
 		return send(new InputEvent(type, { ...how, data: key ?? null,
@@ -13337,6 +13975,15 @@ function fire(type, target, other, x, y, button, buttons, detail, m, key, code,
 		return send(new Event(type, { cancelable: true }));
 	}
 }
+// Shadow trees that the page came with
+if (!working) {
+	const all = $.shadows();
+	for (let i = 0; i < all.length; i += 2) {
+		hidden(all[i], CUSTOM, { mode: all[i + 1], declared: true });
+		shadows.add(all[i]);
+	}
+}
+
 return {
 	fire, tick, error: report, laid, told,
 	dom_error: (why2, name2) => new DOMException(why2, name2),
@@ -13356,15 +14003,6 @@ return {
 			const def = registry.get(el.localName);
 			if (def && !el[CUSTOM])
 				upgrade(el, def);
-			const s = shadowOf(el);
-			if (s)
-				for (const k of s.querySelectorAll('*'))
-					if (registry.has(k.localName)) {
-						if (!k[CUSTOM])
-							upgrade(k, registry.get(
-								k.localName));
-						react(k, 'connectedCallback');
-					}
 			if (el.isConnected)
 				react(el, 'connectedCallback');
 		}

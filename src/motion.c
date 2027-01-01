@@ -397,7 +397,8 @@ put_all(struct motions *all, struct ctx *c, const struct node *n, char pseudo,
 static struct style **
 place_for(struct node *n, char pseudo)
 {
-	return pseudo == 'b' ? &n->before : pseudo == 'a' ? &n->after :
+	return pseudo == 'd' ? &n->backdrop : pseudo == 'b' ? &n->before :
+	    pseudo == 'a' ? &n->after :
 	    &n->style;
 }
 
@@ -748,7 +749,7 @@ color_down(struct node *n, uint32_t was, uint32_t is, bool see, uint8_t was_seen
 {
 	struct node *k;
 
-	for (k = n->first; k != NULL; k = k->next) {
+	for (k = flat_first(n); k != NULL; k = flat_beside(k)) {
 		struct style *all[] = { k->style, k->before, k->after };
 		bool same_color = false, same_seen = false;
 		int i, j;

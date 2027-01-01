@@ -14,7 +14,7 @@ edit_host(struct node *n)
 {
 	struct node *host = NULL;
 
-	for (; n != NULL; n = n->parent) {
+	for (; n != NULL; n = flat_up(n)) {
 		const char *v = n->type == NODE_ELEMENT ? node_attr(n,
 		    "contenteditable") : NULL;
 
@@ -117,8 +117,8 @@ hit_text(const struct layout *l, const struct where *m, struct hit *h)
 	if (l->items[last].kind == ITEM_TEXT)
 		return true;
 	/* After the end of a line, with nothing of this text behind it */
-	for (up = m->node->parent; up != NULL && up->style != NULL &&
-	    up->style->display == W_inline; up = up->parent)
+	for (up = flat_up(m->node); up != NULL && up->style != NULL &&
+	    up->style->display == W_inline; up = flat_up(up))
 		;
 	for (i = last + 1; i < l->nitems; i++)
 		if (is_line(&l->items[i]))
@@ -213,7 +213,7 @@ choose_where(struct page *p, struct where m, float *r, bool *fixed,
 			r[1] += t->h;
 			for (k = n; k != NULL && (k->box == NULL || k->style ==
 			    NULL || k->style->display == W_inline); k =
-			    k->parent)
+			    flat_up(k))
 				;
 			if (k != NULL && t->group == 0) {
 				float v[4];
@@ -242,7 +242,7 @@ choose_where(struct page *p, struct where m, float *r, bool *fixed,
 	if (k != NULL && k->box != NULL)
 		n = k;
 	while (n != NULL && n->box == NULL)
-		n = n->parent;
+		n = flat_up(n);
 	if (n == NULL || n->style == NULL || !layout_rect(n, r, fixed))
 		return false;
 	b = n->box;

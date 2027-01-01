@@ -1,0 +1,35 @@
+<!doctype html><!-- SPDX-License-Identifier: 0BSD -->
+<title>Popovers and dialogs</title>
+<style>body{margin:0;height:600px}#p,#q,#m{width:100px;height:50px;padding:0;border:0}#wrap{transform:translateX(50px);overflow:hidden;width:20px;height:20px;z-index:-1;position:relative}#p::backdrop{background:rgba(0,0,255,.5)}.ab{position:absolute;left:5px;top:7px;margin:0}</style>
+<button id=b popovertarget=p>menu</button><div id=wrap><div id=p popover><button id=in autofocus>in</button><div id=q popover class=ab>inner</div></div></div>
+<div id=m popover=manual>manual</div><div id=n popover=nonsense></div><div id=x>x</div>
+<dialog id=d style="width:200px;height:100px;padding:0;border:0"><button id=ok value=yes>ok</button></dialog>
+<button id=c1 commandfor=d command=show-modal>show</button><button id=c2 commandfor=d command=close value=done>close</button>
+<pre id=o></pre><script>
+const L=[],say=(...a)=>L.push(L.length+1+' '+a.join(' ')),$=i=>document.getElementById(i);
+const box=e=>{const r=e.getBoundingClientRect();return [r.x,r.y,r.width,r.height].map(Math.round).join()};
+const at=(x,y)=>document.elementFromPoint(x,y)?.id||document.elementFromPoint(x,y)?.localName;
+const p=$('p'),q=$('q'),m=$('m'),d=$('d'),b=$('b');
+for(const e of [p,q,m,d])for(const t of ['beforetoggle','toggle','close','cancel'])e.addEventListener(t,v=>say(e.id+':'+t+':'+(v.oldState??'')+'>'+(v.newState??'')));
+const wait=()=>new Promise(f=>setTimeout(f,60));
+(async()=>{
+say('kinds',p.popover,m.popover,$('n').popover,$('x').popover,b.popoverTargetElement.id,b.popoverTargetAction);
+say('shut',box(p),getComputedStyle(p).display,p.matches(':popover-open'));
+b.click();say('open',p.matches(':popover-open'),box(p),innerWidth-2*p.getBoundingClientRect().x,getComputedStyle(p).position,document.activeElement.id);
+await wait();say('at',at(p.getBoundingClientRect().x+50,p.getBoundingClientRect().y+40),at(2,2),getComputedStyle(p,'::backdrop').backgroundColor);
+q.showPopover();say('inner',p.matches(':popover-open'),q.matches(':popover-open'),box(q));
+m.showPopover();say('manual',p.matches(':popover-open'),m.matches(':popover-open'));
+await wait();p.hidePopover();say('hidden',p.matches(':popover-open'),q.matches(':popover-open'),m.matches(':popover-open'));await wait();
+say(m.togglePopover(),m.togglePopover(),m.togglePopover(false),m.togglePopover(true),m.togglePopover({force:false}));await wait();
+try{$('x').showPopover()}catch(e){say(e.name)}
+d.showModal();say('modal',d.matches(':modal'),d.open,box(d),document.activeElement.id,at(5,300));
+try{d.showModal()}catch(e){say(e.name)}
+try{d.showPopover()}catch(e){say(e.name)}
+await wait();d.close('bye');say(d.returnValue,d.matches(':modal'));await wait();
+d.show();say('plain',d.matches(':modal'),getComputedStyle(d).position,d.open);await wait();d.close();await wait();
+p.addEventListener('beforetoggle',e=>{if(e.newState==='open')e.preventDefault()},{once:true});p.showPopover();say('no',p.matches(':popover-open'));
+$('c1').click();say('command',d.open,d.matches(':modal'));await wait();$('c2').click();say(d.open,d.returnValue);await wait();
+p.showPopover();p.remove();say('gone',p.matches(':popover-open'));document.body.append(p);say(p.matches(':popover-open'),box(p));await wait();
+$('o').textContent=L.join('\n');
+})();
+</script>

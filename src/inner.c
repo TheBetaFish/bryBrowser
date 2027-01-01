@@ -644,6 +644,19 @@ FN(fn_kin)
 	return v;
 }
 
+/* A frame in another window: look(who, id, name). See kin_look(); or null */
+FN(fn_look)
+{
+	char *s = about.look == NULL ? NULL : about.look((int)js_to_num(J,
+	    ARG(0)), (int)js_to_num(J, ARG(1)), js_utf8(J, js_to_str(J,
+	    ARG(2)), NULL));
+	jsv v = s != NULL ? js_text(J, s) : JS_NULL;
+
+	(void)self;
+	free(s);
+	return v;
+}
+
 /* The number of an <iframe>, or 0 if it's not in the page */
 FN(fn_frame)
 {
@@ -848,6 +861,7 @@ inner_install(struct world *w, struct js_obj *to)
 		{ "keep", fn_keep, 6, 0, 0 },
 		{ "kin", fn_kin, 0, 0, 0 }, { "frame", fn_frame, 1, 0, 0 },
 		{ "frames", fn_frames, 0, 0, 0 },
+		{ "lookIn", fn_look, 3, 0, 0 },
 		{ "frameText", fn_frame_text, 2, 0, 0 },
 		{ "goTo", fn_go_to, 4, 0, 0 },
 		{ "worker", fn_worker, 3, 0, 0 },

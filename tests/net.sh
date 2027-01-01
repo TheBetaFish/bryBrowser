@@ -41,7 +41,7 @@ got=$("$prog" -w 1500 -t "http://127.0.0.1:$port/kin/main.html" 2>/dev/null |
     grep -e "^not ok" -e " tried, ")
 n=$((n + 1))
 case $got in
-"8"[0-9]" tried, 0 bad") ;;
+"9"[0-9]" tried, 0 bad") ;;
 *) echo "not ok: frames and workers: $got"; bad=$((bad + 1));;
 esac
 # Nothing from hosts that only have ads

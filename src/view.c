@@ -185,6 +185,18 @@ cookies(void)
 	return answer_text();
 }
 
+static char *
+look(int who, int id, const char *name)
+{
+	struct buf *b = wire_begin(&me.to, FROM_LOOK);
+
+	put_int(b, who);
+	put_int(b, id);
+	put_text(b, name);
+	wire_end(&me.to);
+	return answer_text();
+}
+
 static void
 say_text(int what, const char *text)
 {
@@ -401,7 +413,7 @@ node_of(const struct item *t)
 	struct node *n = t != NULL ? t->box->node : NULL;
 
 	while (n != NULL && n->type != NODE_ELEMENT)
-		n = n->parent;
+		n = flat_up(n);
 	return n;
 }
 
@@ -753,7 +765,7 @@ autofocus(void)
 		me.focus_doc = p->doc_id;
 		return;
 	}
-	for (n = p->doc->root; n != NULL; n = node_next(n, NULL))
+	for (n = p->doc->root; n != NULL; n = flat_next(n, NULL))
 		if (n->type == NODE_ELEMENT && n->box != NULL && node_attr(n,
 		    "autofocus") != NULL && field_kind(n) != FIELD_NONE &&
 		    !field_off(n))
@@ -972,7 +984,7 @@ use(struct node *at, bool tab)
 	const char *v;
 	char *url;
 
-	for (n = at; n != NULL; n = n->parent) {
+	for (n = at; n != NULL; n = flat_up(n)) {
 		enum field_kind kind = field_kind(n);
 
 		if (kind != FIELD_NONE && field_off(n))
@@ -1056,7 +1068,7 @@ focus_next(bool back)
 	if (p->doc == NULL)
 		return;
 	page_flush(p, true);
-	for (n = p->doc->root; n != NULL; n = node_next(n, NULL)) {
+	for (n = p->doc->root; n != NULL; n = flat_next(n, NULL)) {
 		const char *order = node_attr(n, "tabindex");
 		bool can = n->box != NULL && n->style != NULL &&
 		    n->style->visibility == W_visible && (order == NULL ||
@@ -1350,7 +1362,7 @@ click(struct node *n, const struct bde_event *e, bool follow)
 	struct node *k;
 	const char *role;
 
-	for (k = n; k != NULL; k = k->parent) {
+	for (k = n; k != NULL; k = flat_up(k)) {
 		role = node_attr(k, "role");
 		if (field_kind(k) == FIELD_SUBMIT || field_kind(k) ==
 		    FIELD_BUTTON || field_kind(k) == FIELD_IMAGE || k->tag ==
@@ -1613,7 +1625,7 @@ press(const struct bde_event *e)
 			return;
 		t = item_at(e->x, e->y);
 		n = node_of(t);
-		for (to = n; to != NULL; to = to->parent)
+		for (to = n; to != NULL; to = flat_up(to))
 			if (node_attr(to, "tabindex") != NULL ||
 			    media_keys(to) ||
 			    edit_host(to) == to ||
@@ -1741,14 +1753,13 @@ release(const struct bde_event *e)
 			tell("change", p->focus, NULL);
 		}
 		n = node_of(item_at(e->x, e->y));
-		if (n != NULL || under != NULL)
-			tell("mouseup", n, e);
+		tell("mouseup", n, e);
 		/* It's a click on what both places are in. */
 		if (p->doc_id != id)
 			return;
 		n = node_of(item_at(e->x, e->y));
-		for (; under != NULL; under = under->parent) {
-			for (k = n; k != NULL && k != under; k = k->parent)
+		for (; under != NULL; under = flat_up(under)) {
+			for (k = n; k != NULL && k != under; k = flat_up(k))
 				;
 			if (k != NULL)
 				break;
@@ -1786,7 +1797,7 @@ wheel(const struct bde_event *e)
 		if (!world_event(p->world, &ev))
 			return;
 	}
-	for (n = node_of(item_at(e->x, e->y)); n != NULL; n = n->parent) {
+	for (n = node_of(item_at(e->x, e->y)); n != NULL; n = flat_up(n)) {
 		const struct style *st = n->style;
 		struct box *b = n->box;
 		float *at, most;
@@ -2370,7 +2381,7 @@ boxes_print(struct buf *o, const struct page *p)
 {
 	struct node *n, *k;
 
-	for (n = p->doc->root; n != NULL; n = node_next(n, NULL)) {
+	for (n = p->doc->root; n != NULL; n = flat_next(n, NULL)) {
 		float x, y;
 		int i = 0;
 
@@ -2769,6 +2780,7 @@ view_run(int fd)
 	about.wish = wish;
 	about.moved = moved;
 	about.cookies = cookies;
+	about.look = look;
 	about.cookie = cookie;
 	about.keep = keep;
 	zone_read = zone;

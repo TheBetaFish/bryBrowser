@@ -37,6 +37,7 @@ void box_layout(struct place *p, struct box *b, float space_w, float space_h,
     float tell_w, float tell_h, struct flow *flow, float x, float y);
 /* How narrow and how wide it wants to be, with its margins */
 void box_measure(struct place *p, struct box *b, float *least, float *most);
+void box_inside(struct place *p, struct box *b, float *least, float *most);
 /* Make it higher or lower, after it's done. */
 void box_stretch(struct place *p, struct box *b, float h);
 /* The margins, borders and padding, for a space of this width */

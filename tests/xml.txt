@@ -1,0 +1,21 @@
+1 svg image/svg+xml 1 true 1 XMLDocument
+2 <svg xmlns="http://www.w3.org/2000/svg" width="44" viewBox="0 0 9 9"><linearGradient id="g"/><path d="M0 0h9v9z"/></svg>
+3 rss A & B AB Bry now  1 1 1 a<b
+4 content media media:content http://search.yahoo.com/mrss/  false <b>&amp;
+5 <rss xmlns:media="http://search.yahoo.com/mrss/" version="2.0"><channel><title>A &amp; B AB Bry</title><pubDate>now</pubDate><item><media:content url="a&lt;b" n="&quot;"/><d>&lt;b&gt;&amp;amp;</d></item><!-- hi --></channel></rss>
+6 1
+7 1
+8 1
+9 1
+10 1
+11 1
+12 1
+13 1
+14 1
+15 0
+16 0
+17 <div xmlns="http://www.w3.org/1999/xhtml"><p class="a">x<br />y<img src="a&amp;b" /></p><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1"><g/></svg><script></script></div>
+18 p true
+19 <top><kId/></top> application/xml
+20 TypeError
+21 0

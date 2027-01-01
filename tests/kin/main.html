@@ -57,6 +57,34 @@ const throws = f => {
 	}
 };
 const tests = {
+	// Frames find each other by their names, and talk.
+	async names() {
+		const a = await frame(far + '/kin/child.html', { name: 'an-a' }),
+			b = await frame(far + '/kin/child.html', { name: 'a-b' });
+		is('by name', await val(a, 'typeof parent.frames["a-b"]'),
+			'object');
+		is('itself', await val(a, 'parent.frames["an-a"] === window'),
+			true);
+		is('count', await val(a, 'parent.length'), length);
+		is('one of them', await val(a, `parent[${[...document
+			.querySelectorAll('iframe')].indexOf(b)}] === ` +
+			'parent["a-b"]'), true);
+		is('no such', await val(a, `(() => { try { parent['no-one'];
+			} catch (e) { return e.name; } })()`), 'SecurityError');
+		is('no such number', await val(a, 'String(parent[99])'),
+			'undefined');
+		const r = await val(a, `new Promise(ok => { const w =
+			parent['a-b']; addEventListener('message', e => e.data
+			.id === 'x' && ok([e.data.v, e.source === w])); w
+			.postMessage({ id: 'x', code: 'name' }, '*'); })`);
+		is('between them', r, ['a-b', true]);
+		const c = await frame('child.html', { scrolling: 'no',
+			frameborder: '0' });
+		is('no border', c.offsetWidth, 300);
+		is('scrolling', c.scrolling, 'no');
+		for (const f of [a, b, c])
+			f.remove();
+	},
 	async near() {
 		const f = await frame('child.html?near', { name: 'close' });
 		is('origin', await val(f, 'origin'), location.origin);

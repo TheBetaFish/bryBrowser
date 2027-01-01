@@ -65,6 +65,22 @@ static const char *const bits[] = {
 	"document.body.innerHTML=''", ".remove()", ".append(document.body)",
 	"null", "[]", "()=>", "new Map", ".parentNode", "arguments",
 	".getBoundingClientRect()", ".cloneNode(true)", "gc()",
+	"<slot name=a>", "<slot></slot>", " slot=a", "<dialog open>",
+	"<p popover id=p>", "<button popovertarget=p>", ":host{", "::slotted(",
+	":host(", ":host-context(", "::part(a){", "::backdrop{", " part=a ",
+	":popover-open{", ":modal{",
+	"<script>document.querySelectorAll('div,p').forEach(e=>{try{e."
+	"attachShadow({mode:'open'}).innerHTML='<style>:host{color:red}"
+	"::slotted(*){margin:1px}</style><slot name=a></slot><p part=a>"
+	"<slot>x</slot>'}catch{}})</script>",
+	"<script>for(const e of document.querySelectorAll('[popover]'))e."
+	"togglePopover()</script>",
+	"<script>document.querySelector('dialog')?.showModal()</script>",
+	"<script>{const r=document.querySelector('p')?.shadowRoot,s=new "
+	"CSSStyleSheet;s.replaceSync('p{color:red}');if(r){r."
+	"adoptedStyleSheets=[s];r.append(document.body.firstChild)}}</script>",
+	"<script>try{document.body.append(new DOMParser().parseFromString("
+	"'<a><b/></a>','text/xml').firstChild)}catch{}</script>",
 };
 
 static char *

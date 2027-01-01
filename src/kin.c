@@ -843,6 +843,36 @@ who_is(const struct tab *t, const struct tab *k, int *id)
 	return WHO_OTHER;
 }
 
+/* A frame in another window, by its name or by which one it is: who and id, as
+ * for t. With "" how many there are. Any page may know that of any other. */
+char *
+kin_look(const struct tab *t, struct reader *r)
+{
+	int who = get_num(r, WHO_INNER, WHO_OTHER), id = (int)get_int(r), n = 0;
+	const char *name = get_line(r);
+	bool count = *name == '\0', nth = !count && strlen(name) < 9 &&
+	    name[strspn(name, "0123456789")] == '\0';
+	struct tab *k = r->bad ? NULL : kin_find(t, who, id);
+
+	if (k == NULL)
+		return NULL;
+	for (k = k->kids; k != NULL; k = k->next) {
+		if (k->kind != KIN_FRAME)
+			continue;
+		if (!count && (nth ? n == atoi(name) : k->name != NULL &&
+		    strcmp(k->name, name) == 0))
+			break;
+		n++;
+	}
+	if (count)
+		return xprintf("%d", n);
+	if (k == NULL)
+		return NULL;
+	who = who_is(t, k, &id);
+	return k == t || kin_find(t, who, id) == k ? xprintf("%d %d", k == t ?
+	    -1 : who, id) : NULL;
+}
+
 /* Ends of channels: the page that has it now */
 static struct port {
 	struct port *next;

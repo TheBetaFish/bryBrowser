@@ -1,0 +1,52 @@
+1 kinds auto manual manual  p toggle
+2 shut 0,0,0,0 none false
+3 p:beforetoggle:closed>open
+4 open true 450,325,100,50 100 fixed in
+5 p:toggle:closed>open
+6 at p b rgba(0, 0, 255, 0.5)
+7 q:beforetoggle:closed>open
+8 inner true true 5,7,100,50
+9 m:beforetoggle:closed>open
+10 manual true true
+11 q:toggle:closed>open
+12 m:toggle:closed>open
+13 q:beforetoggle:open>closed
+14 p:beforetoggle:open>closed
+15 hidden false false true
+16 q:toggle:open>closed
+17 p:toggle:open>closed
+18 m:beforetoggle:open>closed
+19 m:beforetoggle:closed>open
+20 m:beforetoggle:open>closed
+21 m:beforetoggle:closed>open
+22 m:beforetoggle:open>closed
+23 false true false true false
+24 m:toggle:open>closed
+25 NotSupportedError
+26 d:beforetoggle:closed>open
+27 modal true true 400,300,200,100 ok d
+28 NotSupportedError
+29 d:toggle:closed>open
+30 d:beforetoggle:open>closed
+31 bye false
+32 d:toggle:open>closed
+33 d:close:>
+34 d:beforetoggle:closed>open
+35 plain false absolute true
+36 d:toggle:closed>open
+37 d:beforetoggle:open>closed
+38 d:toggle:open>closed
+39 d:close:>
+40 p:beforetoggle:closed>open
+41 no false
+42 d:beforetoggle:closed>open
+43 command true true
+44 d:toggle:closed>open
+45 d:beforetoggle:open>closed
+46 false done
+47 d:toggle:open>closed
+48 d:close:>
+49 p:beforetoggle:closed>open
+50 gone false
+51 false 0,0,0,0
+52 p:toggle:closed>open

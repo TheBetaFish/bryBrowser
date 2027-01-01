@@ -1495,6 +1495,11 @@ hear(struct tab *t, struct msg *m)
 		tab_answer(t, text);
 		free(text);
 		break;
+	case FROM_LOOK:
+		text = kin_look(t, r);
+		tab_answer(t, text);
+		free(text);
+		break;
 	case FROM_ZONE:
 		text = zone_file(get_line(r), &n);
 		put_bytes(wire_begin(&t->to, TO_ANSWER), text != NULL ? text :

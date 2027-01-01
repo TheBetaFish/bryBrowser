@@ -126,7 +126,7 @@ atoms_of(const struct page *p, struct atoms *s)
 		if (!l->groups[i].fixed)
 			atom(s, l->groups[i].clip[1], l->groups[i].clip[3],
 			    false);
-	for (n = p->doc->root; n != NULL; n = node_next(n, NULL)) {
+	for (n = p->doc->root; n != NULL; n = flat_next(n, NULL)) {
 		const struct style *st = n->style;
 
 		if (n->type != NODE_ELEMENT || n->box == NULL || st == NULL ||
@@ -202,7 +202,7 @@ link_of(const struct page *p, const struct node *n)
 {
 	char *url = NULL;
 
-	for (; n != NULL && url == NULL; n = n->parent)
+	for (; n != NULL && url == NULL; n = flat_up(n))
 		if (n->tag == TAG_a)
 			url = page_link(p, n);
 	if (url != NULL && !starts(url, "http:") && !starts(url, "https:") &&

@@ -1620,7 +1620,7 @@ world_new(struct page *p)
 				s->entry = page_text(p, s->url);
 		}
 	}
-	for (n = p->doc->root; n != NULL; n = node_next(n, NULL))
+	for (n = p->doc->root; n != NULL; n = node_next_all(n, NULL))
 		if (n->tag == TAG_script && n->space == SPACE_HTML)
 			world_script(w, n, true);
 		else if ((n->tag == TAG_video || n->tag == TAG_audio) &&

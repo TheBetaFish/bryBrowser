@@ -19,6 +19,9 @@ struct maker {
 	} *count;
 	int ncounts, room;
 	int level;		/* where those of this element begin */
+	struct node **over;	/* what goes over all of the page */
+	int nover;
+	bool on_top;
 };
 
 static struct box *
@@ -485,7 +488,7 @@ children(struct maker *m, struct node *n, struct box *b)
 	m->level = counts;
 	if (n->before != NULL)
 		generated(m, n, n->before, b);
-	for (k = n->first; k != NULL; k = k->next) {
+	for (k = flat_first(n); k != NULL; k = flat_beside(k)) {
 		if (shut && !(k->type == NODE_ELEMENT &&
 		    k->tag == TAG_summary))
 			continue;
@@ -510,6 +513,13 @@ make(struct maker *m, struct node *n, struct box *in)
 
 	if (st == NULL || st->display == W_none)
 		return;
+	if (n->over != 0 && !m->on_top) {
+		m->over = xrealloc(m->over, sizeof(*m->over) * (size_t)(
+		    m->nover + 1));
+		m->over[m->nover++] = n;
+		return;
+	}
+	m->on_top = false;
 	if (n->tag == TAG_wbr) {
 		text_box(m, n, st, "\xe2\x80\x8b", 3, in);
 		return;
@@ -657,6 +667,50 @@ make(struct maker *m, struct node *n, struct box *in)
 	add(in, b);
 }
 
+static int
+by_over(const void *a, const void *b)
+{
+	const struct node *const *x = a, *const *y = b;
+
+	return (*x)->over < (*y)->over ? -1 : (*x)->over > (*y)->over;
+}
+
+/* What's shown over all of the page, each with something behind it */
+static void
+overs(struct maker *m, struct box *root)
+{
+	struct node *n;
+	struct box *b;
+	int i;
+
+	while (m->nover > 0) {
+		struct node **all = m->over;
+		int count = m->nover;
+
+		m->over = NULL;
+		m->nover = 0;		/* There may be more in them. */
+		qsort(all, (size_t)count, sizeof(*all), by_over);
+		for (i = 0; i < count; i++) {
+			n = all[i];
+			if (n->backdrop != NULL && n->backdrop->display !=
+			    W_none) {
+				b = box_new(m, BOX_BLOCK, NULL, n->backdrop);
+				b->node = n;
+				b->made_up = b->styled = b->on_top = true;
+				b->out = b->own_flow = true;
+				add(root, b);
+			}
+			b = root->last;
+			m->on_top = true;
+			make(m, n, root);
+			m->on_top = false;
+			if (root->last != b)
+				root->last->on_top = true;
+		}
+		free(all);
+	}
+}
+
 struct box *
 boxes_make(struct doc *d, struct arena *a, size_fn size)
 {
@@ -665,7 +719,7 @@ boxes_make(struct doc *d, struct arena *a, size_fn size)
 	struct node *n;
 
 	scripts = d->scripts;
-	for (n = d->root; n != NULL; n = node_next(n, NULL))
+	for (n = d->root; n != NULL; n = node_next_all(n, NULL))
 		n->box = NULL;
 	/* Scripts can put another one in its place, or take it away. */
 	for (n = d->root->first; n != NULL && n->style == NULL; n = n->next)
@@ -678,6 +732,7 @@ boxes_make(struct doc *d, struct arena *a, size_fn size)
 		if (n->tag == TAG_html)
 			d->html = n;
 		make(&m, n, root);
+		overs(&m, root);
 	}
 	free(m.count);
 	return root;

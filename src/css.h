@@ -224,7 +224,9 @@ const struct face_rule *css_face(const struct sheet *s, int i,
 struct motions;
 struct kept;
 void css_kept_free(struct kept *k);
-void css_style(struct doc *d, struct sheet *const *sheets, int n,
+/* Each sheet is for the page (its root is NULL) or for one shadow tree. */
+void css_style(struct doc *d, struct sheet *const *sheets,
+    const struct node *const *roots, int n,
     const struct surround *around, struct kept **keep, struct motions *moving,
     bool (*visited)(const char *url));
 /* The style of a box that no element stands for */

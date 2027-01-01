@@ -46,46 +46,39 @@ enum node_type {
 	/* Only with scripts */
 	NODE_COMMENT, NODE_FRAGMENT,
 };
-enum { SPACE_HTML, SPACE_SVG, SPACE_MATH };
+/* What's over the page */
+enum { OVER_POPOVER = 1, OVER_MODAL };
+enum { SPACE_HTML, SPACE_SVG, SPACE_MATH, SPACE_OTHER };
 
 struct node {
 	enum node_type type;
 	enum tag tag;
 	const char *name;		/* interned */
-	struct attr *attrs;
-	int nattrs;
 	const char *id;			/* interned, or NULL */
 	const char **classes;		/* interned */
-	int nclasses;
-	const char *text;		/* of texts, comments and <svg> */
-	size_t text_len;
-	struct node *parent, *first, *last, *next, *prev;
+	struct attr *attrs;
+	int nclasses, nattrs;
+	struct node *parent, *first, *next;
+	/* A tree shown instead of what's in it */
+	struct node *shadow;
+	/* What's in the host itself goes into <slot>s of the shadow tree: where
+	 * it is now, the next one in there, and for a slot its first one. Only
+	 * between slots_fill() and slots_clear() */
+	struct node *slot, *slotted, *slot_next;
 	struct style *style, *before, *after;
 	/* When its style was looked at the last time, and when it was made. 0:
 	 * it doesn't fit any more. The hash is of what it's made from. */
 	uint32_t styled, remade;
 	uint64_t made_from;
-	bool dark;			/* the color scheme, from here on */
-	struct box *box;		/* its first one */
-	struct node *form;		/* that a field belongs to */
-	/* What the user did */
-	struct field *field;
-	float scroll_x, scroll_y;	/* what's in it */
-	bool open;			/* <details> */
-	/* For pictures */
-	struct picture *pic;
-	const char *pic_url;		/* asked for */
-	bool pic_failed;
-	const char *pic_other;		/* the file its parts are in */
-	const char *pic_said;		/* its colors, from the style */
-	bool pic_own;			/* the picture is an <svg> here */
 	int index;			/* its place among elements around it */
-	/* For scripts */
-	void *js;			/* what they see of it */
-	struct node *inside;		/* of a <template> */
-	struct node *shadow, *host;	/* a tree shown instead of what's in
-					 * it, and back from there */
+	/* It's shown over all of the page: the later, the higher. */
+	unsigned over;
 	uint8_t space;			/* SPACE_SVG and so on */
+	uint8_t over_kind;		/* OVER_POPOVER and so on */
+	bool dark;			/* the color scheme, from here on */
+	bool open;			/* <details> */
+	bool pic_failed;
+	bool pic_own;			/* the picture is an <svg> here */
 	bool own_attrs;			/* no other has the same list */
 	bool counted;			/* the index of what's in it is right */
 	bool ran;			/* a <script> that has begun */
@@ -95,6 +88,28 @@ struct node {
 	bool moves;			/* it has transitions or animations */
 	bool picked, listed;		/* an <option>: chosen; its <select>
 					 * knows it */
+	struct box *box;		/* its first one */
+	struct node *last, *prev;
+	const char *text;		/* of texts, comments and <svg> */
+	size_t text_len;
+	struct node *host;		/* back from the shadow tree */
+	struct style *backdrop;		/* of what's behind what's over the
+					 * page */
+	struct node *form;		/* that a field belongs to */
+	/* What the user did */
+	struct field *field;
+	float scroll_x, scroll_y;	/* what's in it */
+	/* For pictures */
+	struct picture *pic;
+	const char *pic_url;		/* asked for */
+	const char *pic_other;		/* the file its parts are in */
+	const char *pic_said;		/* its colors, from the style */
+	/* For scripts */
+	void *js;			/* what they see of it */
+	struct node *inside;		/* of a <template> */
+	struct node *added;		/* style sheets that scripts have
+					 * added to this tree */
+	const char *space_name;		/* of another one, or NULL */
 };
 
 struct doc {
@@ -107,6 +122,10 @@ struct doc {
 	bool tight;			/* no room for letters below pictures */
 	bool scripts;			/* they'll run: keep all of it */
 	int nodes;
+	int shadows;			/* how many there have been */
+	unsigned overs;
+	struct node **slots;		/* that have something in them */
+	int nslots, slots_room;
 };
 
 /* The text has to be UTF-8, and stay for as long as the document does. */
@@ -131,6 +150,25 @@ const char *node_attr(const struct node *n, const char *name);	/* or NULL */
 struct node *node_next(const struct node *n, const struct node *within);
 struct node *node_after(const struct node *n, const struct node *within);
 					/* the next that isn't inside of n */
+/* The same, but into shadow trees, too */
+struct node *node_next_all(const struct node *n, const struct node *within);
+/* The same as it's shown: shadow trees in place of what's in their hosts, and
+ * that in its slots */
+struct node *flat_next(const struct node *n, const struct node *within);
+struct node *flat_up(const struct node *n);
+static inline struct node *
+flat_first(const struct node *n)
+{
+	return n->shadow != NULL ? n->shadow->first : n->slotted != NULL ?
+	    n->slotted : n->first;
+}
+static inline struct node *
+flat_beside(const struct node *n)
+{
+	return n->slot != NULL ? n->slot_next : n->next;
+}
+void slots_fill(struct doc *d);
+void slots_clear(struct doc *d);	/* before the tree changes */
 struct node *node_find(struct node *within, enum tag tag);
 struct node *node_up(struct node *n, enum tag tag);	/* n or one around it */
 void node_text(const struct node *n, struct buf *out);

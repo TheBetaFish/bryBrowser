@@ -217,28 +217,34 @@ struct changes {			/* what a hook has to hear of */
 	struct js_arr *in, *out;
 };
 
+/* What's new in the page, and who has to hear of it */
+struct news {
+	struct js_arr *all, *scripts, *films;
+};
+
 static void
-came(struct world *w, struct node *top)
+came_note(js *J, struct js_arr **to, struct world *w, struct node *n)
+{
+	if (*to == NULL)
+		*to = js_arr_new(J, 0);
+	js_push(J, *to, dom_wrap(w, n));
+}
+
+static void
+came_in(struct world *w, struct node *top, struct news *s)
 {
 	struct node *n;
 	js *J = w->J;
-	struct js_arr *all = NULL, *scripts = NULL, *films = NULL;
-	uint32_t i;
 
-	if (!dom_connected(w, top))
-		return;
-	if (top->space == SPACE_SVG && top->tag != TAG_svg)
-		svg_touch(w, top);
+	if (top->type == NODE_FRAGMENT && top->added != NULL)
+		came_in(w, top->added, s);
 	for (n = top; n != NULL; n = node_next(n, top)) {
 		if (n->type != NODE_ELEMENT)
 			continue;
 		switch (n->tag) {
 		case TAG_script:
-			if (!n->ran && n->space == SPACE_HTML) {
-				if (scripts == NULL)
-					scripts = js_arr_new(J, 0);
-				js_push(J, scripts, dom_wrap(w, n));
-			}
+			if (!n->ran && n->space == SPACE_HTML)
+				came_note(J, &s->scripts, w, n);
 			break;
 		case TAG_link: case TAG_style:
 			page_sheet(w->p, n);
@@ -250,11 +256,8 @@ came(struct world *w, struct node *top)
 			inner_node(w->p, n);
 			break;
 		case TAG_video: case TAG_audio: case TAG_source:
-			if (n->space != SPACE_HTML)
-				break;
-			if (films == NULL)
-				films = js_arr_new(J, 0);
-			js_push(J, films, dom_wrap(w, n));
+			if (n->space == SPACE_HTML)
+				came_note(J, &s->films, w, n);
 			break;
 		case TAG_OTHER:
 			if (w->customs && strchr(n->name, '-') != NULL)
@@ -263,21 +266,34 @@ came(struct world *w, struct node *top)
 		default:
 			break;
 		}
-		if (n->custom || n->shadow != NULL) {
-			if (all == NULL)
-				all = js_arr_new(J, 0);
-			js_push(J, all, dom_wrap(w, n));
-		}
+		if (n->custom || n->shadow != NULL)
+			came_note(J, &s->all, w, n);
+		if (n->shadow != NULL)
+			came_in(w, n->shadow, s);
 	}
-	if (all != NULL) {
-		jsv v = js_from_obj(all);
+}
+
+static void
+came(struct world *w, struct node *top)
+{
+	struct node *n;
+	struct news s = { 0 };
+	uint32_t i;
+
+	if (!dom_connected(w, top))
+		return;
+	if (top->space == SPACE_SVG && top->tag != TAG_svg)
+		svg_touch(w, top);
+	came_in(w, top, &s);
+	if (s.all != NULL) {
+		jsv v = js_from_obj(s.all);
 
 		world_hook(w, HOOK_connected, 1, &v);
 	}
-	for (i = 0; films != NULL && i < films->n; i++)
-		filmed(w, dom_node(J, films->v[i]), NULL, NULL);
-	for (i = 0; scripts != NULL && i < scripts->n; i++) {
-		n = dom_node(J, scripts->v[i]);
+	for (i = 0; s.films != NULL && i < s.films->n; i++)
+		filmed(w, dom_node(w->J, s.films->v[i]), NULL, NULL);
+	for (i = 0; s.scripts != NULL && i < s.scripts->n; i++) {
+		n = dom_node(w->J, s.scripts->v[i]);
 		if (dom_connected(w, n))
 			world_script(w, n, false);
 	}
@@ -292,11 +308,14 @@ gone(struct world *w, struct node *top, bool was_there)
 
 	if (!was_there)
 		return;
+	if (top->type == NODE_FRAGMENT && top->added != NULL)
+		gone(w, top->added, true);
 	for (n = top; n != NULL; n = node_next(n, top)) {
-		n->style = n->before = n->after = NULL;
+		n->style = n->before = n->after = n->backdrop = NULL;
 		n->box = NULL;
 		if (n->type != NODE_ELEMENT)
 			continue;
+		n->over = n->over_kind = 0;
 		n->hovered = n->pressed = false;
 		page_gone(w->p, n);
 		if ((n->tag == TAG_video || n->tag == TAG_audio) && n->space ==
@@ -371,6 +390,7 @@ take_out(struct world *w, struct node *n)
 		return;
 	there = dom_connected(w, n);
 	choose_out(w->p, n);
+	slots_clear(w->d);
 	node_take(n);
 	gone(w, n, there);
 	inside_changed(w, from);
@@ -412,6 +432,7 @@ put_in(struct world *w, struct node *to, struct node *n, struct node *before)
 		if (n->first == NULL)
 			return;
 		all = js_arr_new(J, 0);
+		slots_clear(w->d);
 		prev = before != NULL ? before->prev : to->last;
 		while (n->first != NULL) {
 			struct node *m = n->first;
@@ -464,6 +485,7 @@ empty(struct world *w, struct node *n)
 		if (out != NULL)
 			js_push(J, out, dom_wrap(w, k));
 		choose_out(w->p, k);
+		slots_clear(w->d);
 		node_take(k);
 		gone(w, k, there);
 	}
@@ -875,7 +897,8 @@ list_wants(const struct list *l, const struct node *n)
 
 	switch (l->kind) {
 	case LIST_TAG:
-		return l->nnames == 0 || n->name == l->names[0];
+		return l->nnames == 0 || n->name == l->names[n->space ==
+		    SPACE_HTML ? 0 : 1];
 	case LIST_CLASS:
 		for (i = 0; i < l->nnames; i++) {
 			for (k = 0; k < n->nclasses; k++)
@@ -1142,9 +1165,16 @@ FN(by_tag)
 	SELF;
 	size_t len;
 	const char *s = js_utf8(J, js_to_str(J, ARG(0)), &len);
+	struct list *l;
+	jsv r = list_make(w, LIST_TAG, e, NULL);
 
-	return list_make(w, LIST_TAG, e, strcmp(s, "*") == 0 ? NULL :
-	    intern_lower(s, len));
+	if (strcmp(s, "*") != 0) {
+		l = ((struct js_host *)js_obj(r))->p;
+		l->names[0] = intern_lower(s, len);
+		l->names[1] = intern(s, len);
+		l->nnames = 2;
+	}
+	return r;
 }
 
 FN(by_class)
@@ -1357,7 +1387,10 @@ FN(el_local)
 {
 	SELF;
 	UNUSED;
-	return js_atom_text(J, e->name, strlen(e->name));
+	const char *s = e->space == SPACE_OTHER ? strchr(e->name, ':') : NULL;
+
+	s = s != NULL ? s + 1 : e->name;
+	return js_atom_text(J, s, strlen(s));
 }
 
 FN(el_get)
@@ -1495,6 +1528,9 @@ FN(el_space)
 
 	SELF;
 	UNUSED;
+	if (e->space == SPACE_OTHER)
+		return e->space_name != NULL ? js_text(J, e->space_name) :
+		    JS_NULL;
 	return js_text(J, names[e->space]);
 }
 
@@ -1538,16 +1574,21 @@ FN(doc_element_ns)
 	const char *ns = js_is_none(ARG(0)) ? "" : js_utf8(J, js_to_str(J,
 	    ARG(0)), NULL);
 	int space = strstr(ns, "svg") != NULL ? SPACE_SVG : strstr(ns,
-	    "MathML") != NULL ? SPACE_MATH : SPACE_HTML;
+	    "MathML") != NULL ? SPACE_MATH : strstr(ns, "xhtml") != NULL ?
+	    SPACE_HTML : SPACE_OTHER;
 	const char *name = name_arg(J, ARG(1)), *colon = strchr(name, ':');
+	struct node *el;
 
 	(void)self;
 	if (*name == '\0' || strpbrk(name, " \t\n\f\r/><=\"'") != NULL)
 		dom_fail(w, "InvalidCharacterError", "That's not a valid "
 		    "name.");
-	if (colon != NULL && space != SPACE_HTML)
+	if (colon != NULL && space != SPACE_OTHER)
 		name = intern(colon + 1, strlen(colon + 1));
-	return created(w, node_element(w->d, name, space));
+	el = node_element(w->d, name, space);
+	if (space == SPACE_OTHER && *ns != '\0')
+		el->space_name = intern(ns, strlen(ns));
+	return created(w, el);
 }
 
 FN(doc_text)
@@ -1578,6 +1619,10 @@ FN(doc_part)
 	for (k = e->first; k != NULL; k = k->next)
 		if (k->tag == TAG_html)
 			break;
+	if (k == NULL && J->callee->magic == TAG_html)
+		for (k = e->first; k != NULL && k->type != NODE_ELEMENT; k =
+		    k->next)
+			;
 	if (J->callee->magic != TAG_html && k != NULL)
 		for (k = k->first; k != NULL; k = k->next)
 			if ((int)k->tag == J->callee->magic)
@@ -1934,7 +1979,8 @@ looks_value(js *J, struct js_host *h, const char *name)
 	in_time(w->p);
 	page_flush(w->p, false);
 	st = h->v == JS_UNDEF ? page_style(w->p, e) : js_same_text(J, h->v,
-	    js_text(J, "before")) ? e->before : e->after;
+	    js_text(J, "before")) ? e->before : js_same_text(J, h->v,
+	    js_text(J, "backdrop")) ? e->backdrop : e->after;
 	zoom = w->p->zoom;
 	if (st == NULL)
 		return js_text(J, "");
@@ -2376,7 +2422,7 @@ FN(fn_at)
 	    (float)js_to_num(J, ARG(1)) * w->p->zoom);
 	e = t != NULL ? t->box->node : w->d->html;
 	while (e != NULL && e->type != NODE_ELEMENT)
-		e = e->parent;
+		e = flat_up(e);
 	if (e != NULL && e->tag == TAG_html) {
 		/* There may be nothing to see of the body. */
 		struct node *k = e->first;
@@ -2637,6 +2683,14 @@ FN(fn_page)
 	return dom_wrap(w, r);
 }
 
+/* spent(script): it doesn't run, wherever it's put */
+FN(fn_spent)
+{
+	(void)self;
+	want_node(J, ARG(0))->ran = true;
+	return JS_UNDEF;
+}
+
 FN(fn_inside)
 {
 	W;
@@ -2658,9 +2712,56 @@ FN(fn_shadow)
 	if (e->shadow == NULL && js_truth(J, ARG(1))) {
 		e->shadow = node_new(w->d, NODE_FRAGMENT);
 		e->shadow->host = e;
+		w->d->shadows++;
 		dom_changed(w);
 	}
 	return dom_wrap(w, e->shadow);
+}
+
+/* shadows(): the trees that the page itself came with */
+FN(fn_shadows)
+{
+	W;
+	struct js_arr *r = js_arr_new(J, 0);
+	struct node *k;
+
+	UNUSED;
+	(void)self;
+	for (k = w->d->root; k != NULL; k = node_next_all(k, NULL))
+		if (k->type == NODE_FRAGMENT && k->name != NULL) {
+			js_push(J, r, dom_wrap(w, k));
+			js_push(J, r, js_text(J, k->name));
+		}
+	return js_from_obj(r);
+}
+
+/* over(element, kind): it's shown over all of the page, or isn't (0) */
+FN(fn_over)
+{
+	W;
+	struct node *e = want_node(J, ARG(0));
+
+	(void)self;
+	e->over_kind = (uint8_t)js_to_num(J, ARG(1));
+	e->over = e->over_kind != 0 ? ++w->d->overs : 0;
+	dom_changed(w);
+	return JS_UNDEF;
+}
+
+/* holder(document or shadow root): where sheets go that scripts add to it */
+FN(fn_holder)
+{
+	W;
+	struct node *e = want_node(J, ARG(0));
+
+	(void)self;
+	if (e->type == NODE_ELEMENT)
+		return JS_NULL;
+	if (e->added == NULL) {
+		e->added = node_new(w->d, NODE_FRAGMENT);
+		e->added->host = e;
+	}
+	return dom_wrap(w, e->added);
 }
 
 /* The CSS of the fonts that scripts brought */
@@ -2975,8 +3076,11 @@ dom_install(struct world *w, struct js_obj *to)
 		{ "formData", fn_form_data, 2, 0, 0 },
 		{ "names", fn_names, 1, 0, 0 },
 		{ "part", fn_part, 3, 0, 0 }, { "page", fn_page, 1, 0, 0 },
+		{ "spent", fn_spent, 1, 0, 0 },
 		{ "inside", fn_inside, 1, 0, 0 },
 		{ "shadow", fn_shadow, 2, 0, 0 }, { "faces", fn_faces, 1, 0, 0 },
+		{ "holder", fn_holder, 1, 0, 0 }, { "over", fn_over, 2, 0, 0 },
+		{ "shadows", fn_shadows, 0, 0, 0 },
 		{ "letters", fn_letters, 0, 0, 0 },
 		{ "host", fn_host, 1, 0, 0 }, { "write", fn_write, 1, 0, 0 },
 		{ "proto", fn_proto, 2, 0, 0 },

@@ -4,6 +4,7 @@
 #include "choose.h"
 #include "inner.h"
 
+#include <limits.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -200,7 +201,7 @@ doc_drop(struct page *p)
 	p->nwaits = p->waits_room = 0;
 	p->doc_id++;
 	for (n = p->doc != NULL ? p->doc->root : NULL; n != NULL; n =
-	    node_next(n, NULL)) {
+	    node_next_all(n, NULL)) {
 		field_free(n);
 		if (n->pic_own)
 			picture_free(n->pic);
@@ -296,7 +297,7 @@ slot_fill(struct page *p, int i, const char *text, size_t len,
 	p->slot[i].sheet = css_parse(text, len, base, p->slot[i].media);
 	p->need_style = true;
 	n = css_imports(p->slot[i].sheet);
-	for (k = 0; k < n && p->slot[i].deep < 6 && p->nslots < 500; k++) {
+	for (k = 0; k < n && p->slot[i].deep < 6 && p->nslots < 4000; k++) {
 		const char *media, *link = css_import(p->slot[i].sheet, k,
 		    &media);
 		char *url = url_join(base, link);
@@ -753,7 +754,7 @@ link_in(struct page *p, struct node *n)
 		}
 		return;
 	}
-	if (!sheet || other || p->nslots >= 400)
+	if (!sheet || other || p->nslots >= 3000)
 		return;
 	url = url_join(p->doc->base, t);
 	v = node_attr(n, "media");
@@ -779,7 +780,7 @@ style_in(struct page *p, struct node *n)
 	struct buf css = { 0 };
 	int s;
 
-	if (p->nslots >= 400)
+	if (p->nslots >= 3000)
 		return;
 	buf_add(&css, "", 0);
 	node_text(n, &css);
@@ -797,7 +798,7 @@ needs_scripts(struct doc *d)
 	size_t letters = 0;
 	int scripts = 0, others = 0;
 
-	for (n = d->root; n != NULL; n = node_next(n, NULL)) {
+	for (n = d->root; n != NULL; n = node_next_all(n, NULL)) {
 		if (n->tag == TAG_script)
 			scripts++;
 		else if (n->tag == TAG_img || n->tag == TAG_input || n->tag ==
@@ -865,7 +866,7 @@ doc_set(struct page *p, char *text, size_t len, bool plain)
 	p->x = p->y = 0;
 	if ((t = p->doc->title) != NULL && *t != '\0')
 		p->title = xstrdup(t);
-	for (n = p->doc->root; n != NULL; n = node_next(n, NULL)) {
+	for (n = p->doc->root; n != NULL; n = node_next_all(n, NULL)) {
 		if (n->type != NODE_ELEMENT)
 			continue;
 		switch (n->tag) {
@@ -1208,8 +1209,8 @@ got_entry(struct entry *e, struct request *r, struct page *p)
 					    e->base);
 			if (p->world != NULL)
 				world_entry(p->world, e);
-			for (d = p->doc->root; d != NULL; d = node_next(d,
-			    NULL))
+			for (d = p->doc->root; d != NULL; d =
+			    node_next_all(d, NULL))
 				if (d->pic_other != NULL && strcmp(
 				    d->pic_other, e->url) == 0 && d->style !=
 				    NULL) {
@@ -1219,7 +1220,7 @@ got_entry(struct entry *e, struct request *r, struct page *p)
 			return;
 		}
 		p->need_draw = true;
-		for (d = p->doc->root; d != NULL; d = node_next(d, NULL)) {
+		for (d = p->doc->root; d != NULL; d = node_next_all(d, NULL)) {
 			const struct style *st = d->style;
 			const char *alt;
 
@@ -1255,46 +1256,75 @@ page_got(struct request *r, struct page *p, bool more)
 
 /* ---- Style and layout ---- */
 
-/* Where the sheets are in the page now */
-static void
-sheets_sort(struct page *p)
+static int
+by_order(const void *a, const void *b)
 {
-	struct node *n;
-	int i, k = 0;
+	const struct slot *const *x = a, *const *y = b;
 
-	for (i = 0; i < p->nslots; i++)
-		p->slot[i].order = i;
-	for (n = p->doc->root; n != NULL && p->world != NULL; n = node_next(n,
-	    NULL))
-		if (n->tag == TAG_style || n->tag == TAG_link)
-			for (i = 0; i < p->nslots; i++)
-				if (p->slot[i].node == n && p->slot[i].parent
-				    == -1)
-					p->slot[i].order = k++;
+	return (*x)->order < (*y)->order ? -1 : (*x)->order > (*y)->order;
+}
+
+/* The tree that this sheet is for: a shadow tree, or NULL for the page */
+static const struct node *
+sheet_root(const struct node *n)
+{
+	while (n != NULL && n->parent != NULL)
+		n = n->parent;
+	/* Those that scripts have added have a place of their own. */
+	if (n != NULL && n->host != NULL && n->host->type != NODE_ELEMENT)
+		n = n->host;
+	return n != NULL && n->type == NODE_FRAGMENT ? n : NULL;
 }
 
 static void
-sheets_in_order(const struct page *p, int parent, struct sheet **out, int *n)
+sheet_out(const struct page *p, int i, const struct node *root,
+    struct sheet **out, const struct node **roots, int *n)
 {
-	int i, k;
+	int k;
 
-	if (parent == -1) {
-		for (k = 0; k < p->nslots; k++)
-			for (i = 0; i < p->nslots; i++)
-				if (p->slot[i].parent == -1 &&
-				    p->slot[i].order == k) {
-					sheets_in_order(p, i, out, n);
-					if (p->slot[i].sheet != NULL)
-						out[(*n)++] = p->slot[i].sheet;
-				}
+	if (p->slot[i].sheet == NULL)
 		return;
-	}
+	for (k = 0; css_imports(p->slot[i].sheet) > 0 && k < p->nslots; k++)
+		if (p->slot[k].parent == i)
+			sheet_out(p, k, root, out, roots, n);
+	if (roots != NULL)
+		roots[*n] = root;
+	out[(*n)++] = p->slot[i].sheet;
+}
+
+/* All sheets as they are in the page now, and what each one is for */
+static void
+sheets_all(struct page *p, struct sheet **out, const struct node **roots,
+    int *count)
+{
+	struct slot **all = xmalloc(sizeof(*all) * (size_t)(p->nslots + 1));
+	struct node *n, *next;
+	int i, k = 0, at = 0, added = INT_MAX / 2;
+
 	for (i = 0; i < p->nslots; i++)
-		if (p->slot[i].parent == parent) {
-			sheets_in_order(p, i, out, n);
-			if (p->slot[i].sheet != NULL)
-				out[(*n)++] = p->slot[i].sheet;
+		if (p->slot[i].parent == -1) {
+			p->slot[i].order = i;
+			all[k++] = &p->slot[i];
 		}
+	for (n = p->doc->root; n != NULL && p->world != NULL && k > 1; n =
+	    node_next_all(n, NULL)) {
+		/* What scripts have added to this tree comes after the rest. */
+		if (n->type != NODE_ELEMENT && n->added != NULL)
+			for (next = n->added->first; next != NULL; next =
+			    next->next)
+				for (i = 0; i < k; i++)
+					if (all[i]->node == next)
+						all[i]->order = added++;
+		if (n->tag == TAG_style || n->tag == TAG_link)
+			for (i = 0; i < k; i++)
+				if (all[i]->node == n)
+					all[i]->order = at++;
+	}
+	qsort(all, (size_t)k, sizeof(struct slot *), by_order);
+	for (i = 0; i < k; i++)
+		sheet_out(p, (int)(all[i] - p->slot), sheet_root(all[i]->node),
+		    out, roots, count);
+	free(all);
 }
 
 static void
@@ -1318,6 +1348,8 @@ static void
 style(struct page *p)
 {
 	struct sheet **s = xmalloc(sizeof(*s) * (size_t)(p->nslots + 3));
+	const struct node **roots = xcalloc((size_t)p->nslots + 3,
+	    sizeof(*roots));
 	static struct sheet *no_ads;
 	struct node *n;
 	int k = 0;
@@ -1327,8 +1359,7 @@ style(struct page *p)
 	if (p->moves == NULL)
 		p->moves = motions_new();
 	motions_time(p->moves, now_ms());
-	sheets_sort(p);
-	sheets_in_order(p, -1, s, &k);
+	sheets_all(p, s, roots, &k);
 	p->around = (struct surround){ p->wide, p->h, p->zoom, about.dark,
 	    about.print };
 	if (p->letters == NULL)
@@ -1344,10 +1375,12 @@ style(struct page *p)
 		s[k++] = no_ads;
 	}
 	typecase_rules(p->letters, s, k, &p->around);
-	css_style(p->doc, s, k, &p->around, &p->styles, p->moves, page_was);
+	css_style(p->doc, s, roots, k, &p->around, &p->styles, p->moves,
+	    page_was);
 	p->dark = css_dark(p->doc);
 	free(s);
-	for (n = p->doc->root; n != NULL; n = node_next(n, NULL)) {
+	free(roots);
+	for (n = p->doc->root; n != NULL; n = flat_next(n, NULL)) {
 		/* A picture in the page is colored by its style sheets. */
 		if (n->tag == TAG_svg && n->pic_own && n->style != NULL &&
 		    n->style->display != W_none)
@@ -1357,6 +1390,7 @@ style(struct page *p)
 			continue;
 		background_want(p, n->style);
 		background_want(p, n->before);
+		background_want(p, n->backdrop);
 		background_want(p, n->after);
 	}
 }
@@ -1835,7 +1869,7 @@ page_link(const struct page *p, const struct node *n)
 {
 	const char *href;
 
-	for (; n != NULL; n = n->parent) {
+	for (; n != NULL; n = flat_up(n)) {
 		if (n->tag == TAG_embed)
 			href = node_attr(n, "src");
 		else if (n->tag == TAG_a || n->tag == TAG_area)
@@ -2330,12 +2364,13 @@ cares(struct page *p, const struct node *was, const struct node *is, char what)
 	const struct node *n, *other;
 	int k = 0, i, round;
 
-	sheets_in_order(p, -1, s, &k);
+	sheets_all(p, s, NULL, &k);
 	for (round = 0; round < 2; round++)
-		for (n = round == 0 ? was : is; n != NULL; n = n->parent) {
+		for (n = round == 0 ? was : is; n != NULL; n =
+		    flat_up(n)) {
 			/* Is it the same for this one as before? */
 			for (other = round == 0 ? is : was; other != NULL &&
-			    other != n; other = other->parent)
+			    other != n; other = flat_up(other))
 				;
 			if (other != NULL)
 				break;
@@ -2421,7 +2456,7 @@ page_wishes(struct page *p)
 static void
 mark_up(struct node *n, bool on, bool press)
 {
-	for (; n != NULL; n = n->parent != NULL ? n->parent : n->host) {
+	for (; n != NULL; n = flat_up(n)) {
 		if (press)
 			n->pressed = on;
 		else

@@ -123,6 +123,7 @@ enum test_kind {
 	T_VISITED, T_CHECKED, T_DISABLED, T_ENABLED, T_OPEN, T_LANG, T_HOVER,
 	T_ACTIVE, T_FOCUS, T_FOCUS_WITHIN, T_REQUIRED, T_OPTIONAL, T_READ_ONLY,
 	T_READ_WRITE, T_EMPTY_FIELD, T_TARGET, T_FULL, T_ALWAYS, T_SCOPE, T_MIXED,
+	T_HOST, T_HOST_AROUND, T_POPOVER, T_MODAL,
 };
 
 struct test {
@@ -137,8 +138,12 @@ struct test {
 };
 
 struct part {			/* like li.new#first */
-	char how;		/* how it's related to the one after it */
+	char how;		/* how it's related to the one after it: one
+				 * of " >+~", or '/' in that slot, '|' a part
+				 * of what that one is the host of */
 	const char *tag, *id;
+	const char *tag_is;		/* as it's written, if that's not in
+					 * lower case */
 	const char *classes[8];
 	int nclasses;
 	struct test *tests;
@@ -149,6 +154,7 @@ struct selector {
 	int n;
 	uint32_t weight;
 	char pseudo;		/* 0, 'b' before, 'a' after, 'x' others */
+	char way;		/* '/' ::slotted(), '|' ::part(), or 0 */
 };
 
 struct rule {
@@ -195,11 +201,23 @@ struct sheet {
 	int nfaces;
 	uint64_t id;
 	bool odd;		/* there was a selector that makes no sense */
-	bool tests_seen[T_MIXED + 1];	/* some selector has it */
+	bool tests_seen[T_MODAL + 1];	/* some selector has it */
 };
 
 static struct selector *selectors_read(struct sheet *s, const char *p,
     const char *end, int *count, int depth);
+
+static uint32_t
+heaviest(const struct test *t)
+{
+	uint32_t most = 0;
+	int i;
+
+	for (i = 0; i < t->n; i++)
+		if (t->list[i].weight > most)
+			most = t->list[i].weight;
+	return most;
+}
 
 static void
 nth_read(const char *p, const char *end, struct test *t)
@@ -235,7 +253,7 @@ nth_read(const char *p, const char *end, struct test *t)
 /* After a colon. Adds to the weight what it's worth. */
 static const char *
 pseudo_read(struct sheet *s, const char *p, const char *end,
-    struct selector *sel, struct part *part, int depth)
+    struct selector *sel, struct part *part, struct part *next, int depth)
 {
 	static const struct { const char *name; enum test_kind kind; int a, b; }
 	    simple[] = {
@@ -271,9 +289,9 @@ pseudo_read(struct sheet *s, const char *p, const char *end,
 		{ "user-invalid", T_NEVER, 0, 0 },
 		{ "in-range", T_NEVER, 0, 0 },
 		{ "out-of-range", T_NEVER, 0, 0 },
-		{ "default", T_NEVER, 0, 0 }, { "host", T_NEVER, 0, 0 },
-		{ "modal", T_NEVER, 0, 0 },
-		{ "popover-open", T_NEVER, 0, 0 },
+		{ "default", T_NEVER, 0, 0 },
+		{ "modal", T_MODAL, 0, 0 },
+		{ "popover-open", T_POPOVER, 0, 0 },
 		{ "autofill", T_NEVER, 0, 0 },
 		{ "playing", T_NEVER, 0, 0 }, { "paused", T_NEVER, 0, 0 },
 	};
@@ -297,6 +315,44 @@ pseudo_read(struct sheet *s, const char *p, const char *end,
 	if (strcmp(name, "before") == 0 || strcmp(name, "after") == 0) {
 		sel->pseudo = name[0];
 		sel->weight++;
+		return p;
+	}
+	if (element && strcmp(name, "backdrop") == 0) {
+		sel->pseudo = 'd';
+		sel->weight++;
+		return p;
+	}
+	if (element && arg != NULL && sel->way == 0 && depth == 0 &&
+	    (strcmp(name, "slotted") == 0 || strcmp(name, "part") == 0)) {
+		/* It's about another element, which is related to this one. */
+		sel->way = name[0] == 's' ? '/' : '|';
+		sel->weight++;
+		memset(next, 0, sizeof(*next));
+		next->how = sel->way;
+		if (sel->way == '/') {
+			t = arena_get(&s->arena, sizeof(*t));
+			t->kind = T_IS;
+			t->list = selectors_read(s, arg, arg_end, &t->n, depth +
+			    1);
+			sel->weight += heaviest(t);
+			next->tests = t;
+		}
+		while (sel->way == '|' && (arg = blanks(arg, arg_end)) <
+		    arg_end) {
+			const char *word = name_read(&arg, arg_end, false);
+
+			if (word == NULL) {
+				s->odd = true;
+				break;
+			}
+			t = arena_get(&s->arena, sizeof(*t));
+			t->kind = T_ATTR;
+			t->name = intern("part", 4);
+			t->value = word;
+			t->op = '~';
+			t->next = next->tests;
+			next->tests = t;
+		}
 		return p;
 	}
 	if (element || strcmp(name, "first-line") == 0 ||
@@ -328,6 +384,19 @@ pseudo_read(struct sheet *s, const char *p, const char *end,
 			t->b = simple[i].b;
 			return p;
 		}
+	if (strcmp(name, "host") == 0 || (strcmp(name, "host-context") == 0 &&
+	    arg != NULL)) {
+		t->kind = name[4] == '\0' ? T_HOST : T_HOST_AROUND;
+		s->tests_seen[t->kind] = true;
+		if (arg != NULL) {
+			t->list = selectors_read(s, arg, arg_end, &t->n, depth +
+			    1);
+			sel->weight += heaviest(t);
+			if (t->n == 0)
+				t->kind = T_NEVER;
+		}
+		return p;
+	}
 	if (arg == NULL) {
 		s->odd = s->odd || name[0] != '-';
 		return p;
@@ -344,24 +413,18 @@ pseudo_read(struct sheet *s, const char *p, const char *end,
 	} else if (strcmp(name, "not") == 0 || strcmp(name, "is") == 0 ||
 	    strcmp(name, "where") == 0 || strcmp(name, "has") == 0 ||
 	    strcmp(name, "matches") == 0 || strcmp(name, "-webkit-any") == 0) {
-		uint32_t most = 0;
-
 		t->list = selectors_read(s, arg, arg_end, &t->n, depth + 1);
 		t->kind = name[0] == 'n' ? T_NOT : name[0] == 'h' ? T_HAS :
 		    T_IS;
-		for (i = 0; i < t->n; i++)
-			if (t->list[i].weight > most)
-				most = t->list[i].weight;
 		sel->weight -= 1 << 8;
 		if (name[0] != 'w')
-			sel->weight += most;
+			sel->weight += heaviest(t);
 	} else if (strcmp(name, "lang") == 0) {
 		t->kind = T_LANG;
 		arg = blanks(arg, arg_end);
 		t->value = arena_text(&s->arena, arg,
 		    (size_t)(arg_end - arg));
-	} else if (strcmp(name, "dir") != 0 && strcmp(name, "host") != 0 &&
-	    strcmp(name, "state") != 0)
+	} else if (strcmp(name, "dir") != 0 && strcmp(name, "state") != 0)
 		s->odd = true;
 	return p;
 }
@@ -484,13 +547,28 @@ selectors_read(struct sheet *s, const char *p, const char *end, int *count,
 			} else if (*p == '[') {
 				p = attr_read(s, p + 1, comma, part);
 				sel->weight += 1 << 8;
-			} else if (*p == ':')
+			} else if (*p == ':') {
+				char way = sel->way;
+				struct part next;
+
 				p = pseudo_read(s, p + 1, comma, sel, part,
-				    depth);
+				    &next, depth);
+				if (sel->way != way) {
+					if (++k == COUNT(parts))
+						bad = true;
+					else
+						parts[k] = next;
+				}
+			}
 			else if (*p == '|')
 				p++;
 			else {
+				const char *q = p;
+
 				part->tag = name_read(&p, comma, true);
+				part->tag_is = name_read(&q, comma, false);
+				if (part->tag_is == part->tag)
+					part->tag_is = NULL;
 				sel->weight++;
 				bad = part->tag == NULL;
 			}
@@ -519,6 +597,9 @@ struct match {
 	bool (*visited)(const char *);
 	const struct doc *d;
 	const struct node *scope;
+	const struct node *host;	/* of the shadow tree whose sheet it
+					 * is, or NULL */
+	char way;
 };
 
 static bool fits(const struct match *m, const struct selector *sel, int i,
@@ -605,6 +686,43 @@ any_fits(const struct match *m, const struct test *t, const struct node *n)
 		if (t->list[i].pseudo == 0 && fits(m, &t->list[i], 0, n))
 			return true;
 	return false;
+}
+
+/* The same outside of the shadow tree */
+static bool
+host_fits(const struct match *m, const struct test *t, const struct node *n)
+{
+	struct match out = *m;
+
+	out.host = NULL;
+	return any_fits(&out, t, n);
+}
+
+/* To its own shadow tree, a host is nothing but :host. */
+static bool
+says_host(const struct part *p)
+{
+	const struct test *t;
+	int i;
+
+	for (t = p->tests; t != NULL; t = t->next) {
+		if (t->kind == T_HOST || t->kind == T_HOST_AROUND)
+			return true;
+		for (i = 0; t->kind == T_IS && i < t->n; i++)
+			if (says_host(&t->list[i].parts[0]))
+				return true;
+	}
+	return false;
+}
+
+static const struct node *
+up_from(const struct match *m, const struct node *n)
+{
+	const struct node *up = n != m->host ? n->parent : NULL;
+
+	if (up == NULL || up->type == NODE_ELEMENT)
+		return up;
+	return m->host != NULL && up->host == m->host ? m->host : NULL;
 }
 
 static bool
@@ -749,10 +867,21 @@ test_fits(const struct match *m, const struct test *t, const struct node *n)
 		    m->scope : n->tag == TAG_html;
 	case T_MIXED:
 		return false;
+	case T_HOST:
+		return m->host == n && (t->n == 0 || host_fits(m, t, n));
+	case T_HOST_AROUND:
+		for (k = m->host == n ? n : NULL; k != NULL; k = flat_up(k))
+			if (k->type == NODE_ELEMENT && host_fits(m, t, k))
+				return true;
+		return false;
 	case T_DISABLED:
 		return can_disable(n->tag) && node_attr(n, "disabled") != NULL;
 	case T_ENABLED:
 		return can_disable(n->tag) && node_attr(n, "disabled") == NULL;
+	case T_POPOVER:
+		return n->over_kind == OVER_POPOVER;
+	case T_MODAL:
+		return n->over_kind == OVER_MODAL;
 	case T_OPEN:
 		return n->open || node_attr(n, "open") != NULL;
 	case T_LANG:
@@ -771,8 +900,10 @@ part_fits(const struct match *m, const struct part *p, const struct node *n)
 	const struct test *t;
 	int i, k;
 
-	if ((p->tag != NULL && p->tag != n->name) ||
-	    (p->id != NULL && p->id != n->id))
+	if ((p->tag != NULL && p->tag != n->name && (p->tag_is == NULL ||
+	    n->space == SPACE_HTML || p->tag_is != n->name)) ||
+	    (p->id != NULL && p->id != n->id) || (n == m->host &&
+	    !says_host(p)))
 		return false;
 	for (i = 0; i < p->nclasses; i++) {
 		for (k = 0; k < n->nclasses; k++)
@@ -797,8 +928,18 @@ fits(const struct match *m, const struct selector *sel, int i,
 		return true;
 	switch (sel->parts[i].how) {
 	case '>':
-		return n->parent != NULL && n->parent->type == NODE_ELEMENT &&
-		    fits(m, sel, i + 1, n->parent);
+		n = up_from(m, n);
+		return n != NULL && fits(m, sel, i + 1, n);
+	case '/':
+		/* A slot can itself be in another one. */
+		for (n = n->slot; n != NULL; n = n->slot)
+			if (fits(m, sel, i + 1, n))
+				return true;
+		return false;
+	case '|':
+		while (n->parent != NULL)
+			n = n->parent;
+		return n->host != NULL && fits(m, sel, i + 1, n->host);
 	case '+':
 		n = before(n);
 		return n != NULL && fits(m, sel, i + 1, n);
@@ -808,7 +949,7 @@ fits(const struct match *m, const struct selector *sel, int i,
 				return true;
 		return false;
 	default:
-		while ((n = n->parent) != NULL && n->type == NODE_ELEMENT)
+		while ((n = up_from(m, n)) != NULL)
 			if (fits(m, sel, i + 1, n))
 				return true;
 		return false;
@@ -848,7 +989,7 @@ bool
 css_query_fits(const struct query *q, const struct doc *d,
     const struct node *n, const struct node *scope)
 {
-	struct match m = { NULL, d, scope };
+	struct match m = { .d = d, .scope = scope };
 	int i;
 
 	for (i = 0; i < q->n; i++)
@@ -1800,7 +1941,8 @@ is_around(const struct entry *e, const struct crowd *c)
 	return true;
 }
 
-static const char for_root[] = ":root", for_none[] = "";
+static const char for_root[] = ":root", for_none[] = "",
+    for_over[] = ":over";
 
 static const char *
 key_of(const struct part *p)
@@ -1816,9 +1958,11 @@ key_of(const struct part *p)
 		if (t->kind == T_ATTR)
 			return t->name;
 	for (t = p->tests; t != NULL; t = t->next)
-		if (t->kind == T_ROOT || t->kind == T_NEVER)
+		if (t->kind == T_POPOVER || t->kind == T_MODAL)
+			return for_over;
+		else if (t->kind == T_ROOT || t->kind == T_NEVER)
 			return t->kind == T_ROOT ? for_root : for_none;
-	if (p->tag != NULL)
+	if (p->tag != NULL && p->tag_is == NULL)
 		return p->tag;
 	for (t = p->tests; t != NULL; t = t->next)
 		if (t->kind == T_IS && t->n == 1 &&
@@ -1842,7 +1986,7 @@ finder_new(struct sheet *const *sheets, int nsheets,
 
 	for (i = 0; i < nsheets; i++)
 		total += sheets[i]->nrules;
-	for (f->size = 1024; f->size < total * 2; f->size *= 2)
+	for (f->size = 64; f->size < total * 2; f->size *= 2)
 		;
 	f->first = xcalloc((size_t)f->size, sizeof(*f->first));
 	for (i = 0; i < nsheets; i++) {
@@ -1867,7 +2011,7 @@ finder_new(struct sheet *const *sheets, int nsheets,
 					continue;
 				if (f->n == f->room) {
 					f->room = f->room > 0 ? f->room * 2 :
-					    1024;
+					    64;
 					f->e = xrealloc(f->e, sizeof(*f->e) *
 					    (size_t)f->room);
 				}
@@ -1876,7 +2020,8 @@ finder_new(struct sheet *const *sheets, int nsheets,
 				e->rule = r;
 				e->base = s->base;
 				e->order = f->n;
-				e->key = key_of(p);
+				e->key = e->sel->pseudo == 'd' ? for_over :
+				    key_of(p);
 				at = e->key == NULL ? &f->rest :
 				    &f->first[slot(f, e->key)];
 				e->next = *at;
@@ -1920,7 +2065,7 @@ look(const struct finder *f, const struct match *m, int at, const char *key,
 		const struct entry *e = &f->e[at - 1];
 
 		if (e->key == key && *count < room && is_around(e, around) &&
-		    fits(m, e->sel, 0, n)) {
+		    e->sel->way == m->way && fits(m, e->sel, 0, n)) {
 			struct found *r = &out[(*count)++];
 
 			r->decls = e->rule->decls;
@@ -1938,9 +2083,10 @@ look(const struct finder *f, const struct match *m, int at, const char *key,
 int
 finder_find(const struct finder *f, const struct doc *d,
     bool (*visited)(const char *), const struct crowd *around,
-    const struct node *n, struct found *out, int room)
+    const struct node *n, const struct node *host, char way,
+    struct found *out, int room)
 {
-	struct match m = { visited, d, NULL };
+	struct match m = { visited, d, NULL, host, way };
 	int count = 0, i;
 
 	look(f, &m, f->rest, NULL, around, n, out, &count, room);
@@ -1954,6 +2100,9 @@ finder_find(const struct finder *f, const struct doc *d,
 		    &count, room);
 	if (n->parent == NULL || n->parent->type != NODE_ELEMENT)
 		look(f, &m, f->first[slot(f, for_root)], for_root, around, n,
+		    out, &count, room);
+	if (n->over != 0)
+		look(f, &m, f->first[slot(f, for_over)], for_over, around, n,
 		    out, &count, room);
 	for (i = 0; i < n->nattrs; i++)
 		look(f, &m, f->first[slot(f, n->attrs[i].name)],
@@ -1999,7 +2148,8 @@ part_cares(const struct part *p, const struct node *n, enum test_kind kind)
 	}
 	if (t == NULL)
 		return false;
-	if ((p->tag != NULL && p->tag != n->name) ||
+	if ((p->tag != NULL && p->tag != n->name && (p->tag_is == NULL ||
+	    n->space == SPACE_HTML || p->tag_is != n->name)) ||
 	    (p->id != NULL && p->id != n->id))
 		return false;
 	for (i = 0; i < p->nclasses; i++) {

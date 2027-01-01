@@ -2791,7 +2791,7 @@ paint(struct image *im, struct sight *s)
 		if (t->kind != ITEM_TEXT || t->group != 0)
 			continue;
 		while (n != NULL && n != s->focus)
-			n = n->parent;
+			n = flat_up(n);
 		if (n != NULL)
 			fill(im, t->x + ox, t->y + oy + t->h - 2, t->w, 2,
 			    s->accent);

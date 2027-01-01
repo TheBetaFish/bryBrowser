@@ -1,0 +1,60 @@
+<!doctype html><!-- SPDX-License-Identifier: 0BSD -->
+<title>Shadow trees</title>
+<style>
+body{margin:0;font:16px/20px sans-serif;width:600px}
+p{margin:0;color:rgb(1,2,3)} .in{width:99px}
+x-card{--tone:rgb(0,0,200)}
+x-card.big{width:400px} x-card::part(title){color:rgb(0,150,0)}
+</style>
+<x-card id=a><span id=s1 slot=title>Title</span><p id=s2>Body</p>loose<b id=s3 slot=none>lost</b></x-card>
+<x-card id=b class=big></x-card>
+<div id=c>light</div>
+<div id=d><i id=d1 class=q>one</i><i id=d2>two</i></div>
+<pre id=o></pre>
+<script>
+const lines=[],say=(...a)=>lines.push(lines.length+1+" "+a.join(" "));
+const box=e=>{const r=e.getBoundingClientRect();return [r.x,r.y,r.width,r.height].map(Math.round).join()};
+const css=(e,k)=>getComputedStyle(e)[k];
+const roots=[];
+customElements.define('x-card',class extends HTMLElement{constructor(){super();const r=this.attachShadow({mode:'open'});roots.push(r);
+r.innerHTML=`<style>:host{display:block;border:3px solid rgb(9,9,9);padding:4px;width:300px}:host(.big){border-color:rgb(200,0,0);height:60px}
+p{color:rgb(7,7,7);height:30px} .head{background:var(--tone);height:24px} ::slotted(p){height:44px} .head ::slotted(span){display:block;width:50px;height:10px} ::slotted(*){font-weight:700}
+#x:hover{} :host > .foot{height:11px} div.foot::before{content:"f";display:block;height:5px}</style>
+<div class=head part="title main">H<slot name=title>no title</slot></div><p class=in>inner</p><slot id=rest><p id=fb>fallback</p></slot><div class=foot></div>`}});
+const [A,B]=roots,q=(r,s)=>r.querySelector(s);
+say('host',box(a),css(a,'borderTopWidth'),css(a,'borderTopColor'),css(a,'display'));
+say('big',box(b),css(b,'borderTopColor'));
+say('head',box(q(A,'.head')),css(q(A,'.head'),'backgroundColor'),css(q(A,'.head'),'color'));
+say('p in',box(q(A,'p')),css(q(A,'p'),'color'));
+say('slotted',box(s1),css(s1,'display'),css(s1,'fontWeight'),box(s2),css(s2,'color'),box(s3));
+say('fallback',box(q(A,'#fb')),box(q(B,'#fb')));
+say('foot',box(q(A,'.foot')),box(q(B,'.foot')));
+// plain hosts
+const C=c.attachShadow({mode:'closed'});C.append('only text');
+say('text',box(c));
+const D=d.attachShadow({mode:'open'});D.innerHTML='<u id=u1><slot></slot></u>';
+const sh=new CSSStyleSheet();sh.replaceSync('u{display:block;padding:5px}::slotted(.q){display:block;margin-left:10px}');D.adoptedStyleSheets=[sh];
+say('adopted',box(d),box(d1),box(d2),D.childNodes.length,document.styleSheets.length);
+sh.replaceSync('u{display:block;padding:9px}');say('replaced',box(d),box(d1));
+D.innerHTML='<u><slot></slot></u>';say('still there',box(d));
+D.adoptedStyleSheets=[];say('none',box(d));
+// moving between slots
+s2.slot='title';say('moved',box(s2),css(s2,'fontWeight'));s2.slot='';
+s3.slot='title';say('found',box(s3).split(',')[3]>0);const S3=s3;S3.remove();
+a.append(S3);S3.slot='none';say('lost',box(S3),css(S3,'display'));
+q(A,'#rest').remove();say('no slot',box(s2),box(a));
+// hits and events
+const at=el=>{const r=el.getBoundingClientRect();return [r.x+r.width/2,r.y+r.height/2]};
+const [x,y]=at(q(B,'.head'));
+say('at',document.elementFromPoint(x,y).id,B.elementFromPoint(x,y).className);
+const ev=[];for(const [n,t] of [['inner',q(B,'.head')],['host',b],['doc',document]])t.addEventListener('click',e=>ev.push(n+':'+(e.target.id||e.target.className)+':'+e.composedPath().length));
+q(B,'.head').dispatchEvent(new MouseEvent('click',{bubbles:true,composed:true}));
+say(ev.join(' '));ev.length=0;
+c.addEventListener('click',e=>ev.push(e.target.id+e.composedPath().length));const t=C.appendChild(document.createElement('em'));t.click();say('closed',ev.join());
+d.addEventListener('click',e=>ev.push('light '+e.target.id));ev.length=0;d1.click();say(ev.join());
+// nested
+const N=document.createElement('div');document.body.append(N);const n1=N.attachShadow({mode:'open'});n1.innerHTML='<style>div{height:20px;color:rgb(5,5,5)}</style><div id=w><section id=k><p>deep</p></section></div>';
+const k=n1.getElementById('k').attachShadow({mode:'open'});k.innerHTML='<style>:host-context(div){margin-left:13px} ::slotted(p){width:33px}</style><slot></slot>';
+say('nested',box(n1.getElementById('k')),box(n1.querySelector('p')),css(n1.querySelector('p'),'color'));
+o.textContent=lines.join('\n');
+</script>

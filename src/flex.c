@@ -332,6 +332,9 @@ flex_row(struct place *p, struct box *b, struct unit *v, int n, float w,
 		else {
 			u->least = lo - m;
 			v2 = box_size_w(u->b, s->width, w);
+			if (v2 >= 0 && u->b->kind != BOX_THING && u->b->kind !=
+			    BOX_TABLE)
+				box_inside(p, u->b, &u->least, &hi);
 			if (v2 >= 0)
 				u->least = fminf(u->least, v2);
 			if (s->overflow_x != W_visible)

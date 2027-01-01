@@ -64,9 +64,13 @@ void finder_free(struct finder *f);
 struct crowd { uint64_t bits[8]; };
 void crowd_add(struct crowd *c, const struct node *n);
 uint64_t sheet_id(const struct sheet *s);	/* no two have the same */
+/* Host: of the shadow tree that it's for, or NULL. Way: 0 for what's in that
+ * tree and the host itself, '/' for what's in its slots, or '|' for parts of
+ * shadow trees in there */
 int finder_find(const struct finder *f, const struct doc *d,
     bool (*visited)(const char *), const struct crowd *around,
-    const struct node *n, struct found *out, int room);
+    const struct node *n, const struct node *host, char way,
+    struct found *out, int room);
 
 const char *css_scan(const char *p, const char *end, const char *stop);
 struct decl *css_inline(const char *text, struct arena *a, int *n);

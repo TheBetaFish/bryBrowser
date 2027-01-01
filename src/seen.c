@@ -742,7 +742,7 @@ extras(struct seen *s, const struct sight *q, struct rect view)
 		    ITEM_TEXT))
 			continue;
 		while (n != NULL && n != q->focus)
-			n = n->parent;
+			n = flat_up(n);
 		if (n != NULL && (t->kind == ITEM_TEXT || n == t->box->node))
 			r = either(r, rect_of(x - 5, y - 5, x + t->w + 5, y +
 			    t->h + 5));

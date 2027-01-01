@@ -165,6 +165,8 @@ struct about {			/* what's around the page */
 	void (*wish)(struct page *p, struct wish *w);
 	void (*moved)(struct page *p, bool replace);	/* its address did */
 	char *(*cookies)(void);
+	/* A frame in another window: see kin_look() */
+	char *(*look)(int who, int id, const char *name);
 	void (*cookie)(const char *line);
 	struct request *(*load)(const char *url);	/* and wait for it */
 	struct kin kin;

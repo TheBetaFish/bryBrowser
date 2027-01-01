@@ -1,0 +1,18 @@
+<!doctype html><!-- SPDX-License-Identifier: 0BSD -->
+<title>Shadow trees of the page itself</title><style>body{margin:0;width:500px}p{height:20px;margin:0}</style>
+<div id=a><template shadowrootmode=open><style>p{height:33px}::slotted(b){display:block;height:12px}</style><p id=p>in</p><slot></slot><div id=n><template shadowrootmode=open><p id=q></p></template></div><script>window.ran=1</script></template><b id=b>light</b></div>
+<div id=c><template shadowrootmode=closed><p></p></template></div>
+<x-y id=x><template shadowrootmode=open><i>old</i></template></x-y>
+<div id=t><template>plain</template></div>
+<pre id=o></pre><script>
+const L=[],say=(...a)=>L.push(L.length+1+' '+a.join(' ')),$=i=>document.getElementById(i);
+const h=e=>e.getBoundingClientRect().height,A=$('a').shadowRoot;
+say('open',A instanceof ShadowRoot,A.mode,h(A.getElementById('p')),h($('b')),h($('a')));
+say('nested',h(A.getElementById('n')),A.getElementById('n').shadowRoot.querySelector('p').id,window.ran);
+say('closed',$('c').shadowRoot,h($('c')),$('c').childNodes.length,$('a').childElementCount);
+customElements.define('x-y',class extends HTMLElement{constructor(){super();say('had',this.shadowRoot.innerHTML);const r=this.attachShadow({mode:'open'});say('now',r.childNodes.length,r===this.shadowRoot);r.innerHTML='<p>new'}});
+try{$('a').attachShadow({mode:'closed'})}catch(e){say(e.name)}
+say('made',h($('x')),$('t').innerHTML);
+const d=document.createElement('div');d.innerHTML='<div><template shadowrootmode=open>x</template></div>';say('not here',d.firstChild.shadowRoot,d.querySelector('template')!==null);
+$('o').textContent=L.join('\n');
+</script>

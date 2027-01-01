@@ -37,6 +37,7 @@ struct box {
 	bool own_flow;		/* floats don't get in or out */
 	bool marked;		/* a list item, with a bullet or number */
 	bool out;		/* a float, or placed by itself */
+	bool on_top;		/* over all of the page */
 	const struct style *style;
 	struct node *node;
 	struct box *parent, *first, *last, *next;
