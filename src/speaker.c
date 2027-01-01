@@ -9,6 +9,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <math.h>
+#include <poll.h>
 #include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
@@ -22,6 +23,9 @@
 enum { PART = 480 };			/* it's mixed in hundredths */
 enum { REST = 300 };			/* and so many without any sound end
 					 * it */
+#ifndef __FreeBSD__
+enum { STUCK_US = 1000000 };
+#endif
 
 struct ring {
 	struct ring *next;
@@ -130,11 +134,16 @@ device_play(float s[PART][2])
 
 #else
 
+static bool stuck;			/* it takes nothing any more */
+
 static bool
 device_open(void)
 {
 	out = hands_speaker();
 	late = 70000;
+	stuck = false;
+	if (out >= 0)
+		fcntl(out, F_SETFL, O_NONBLOCK);
 	return out >= 0;
 }
 
@@ -146,23 +155,35 @@ device_close(void)
 	out = -1;
 }
 
+/* A program can take the sound and never play it, as when the system has no
+ * speakers. A film shouldn't stand still because of that, so time goes on
+ * without it, until it takes something again. */
 static bool
 device_play(float s[PART][2])
 {
-	const char *p = (const char *)s;
-	size_t left = PART * sizeof(*s);
+	const size_t size = PART * sizeof(*s);
+	int64_t until = speaker_now() + STUCK_US;
 
-	while (left > 0) {
-		ssize_t n = write(out, p, left);
+	/* A pipe takes as much as this in one piece or not at all. */
+	_Static_assert(PART * 2 * sizeof(float) <= 4096, "small enough");
+	for (;;) {
+		struct pollfd f = { .fd = out, .events = POLLOUT };
+		ssize_t n = write(out, s, size);
 
-		if (n < 0 && errno == EINTR)
-			continue;
-		if (n <= 0)
+		if (n == (ssize_t)size) {
+			stuck = false;
+			return true;
+		}
+		if (n >= 0 || (errno != EAGAIN && errno != EINTR))
 			return false;
-		p += n;
-		left -= (size_t)n;
+		if (stuck || speaker_now() >= until) {
+			stuck = true;
+			pause_until(speaker_now() + PART * 1000000 /
+			    SPEAKER_RATE);
+			return true;
+		}
+		poll(&f, 1, 100);
 	}
-	return true;
 }
 
 #endif
