@@ -11,6 +11,7 @@
 #include <math.h>
 #include <poll.h>
 #include <pthread.h>
+#include <signal.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -242,7 +243,12 @@ play(void *none)
 	int quiet = 0, i, k;
 	bool on, loud;
 	struct ring *r;
+	sigset_t gone;
 
+	/* What plays it may end by itself. That's no reason to end, too. */
+	sigemptyset(&gone);
+	sigaddset(&gone, SIGPIPE);
+	pthread_sigmask(SIG_BLOCK, &gone, NULL);
 	for (;;) {
 		memset(mix, 0, sizeof(mix));
 		on = false;

@@ -120,7 +120,10 @@ static void
 quiet(void)
 {
 	int fd = open("/dev/null", O_RDWR);
+	sigset_t none;
 
+	sigemptyset(&none);
+	sigprocmask(SIG_SETMASK, &none, NULL);
 	if (fd >= 0) {
 		dup2(fd, 0);
 		dup2(fd, 1);
