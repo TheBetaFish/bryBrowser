@@ -1,0 +1,19 @@
+<!DOCTYPE html>
+<!-- A file that wants more than it gets. What it says is in near.txt. -->
+<link rel=stylesheet href=page_files/a.css><p id=p>x</p><img id=i src=page_files/p.png><script src=page_files/b.js></script>
+<script>
+const L=(...a)=>console.log(...a);
+L('css',getComputedStyle(p).width);
+const t=(n,u)=>fetch(u).then(r=>r.text()).then(x=>L(n,'READ',x.length),e=>L(n,'no'));
+t('same','near.html');t('txt','near.txt');t('abs','file:///etc/passwd');t('net','http://localhost:1/');
+const im=(n,u)=>{const i=new Image;i.onload=()=>L(n,'loaded');i.onerror=()=>L(n,'no');i.src=u};
+im('img above','../up.png');im('img passwd','file:///etc/passwd');im('img net','http://localhost:1/x.png');
+im('enc','%2e%2e/up.png');im('img beside','page_files/p.png');
+const s=(n,u)=>{const i=document.createElement('script');i.onload=()=>L(n,'loaded');i.onerror=()=>L(n,'no');i.src=u;document.head.append(i)};
+s('txt as script','near.txt');s('net script','http://localhost:1/a.js');
+onload=()=>{try{const c=document.createElement('canvas').getContext('2d');c.drawImage(i,0,0);c.getImageData(0,0,1,1);L('canvas READ')}catch(e){L('canvas no')}};
+localStorage.a='1';L('store',localStorage.length);
+const f=document.createElement('iframe');f.src='file:///etc/passwd';f.onload=()=>{try{L('frame',f.contentDocument===null)}catch(e){L('frame no')}};document.body.append(f);
+try{const w=new WebSocket('ws://localhost:1/');w.onerror=()=>L('ws no');w.onopen=()=>L('ws OPEN')}catch(e){L('ws no')}
+L('beacon',navigator.sendBeacon('http://localhost:1/b','x'));
+</script>

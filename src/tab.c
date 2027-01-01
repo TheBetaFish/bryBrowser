@@ -24,7 +24,6 @@
 #include <unistd.h>
 
 enum {
-	WHAT_SAVE = 99,
 	PAST_MOST = 32 * 1024 * 1024,	/* of pages, for each tab */
 	PAST_LONG = 200, PAST_KEPT = 30,	/* and in the file */
 	STUCK = 5000,			/* ms without an answer */
@@ -407,6 +406,15 @@ page_show_past(struct tab *t, bool back, const char *error, int status)
 	const struct kept *k;
 	struct buf *b;
 
+	/* What's in a file could be from anybody, and other files are next to
+	 * it. So it can't tell anyone about them. */
+	if (starts(q->url, "file:"))
+		t->offline = t->online == NULL || !url_same_page(t->online,
+		    q->url);
+	else if (starts(q->url, "http"))
+		t->offline = false;
+	t->asked = false;
+
 	cell_leave(t);
 	free(t->url);
 	t->url = xstrdup(q->url);
@@ -651,8 +659,9 @@ tab_load(struct tab *t, const char *url, const char *body, size_t len,
 {
 	struct request *r;
 
-	if (t->up != NULL && ads_blocked(tab_top(t)->url, url)) {
-		tab_top(t)->ads++;
+	if (t->up != NULL && (tab_offline(t, url) || ads_blocked(tab_top(t)->url,
+	    url))) {
+		tab_top(t)->ads += !tab_top(t)->offline;
 		tab_text(t, "about:blank", "text/html", "", 0, kin_nobody,
 		    NULL);
 		return;
@@ -1086,6 +1095,12 @@ hear_want(struct tab *t, struct reader *m, bool script)
 		net_free(r);
 		return;
 	}
+	if (tab_offline(t, r->url)) {
+		answer(t, id, "This file can't use the internet.", NULL, false);
+		fetch_free(f);
+		net_free(r);
+		return;
+	}
 	if (ads_blocked(tab_top(t)->url, r->url)) {
 		tab_top(t)->ads++;
 		answer(t, id, "Blocked: it's for ads.", NULL, false);
@@ -1123,9 +1138,21 @@ hear_go(struct tab *t, struct reader *r)
 	id = get_num(r, 0, 1 << 30);
 	show = get_num(r, 0, 1) != 0;
 	refresh = get_num(r, 0, 1) != 0;
-	fine = !r->bad && strlen(url) <= URL_MOST && page_allowed(rights, url)
+	fine = !r->bad && strlen(url) <= URL_MOST && page_leads(rights, url) &&
+	    (acted || t->up != NULL || page_allowed(rights, url))
 	    && (type == NULL || strpbrk(type, "\r\n") == NULL) && (!has ||
 	    (t->box & BOX_FORMS) == 0);
+	/* A file would say what it knows with the address, or send it. */
+	if (fine && tab_top(t)->offline && starts(url, "http") && where !=
+	    GO_INNER && (t->up == NULL || (where != GO_HERE && (where != GO_UP
+	    || t->up->up == NULL)))) {
+		if (has || !acted || tabs.ask == NULL)
+			tab_offline(t, url);
+		else
+			tabs.ask(tab_top(t), url);
+		wire_say(&t->to, TO_STAY);
+		return;
+	}
 	switch (where) {
 	case GO_HERE:
 		to = t;
@@ -1682,6 +1709,20 @@ tab_bare(void)
 	return t;
 }
 
+bool
+tab_offline(struct tab *t, const char *url)
+{
+	struct tab *top = tab_top(t);
+
+	if (!top->offline || !(starts(url, "http:") || starts(url, "https:") ||
+	    starts(url, "ws:") || starts(url, "wss:")))
+		return false;
+	if (!top->asked && tabs.ask != NULL)
+		tabs.ask(top, NULL);
+	top->asked = true;
+	return true;
+}
+
 /* A new one behind the one that's shown, or in front of the user */
 struct tab *
 tab_make(bool show)
@@ -1713,6 +1754,8 @@ tab_new(const char *url, bool show, const struct tab *from)
 	struct tab *t = tab_make(show);
 
 	if (t != NULL) {
+		t->offline = from != NULL && tab_top((struct tab *)(uintptr_t)
+		    from)->offline;
 		tab_go(t, copy, NULL, 0, NULL, from != NULL ? kin_rights(from) :
 		    NULL);
 		if (tabs.n > 0 && t == tabs.tab[tabs.cur])
@@ -1753,10 +1796,11 @@ tab_free(struct tab *t)
 	free(t->base);
 	free(t->within);
 	free(t->jar);
+	free(t->online);
 	t->past = NULL;
 	t->npast = 0;
 	t->title = t->origin = t->name = t->from = t->base = t->within =
-	    t->jar = NULL;
+	    t->jar = t->online = NULL;
 	t->grave = graves;
 	graves = t;
 }

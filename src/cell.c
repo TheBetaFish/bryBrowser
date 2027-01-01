@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: 0BSD */
 #include "cell.h"
+#include "fence.h"
 #include "keeper.h"
 
 #include <sys/mman.h>
@@ -128,6 +129,7 @@ cell_nursery(void (*run)(int fd), void (*warm)(void))
 		signal(SIGINT, SIG_IGN);	/* it ends with the window */
 		keeper_nobody();
 		warm();
+		fence_nursery();
 		nursery(fd[1], run);
 	}
 	close(fd[1]);

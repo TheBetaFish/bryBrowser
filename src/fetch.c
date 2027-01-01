@@ -125,7 +125,7 @@ fetch_check(const char *page, struct request *r)
 	const char *type = r->type != NULL ? r->type : "";
 	bool agreed;
 
-	if (starts(page, "file:") || url_same_origin(page, r->final != NULL ?
+	if (starts(r->url, "file:") || url_same_origin(page, r->final != NULL ?
 	    r->final : r->url))
 		return;
 	if (r->what == WHAT_FONT) {
@@ -184,6 +184,12 @@ fetch_begin(const char *page, struct reader *m, int *id, struct fetch **f,
 	cross = !url_same_origin(page, url);
 	k->blind = k->blind && cross;
 	k->media = k->media && cross && strcmp(method, "GET") == 0;
+	/* Scripts can't read files here. Films and sound can be played. */
+	if (starts(url, "file:") && !k->media) {
+		*why = xstrdup("Failed to fetch: scripts can't read files.");
+		fetch_free(k);
+		return NULL;
+	}
 	simple = strcmp(method, "GET") == 0 || strcmp(method, "HEAD") == 0 ||
 	    strcmp(method, "POST") == 0;
 	/* Without asking, only what a form could do, too */

@@ -1,9 +1,9 @@
 /* SPDX-License-Identifier: 0BSD */
 #include "keeper.h"
+#include "fence.h"
 
 #ifdef __FreeBSD__
-#include <sys/types.h>
-#include <sys/sysctl.h>
+#include <sys/capsicum.h>
 #endif
 #include <sys/file.h>
 #include <sys/resource.h>
@@ -33,9 +33,8 @@ enum { FILE_MOST = 200 * 1024 * 1024, NAME_MOST = 200, URL_MOST = 1 << 20,
 struct ask {
 	char what;		/* 'd' a download; 'r' read, 'w' write, 'n'
 				 * write without an answer, 'a' add to the end
-				 * without one, 'x' remove, 'p' a private
-				 * window, 'l' print. On the shelf: 'o' open, 'n' the
-				 * same, 'f' forget */
+				 * without one, 'x' remove. On the shelf: 'o'
+				 * open, 'n' the same, 'f' forget */
 	char name[NAME_MOST + 1];
 	uint32_t n;		/* how many bytes follow */
 };
@@ -48,7 +47,6 @@ struct answer {
 
 static int link_fd = -1, visit_fd = -1, shelf_fd = -1;
 static bool secret;		/* it's a private window's */
-static char self[4096];		/* the browser's own file, or "" */
 
 char *
 keeper_name(const char *name)
@@ -137,9 +135,9 @@ answer(int fd, const struct answer *a, int file)
 
 /* A new file with this name, or with "(2)" and so on behind it */
 static int
-new_file(const char *folder, char *name)
+new_file(int folder, char *name)
 {
-	char *given = keeper_name(name), *dot = strrchr(given, '.'), *path;
+	char *given = keeper_name(name), *dot = strrchr(given, '.');
 	int i, fd = -1, stem;
 
 	/* "a.tar.gz" stays whole. */
@@ -147,17 +145,14 @@ new_file(const char *folder, char *name)
 		dot -= 4;
 	stem = dot != NULL && dot != given ? (int)(dot - given) :
 	    (int)strlen(given);
-	mkdir(folder, 0755);
 	for (i = 1; i < 1000; i++) {
 		if (i == 1)
 			snprintf(name, NAME_MOST, "%s", given);
 		else
 			snprintf(name, NAME_MOST, "%.*s (%d)%s", stem, given,
 			    i, given + stem);
-		path = xprintf("%s/%s", folder, name);
-		fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW |
-		    O_CLOEXEC, 0644);
-		free(path);
+		fd = openat(folder, name, O_WRONLY | O_CREAT | O_EXCL |
+		    O_NOFOLLOW | O_CLOEXEC, 0644);
 		if (fd >= 0 || errno != EEXIST)
 			break;
 	}
@@ -193,33 +188,33 @@ shared(const char *name)
 
 /* The old file is there until the new one is complete. */
 static int
-file_write(const char *path, const char *data, size_t n)
+file_write(int folder, const char *name, const char *data, size_t n)
 {
-	char *other = xprintf("%s.new", path);
+	char *other = xprintf("%s.new", name);
 	int fd, e = 0;
 
-	unlink(other);
-	fd = open(other, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
+	unlinkat(folder, other, 0);
+	fd = openat(folder, other, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
 	if (fd < 0)
 		e = errno;
 	else {
 		if (!write_all(fd, data, n) || fsync(fd) < 0)
 			e = errno;
 		close(fd);
-		if (e == 0 && rename(other, path) < 0)
+		if (e == 0 && renameat(folder, other, folder, name) < 0)
 			e = errno;
 		if (e != 0)
-			unlink(other);
+			unlinkat(folder, other, 0);
 	}
 	free(other);
 	return e;
 }
 
 static int
-file_add(const char *path, const char *data, size_t n)
+file_add(int folder, const char *name, const char *data, size_t n)
 {
-	int fd = open(path, O_WRONLY | O_APPEND | O_CLOEXEC | O_NOFOLLOW), e =
-	    0;
+	int fd = openat(folder, name, O_WRONLY | O_APPEND | O_CLOEXEC |
+	    O_NOFOLLOW), e = 0;
 
 	if (fd < 0)
 		return errno;
@@ -230,11 +225,11 @@ file_add(const char *path, const char *data, size_t n)
 }
 
 static int
-file_read(const char *path, struct buf *b)
+file_read(int folder, const char *name, struct buf *b)
 {
 	char part[16384];
 	ssize_t n;
-	int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW), e = 0;
+	int fd = openat(folder, name, O_RDONLY | O_CLOEXEC | O_NOFOLLOW), e = 0;
 
 	if (fd < 0)
 		return errno;
@@ -244,114 +239,6 @@ file_read(const char *path, struct buf *b)
 		e = errno;
 	close(fd);
 	return e;
-}
-
-/* Where this program is. Asked early, as it can be replaced while it runs */
-static void
-self_find(void)
-{
-#ifdef __FreeBSD__
-	int what[] = { CTL_KERN, KERN_PROC, KERN_PROC_PATHNAME, -1 };
-	size_t n = sizeof(self);
-
-	if (sysctl(what, 4, self, &n, NULL, 0) != 0)
-		self[0] = '\0';
-#else
-	ssize_t n = readlink("/proc/self/exe", self, sizeof(self) - 1);
-
-	self[n > 0 ? n : 0] = '\0';
-#endif
-}
-
-/* The two that a program of its own needs: nothing to read, nowhere to write */
-static void
-quiet(void)
-{
-	int fd = open("/dev/null", O_RDWR);
-
-	if (fd >= 0) {
-		dup2(fd, 0);
-		dup2(fd, 1);
-		if (fd > 1)
-			close(fd);
-	}
-	signal(SIGINT, SIG_DFL);
-	signal(SIGTERM, SIG_DFL);
-	signal(SIGHUP, SIG_DFL);
-	signal(SIGPIPE, SIG_DFL);
-}
-
-/* Another browser, that keeps nothing. The address isn't an argument, as
- * everybody can see those. */
-static void
-private_start(const char *url)
-{
-	pid_t pid;
-
-	if (self[0] == '\0' || (*url != '\0' && !starts(url, "http:") &&
-	    !starts(url, "https:")))
-		return;
-	pid = fork();
-	if (pid == 0) {
-		if (fork() != 0)	/* so that nobody has to wait for it */
-			_exit(0);
-		quiet();
-		setenv(KEEPER_URL, url, 1);
-		execl(self, "bryBrowser", "-p", (char *)NULL);
-		_exit(1);
-	}
-	while (pid > 0 && waitpid(pid, NULL, 0) < 0 && errno == EINTR)
-		;
-}
-
-/* CUPS has this, and bryairBSD gets it from a package. */
-static const char *
-printer(void)
-{
-	static const char *const all[] = { "/usr/bin/lp", "/usr/local/bin/lp",
-	    "/bin/lp" };
-	int i;
-
-	for (i = 0; i < COUNT(all); i++)
-		if (access(all[i], X_OK) == 0)
-			return all[i];
-	return NULL;
-}
-
-bool
-keeper_prints(void)
-{
-	return printer() != NULL;
-}
-
-static void
-print(const char *title, const char *data, size_t n)
-{
-	const char *with = printer();
-	int fd[2];
-	pid_t pid = with != NULL ? fork() : -1;
-
-	if (pid == 0) {
-		if (fork() != 0)
-			_exit(0);
-		signal(SIGPIPE, SIG_DFL);
-		quiet();
-		if (pipe(fd) != 0)
-			_exit(1);
-		if (fork() == 0) {
-			dup2(fd[0], 0);
-			if (fd[0] != 0)
-				close(fd[0]);
-			close(fd[1]);
-			execl(with, "lp", "-t", title, "-", (char *)NULL);
-			_exit(1);
-		}
-		close(fd[0]);
-		write_all(fd[1], data, n);
-		_exit(0);
-	}
-	while (pid > 0 && waitpid(pid, NULL, 0) < 0 && errno == EINTR)
-		;
 }
 
 /* The browser was started once more, and has this to say. It's passed on. */
@@ -381,8 +268,7 @@ visitor(int listener, int to)
 }
 
 static void
-keep(int fd, int listener, int visits, const char *folder,
-    const char *downloads)
+keep(int fd, int listener, int visits, int folder, int downloads)
 {
 	struct ask q;
 
@@ -391,7 +277,6 @@ keep(int fd, int listener, int visits, const char *folder,
 		    0 } };
 		struct answer a;
 		struct buf got = { 0 };
-		char *path;
 		int file = -1;
 
 		if (poll(p, listener >= 0 ? 2 : 1, -1) < 0)
@@ -413,49 +298,24 @@ keep(int fd, int listener, int visits, const char *folder,
 				close(file);
 			continue;
 		}
-		if (q.what == 'p') {
-			char *url;
-
-			if (q.n > URL_MOST)
-				_exit(1);
-			url = xcalloc((size_t)q.n + 1, 1);
-			if (!read_all(fd, url, q.n))
-				_exit(0);
-			private_start(url);
-			free(url);
-			continue;
-		}
-		if (q.what == 'l') {
-			char *data;
-
-			if (q.n > FILE_MOST)
-				_exit(1);
-			data = xmalloc((size_t)q.n + 1);
-			if (!read_all(fd, data, q.n))
-				_exit(0);
-			print(q.name, data, q.n);
-			free(data);
-			continue;
-		}
 		if (!known(q.name) || q.n > FILE_MOST || (secret && !(q.what ==
 		    'r' && shared(q.name))))
 			_exit(1);
-		path = xprintf("%s/%s", folder, q.name);
 		if (q.what == 'r') {
-			a.error = file_read(path, &got);
+			a.error = file_read(folder, q.name, &got);
 			a.n = (uint32_t)got.n;
 		} else if (q.what == 'x')
-			unlink(path);
+			unlinkat(folder, q.name, 0);
 		else {
 			char *text = xmalloc((size_t)q.n + 1);
 
 			if (!read_all(fd, text, q.n))
 				_exit(0);
-			a.error = q.what == 'a' ? file_add(path, text, q.n) :
-			    file_write(path, text, q.n);
+			a.error = q.what == 'a' ? file_add(folder, q.name,
+			    text, q.n) : file_write(folder, q.name, text, q.n);
 			if (a.error != 0)
-				fprintf(stderr, "bryBrowser: %s: %s\n", path,
-				    strerror(a.error));
+				fprintf(stderr, "bryBrowser: %s: %s\n",
+				    q.name, strerror(a.error));
 			free(text);
 		}
 		if (q.what == 'r' || q.what == 'w') {
@@ -463,7 +323,6 @@ keep(int fd, int listener, int visits, const char *folder,
 			write_all(fd, got.p, got.n);
 		}
 		buf_free(&got);
-		free(path);
 	}
 	_exit(0);
 }
@@ -611,6 +470,27 @@ keep_shelf(int fd, int folder)
 	_exit(0);
 }
 
+/* From here on it can only reach what's in these folders. On bryairBSD that's
+ * because it has nothing but those two open, and can't open others. */
+static void
+settle(const char *one, const char *two)
+{
+#ifdef __FreeBSD__
+	(void)one;
+	(void)two;
+	if (cap_enter() != 0 && errno != ENOSYS)
+		_exit(1);
+#else
+	fence_folders((const char *const[]){ one, two, NULL });
+#endif
+}
+
+static int
+folder_open(const char *path)
+{
+	return open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+}
+
 /* It needs nothing but these. */
 static void
 close_others(const int *keep, int n)
@@ -626,6 +506,16 @@ close_others(const int *keep, int n)
 }
 
 static void
+keep_start(int fd, int listener, int visits, const char *folder,
+    const char *downloads)
+{
+	int at = folder_open(folder), to = folder_open(downloads);
+
+	settle(downloads, folder);
+	keep(fd, listener, visits, at, to);
+}
+
+static void
 shelf_start(const char *home)
 {
 	const char *cache = getenv("XDG_CACHE_HOME");
@@ -638,10 +528,11 @@ shelf_start(const char *home)
 	in = xprintf("%s/bryBrowser", path);
 	mkdir(in, 0700);
 	folder = open(in, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
-	free(in);
 	free(path);
-	if (folder < 0)
+	if (folder < 0) {
+		free(in);
 		return;
+	}
 	if (socketpair(AF_UNIX, SOCK_STREAM, 0, fd) == 0) {
 		fcntl(fd[0], F_SETFD, FD_CLOEXEC);
 		fcntl(fd[1], F_SETFD, FD_CLOEXEC);
@@ -651,6 +542,7 @@ shelf_start(const char *home)
 			signal(SIGINT, SIG_IGN);
 			signal(SIGTERM, SIG_IGN);	/* with the browser */
 			signal(SIGHUP, SIG_IGN);
+			settle(in, NULL);
 			keep_shelf(fd[1], folder);
 		}
 		close(fd[1]);
@@ -659,6 +551,7 @@ shelf_start(const char *home)
 		else
 			shelf_fd = fd[0];
 	}
+	free(in);
 	close(folder);
 }
 
@@ -759,7 +652,6 @@ keeper_start(const char *url, const void *data, size_t n, bool private)
 	folder = path;
 	mkdir(folder, 0700);
 	signal(SIGPIPE, SIG_IGN);
-	self_find();
 	secret = private;
 	/* Two that write the same files would undo each other's work. */
 	path = xprintf("%s/lock", folder);
@@ -799,8 +691,11 @@ keeper_start(const char *url, const void *data, size_t n, bool private)
 			signal(SIGINT, SIG_IGN);
 			signal(SIGTERM, SIG_IGN);	/* with the browser */
 			signal(SIGHUP, SIG_IGN);
-			keep(fd[1], listener, visits[1], alone || private ? folder :
-			    "/nonexistent", downloads);
+			mkdir(downloads, 0755);
+			if (!alone && !private)
+				*folder = '\0';
+			keep_start(fd[1], listener, visits[1], folder,
+			    downloads);
 		}
 		close(fd[1]);
 		if (pid < 0)
@@ -898,13 +793,11 @@ file_ask(char what, const char *name, const void *data, size_t n,
 	q.what = what;
 	snprintf(q.name, sizeof(q.name), "%s", name);
 	q.n = (uint32_t)n;
-	if (n > FILE_MOST || (secret && what != 'p' && what != 'l' &&
-	    !(what == 'r' && shared(name)))) {
+	if (n > FILE_MOST || (secret && !(what == 'r' && shared(name)))) {
 		errno = n <= FILE_MOST ? EROFS : EFBIG;
 		return false;
 	}
-	if (what == 'n' || what == 'a' || what == 'x' || what == 'p' ||
-	    what == 'l')
+	if (what == 'n' || what == 'a' || what == 'x')
 		return link_fd >= 0 && write_all(link_fd, &q, sizeof(q)) &&
 		    write_all(link_fd, data, n);
 	return ask(&link_fd, &q, data, n, a, &file);
@@ -953,22 +846,6 @@ void
 keeper_remove(const char *name)
 {
 	file_ask('x', name, "", 0, NULL);
-}
-
-void
-keeper_private(const char *url)
-{
-	file_ask('p', "", url, strlen(url), NULL);
-}
-
-bool
-keeper_print(const char *title, const void *data, size_t n)
-{
-	char *name = keeper_name(title);
-	bool ok = file_ask('l', name, data, n, NULL);
-
-	free(name);
-	return ok;
 }
 
 char *

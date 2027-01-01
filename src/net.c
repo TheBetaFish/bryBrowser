@@ -21,6 +21,8 @@
 #include "cookies.h"
 #include "h2.h"
 #include "netint.h"
+#include "hands.h"
+#include "page.h"
 #include "picture.h"
 #include "recall.h"
 #include "shelf.h"
@@ -1160,6 +1162,11 @@ type_by_name(const char *path)
 		{ ".ogg", "audio/ogg" }, { ".oga", "audio/ogg" },
 		{ ".opus", "audio/ogg" }, { ".flac", "audio/flac" },
 		{ ".wav", "audio/wav" }, { ".mka", "audio/x-matroska" },
+		{ ".js", "text/javascript" }, { ".mjs", "text/javascript" },
+		{ ".json", "application/json" }, { ".bmp", "image/bmp" },
+		{ ".ico", "image/x-icon" }, { ".woff2", "font/woff2" },
+		{ ".woff", "font/woff" }, { ".ttf", "font/ttf" },
+		{ ".otf", "font/otf" },
 	};
 	size_t n = strlen(path);
 	int i;
@@ -1171,36 +1178,54 @@ type_by_name(const char *path)
 	return "text/plain";
 }
 
+/* A page can only ask for what it could use. So what it can't is never in its
+ * process, not even for a moment. */
+static bool
+file_fits(const struct request *r)
+{
+	return r->what == WHAT_CSS ? starts(r->type, "text/css") || starts(
+	    r->type, "text/javascript") : r->what == WHAT_PICTURE ? starts(
+	    r->type, "image/") : r->what == WHAT_FONT ? starts(r->type,
+	    "font/") : r->what != WHAT_ASK || net_plays(r->type);
+}
+
 static void
 get_file(struct request *r)
 {
-	struct url u;
 	struct stat st;
-	char part[16384], *path;
+	char part[16384], *path, *page = NULL;
 	const char *range;
-	size_t n, most = BODY_MOST;
+	size_t most = BODY_MOST;
 	off_t from = 0;
 	ssize_t got;
-	int fd;
+	int fd = -1;
 
 	r->final = xstrdup(r->url);
-	if (!url_split(r->url, &u))
+	path = url_path(r->url);
+	if (path == NULL) {
+		r->error = xstrdup("That isn't a file.");
 		return;
-	for (n = 0; n < u.path_len && u.path[n] != '?'; n++)
-		;
-	path = url_unescape(u.path, n, NULL);
-	/* Not to wait for a pipe or a device. */
-	fd = open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
-	if (fd < 0 || fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
-		r->error = xprintf("%s can't be opened: %s.", path, fd < 0 ?
-		    strerror(errno) : "it isn't a file");
+	}
+	/* What the user wants to see can be anywhere, but what a page wants is
+	 * only looked for around it. */
+	if ((r->what != WHAT_PAGE && r->what != WHAT_SAVE) || r->inside) {
+		page = r->referrer != NULL ? url_path(r->referrer) : NULL;
+		if (page == NULL)
+			page = xstrdup("/");
+	}
+	r->type = xstrdup(type_by_name(path));
+	if (!file_fits(r))
+		r->error = xstrdup("That's another kind of file.");
+	else
+		fd = hands_open(path, page, &r->error);
+	free(page);
+	if (fd < 0 || fstat(fd, &st) != 0) {
 		if (fd >= 0)
 			close(fd);
 		free(path);
 		return;
 	}
 	r->status = 200;
-	r->type = xstrdup(type_by_name(path));
 	if (r->what == 0 && r->method == NULL && net_plays(r->type))
 		most = 0;	/* Its player asks for it. */
 	/* A film can be too large to have all of it. */

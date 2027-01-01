@@ -104,6 +104,9 @@ bool url_same_origin(const char *a, const char *b);	/* never for "null" */
 void url_escape(struct buf *b, const char *s, size_t n, bool form);
 time_t date_read(const char *s);	/* like in a header, or 0 */
 char *url_unescape(const char *s, size_t n, size_t *len);
+/* The address of a file here, and back: NULL if it isn't one. */
+char *url_of_path(const char *path);
+char *url_path(const char *url);
 
 /* ---- Compression ---- */
 enum { INFLATE_RAW, INFLATE_ZLIB, INFLATE_GZIP };

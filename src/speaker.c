@@ -1,16 +1,15 @@
 /* SPDX-License-Identifier: 0BSD */
 #include "speaker.h"
 #include "base.h"
+#include "hands.h"
 
 #include <sys/ioctl.h>
 #include <sys/mman.h>
-#include <sys/wait.h>
 
 #include <errno.h>
 #include <fcntl.h>
 #include <math.h>
 #include <pthread.h>
-#include <signal.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -130,83 +129,20 @@ device_play(float s[PART][2])
 
 #else
 
-/* The system's own program gets it through a pipe: there are several ways that
- * systems play sound, and each has one of these. */
-static pid_t child = -1;
-
 static bool
 device_open(void)
 {
-	static const char *const all[][8] = {
-		{ "/usr/bin/pacat", "--raw", "--format=float32ne",
-		    "--rate=48000", "--channels=2", "--latency-msec=50",
-		    "--client-name=bryBrowser" },
-		{ "/usr/bin/aplay", "-q", "-traw", "-fFLOAT_LE", "-r48000",
-		    "-c2", "-B80000" },
-		{ "/usr/bin/pw-cat", "--playback", "--raw", "--format=f32",
-		    "--rate=48000", "--channels=2", "--latency=50ms", "-" },
-	};
-	const char *own = getenv("BRYBROWSER_SOUND"), *args[9] = { NULL };
-	int fd[2], i, k;
-
-	if (own != NULL)
-		args[0] = own;
-	else {
-		for (i = 0; i < COUNT(all) && access(all[i][0], X_OK) != 0; i++)
-			;
-		if (i == COUNT(all))
-			return false;
-		for (k = 0; k < 8; k++)
-			args[k] = all[i][k];
-	}
-	if (pipe(fd) != 0)
-		return false;
-	fcntl(fd[1], F_SETFD, FD_CLOEXEC);
-#ifdef F_SETPIPE_SZ
-	/* What waits in there comes late. */
-	fcntl(fd[1], F_SETPIPE_SZ, 4096);
-#endif
-	child = fork();
-	if (child == 0) {
-		dup2(fd[0], 0);
-		k = open("/dev/null", O_WRONLY);
-		if (k >= 0) {
-			dup2(k, 1);
-			dup2(k, 2);
-		}
-		for (i = 3; i < 4096; i++)
-			close(i);
-		signal(SIGPIPE, SIG_DFL);
-		execv(args[0], (char *const *)(uintptr_t)args);
-		_exit(1);
-	}
-	close(fd[0]);
-	if (child < 0) {
-		close(fd[1]);
-		return false;
-	}
-	out = fd[1];
+	out = hands_speaker();
 	late = 70000;
-	return true;
+	return out >= 0;
 }
 
 static void
 device_close(void)
 {
-	int i;
-
 	if (out >= 0)
 		close(out);
 	out = -1;
-	/* It ends when it has played the rest; or it hangs. */
-	for (i = 0; child > 0 && i < 100 && waitpid(child, NULL, WNOHANG) ==
-	    0; i++)
-		pause_until(speaker_now() + 10000);
-	if (child > 0 && i == 100) {
-		kill(child, SIGKILL);
-		waitpid(child, NULL, 0);
-	}
-	child = -1;
 }
 
 static bool

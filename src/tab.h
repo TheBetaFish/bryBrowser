@@ -39,6 +39,10 @@ struct tab {
 	unsigned box;		/* BOX_... */
 	char *name;		/* for links, or NULL */
 	/* Pages without an address of their own belong to another one. */
+	bool offline;		/* of the outermost: a file here, that mustn't
+				 * use the internet */
+	char *online;		/* but this one may: the user said so */
+	bool asked;		/* about that, for this document */
 	char *from;		/* whose rights it has, or NULL: its own */
 	char *base;		/* what its links start from, or NULL */
 	char *within;		/* as in struct request */
@@ -136,6 +140,8 @@ extern struct tabs {
 	bool moved;		/* the pointer may be another one */
 	bool told_open;
 	void (*notice)(const char *text);
+	/* A file wants to use the internet, or to open that address. */
+	void (*ask)(struct tab *t, const char *url);
 	void (*show)(int i);	/* have this one in the window */
 	/* The page that's in use wants something of the window. */
 	void (*hear)(struct tab *t, int what, struct reader *r);
@@ -162,6 +168,8 @@ void tab_go(struct tab *t, const char *url, const char *body, size_t len,
 						 * or NULL */
 void tab_step(struct tab *t, int by);	/* back is -1 */
 void tab_reload(struct tab *t);
+/* Does it stay without this, as it's a file? The user is asked then, once. */
+bool tab_offline(struct tab *t, const char *url);
 void tab_stop(struct tab *t);
 void tab_wake(struct tab *t);
 void tab_source(struct tab *t);

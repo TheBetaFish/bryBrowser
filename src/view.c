@@ -872,7 +872,7 @@ go_at(const char *url, const char *target, bool show, bool replace)
 
 	if (where == GO_HERE && page_jump(me.p, url))
 		return;
-	if (page_allowed(page_from(me.p), url))
+	if (page_leads(page_from(me.p), url))
 		leave(url, NULL, 0, NULL, replace, where, id, show, false);
 	else if (starts(url, "javascript:")) {
 		size_t n;
@@ -915,7 +915,7 @@ send_form(struct node *form, struct node *button)
 			notice(NOTICE_FORM, "");
 		return;
 	}
-	if (page_allowed(page_from(me.p), url)) {
+	if (page_leads(page_from(me.p), url)) {
 		where = where_is(form_target(form, button), &id);
 		leave(url, body, len, type, false, where, id, true, false);
 	}
@@ -1981,7 +1981,7 @@ wish(struct page *p, struct wish *w)
 	case WISH_GO:
 		if (!w->refresh)
 			go(w->url, false, true, w->replace);
-		else if (!page_jump(p, w->url) && page_allowed(page_from(p),
+		else if (!page_jump(p, w->url) && page_leads(page_from(p),
 		    w->url))
 			leave(w->url, NULL, 0, NULL, false, GO_HERE, 0, true,
 			    true);
@@ -1993,7 +1993,7 @@ wish(struct page *p, struct wish *w)
 		if (!page_send(p, w->node, w->button, &url, &body, &len,
 		    &type))
 			break;
-		if (page_allowed(page_from(p), url)) {
+		if (page_leads(page_from(p), url)) {
 			where = where_is(form_target(w->node, w->button), &id);
 			leave(url, body, len, type, false, where, id, true,
 			    false);

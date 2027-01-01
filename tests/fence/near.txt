@@ -1,0 +1,20 @@
+ 
+abs no
+beacon true
+canvas no
+css 123px
+enc no
+frame true
+img above no
+img beside loaded
+img net no
+img passwd no
+net no
+net script no
+same no
+store 1
+the script next to it ran
+txt as script no
+txt no
+ws no
+x

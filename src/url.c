@@ -147,6 +147,41 @@ url_unescape(const char *s, size_t n, size_t *len)
 	return out;
 }
 
+char *
+url_of_path(const char *path)
+{
+	struct buf b = { 0 };
+	const char *s;
+
+	buf_str(&b, "file://");
+	for (s = path; *s != '\0'; s++)
+		if (*s == '%' || *s == '#' || *s == '?')
+			buf_printf(&b, "%%%02X", *s);
+		else
+			url_escape(&b, s, 1, false);
+	return b.p;
+}
+
+char *
+url_path(const char *url)
+{
+	struct url u;
+	char *path;
+	size_t n;
+
+	if (!starts(url, "file:") || !url_split(url, &u) ||
+	    (u.host[0] != '\0' && strcmp(u.host, "localhost") != 0))
+		return NULL;
+	for (n = 0; n < u.path_len && u.path[n] != '?' && u.path[n] != '#'; n++)
+		;
+	path = url_unescape(u.path, n, &n);
+	if (*path != '/' || strlen(path) != n) {
+		free(path);
+		return NULL;
+	}
+	return path;
+}
+
 /* One part of a name, as "xn--" and ASCII. */
 static void
 punycode(struct buf *out, const char *s, size_t len)

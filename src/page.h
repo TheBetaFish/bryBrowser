@@ -29,7 +29,8 @@ struct entry {
 };
 
 enum { PAGE_BAR = 12 };		/* the scroll bar of a tall page */
-enum { WHAT_PAGE, WHAT_CSS, WHAT_PICTURE, WHAT_FONT, WHAT_ASK = 50 };
+enum { WHAT_PAGE, WHAT_CSS, WHAT_PICTURE, WHAT_FONT, WHAT_ASK = 50,
+    WHAT_SAVE = 99 };
 
 struct slot {			/* a place where a style sheet goes */
 	struct entry *entry;	/* or NULL for a <style> */
@@ -215,6 +216,8 @@ bool page_was(const char *url);			/* visited */
 void page_visited(const char *url);
 /* Can a page there load this, or have a link to it? */
 bool page_allowed(const char *from, const char *to);
+/* Can it lead there, if the user clicks on that? */
+bool page_leads(const char *from, const char *to);
 /* The address of whose rights it has: mostly its own */
 const char *page_from(const struct page *p);
 /* Put the focus there, or nowhere, and tell the scripts. */

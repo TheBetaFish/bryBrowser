@@ -2,6 +2,7 @@
 #include "world.h"
 #include "ads.h"
 #include "choose.h"
+#include "hands.h"
 #include "inner.h"
 
 #include <limits.h>
@@ -149,6 +150,18 @@ picture_for(const char *url)
 	return e != NULL ? e->pic : NULL;
 }
 
+/* A page that's a file here can use what's in its folder, and further down. */
+static bool
+beside(const char *from, const char *to)
+{
+	char *page = url_path(from), *file = url_path(to);
+	bool r = page != NULL && file != NULL && hands_beside(page, file);
+
+	free(page);
+	free(file);
+	return r;
+}
+
 /* Web pages have no business with files here, nor with this program. */
 const char *
 page_from(const struct page *p)
@@ -162,11 +175,18 @@ page_allowed(const char *from, const char *to)
 	if (starts(to, "data:"))
 		return true;
 	if (starts(to, "file:"))
-		return starts(from, "file:");
+		return beside(from, to);
 	if (starts(to, "about:"))
 		return starts(from, "about:") || strcmp(to, "about:blank") ==
 		    0;
 	return starts(to, "http:") || starts(to, "https:");
+}
+
+bool
+page_leads(const char *from, const char *to)
+{
+	return page_allowed(from, to) || (starts(from, "file:") && starts(to,
+	    "file:"));
 }
 
 /* ---- The document ---- */
@@ -665,10 +685,14 @@ picture_want(struct page *p, struct node *n)
 	} else if (src != NULL && *src != '\0')
 		url = url_join(p->doc->base, src);
 	free(link);
-	if (url == NULL || !page_allowed(page_from(p), url)) {
-		free(url);
+	if (url == NULL) {
 		n->pic_failed = true;
 		return;
+	}
+	if (!page_allowed(page_from(p), url)) {
+		/* Something that fails, so that scripts hear about it */
+		free(url);
+		url = xstrdup("data:,");
 	}
 	e = entry_use(p, url, WHAT_PICTURE);
 	n->pic_url = arena_text(&p->doc->arena, url, strlen(url));

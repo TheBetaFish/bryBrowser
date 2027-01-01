@@ -105,11 +105,29 @@ those allow it. A page that crashes or hangs takes nothing else with it. That
 goes for frames and workers, too: each has a process of its own, and the window
 passes on what they say to each other.
 
+The window itself is locked in, too, once it has started. On Linux (with
+Landlock and seccomp) it can't open your files, write any, start programs or look
+into others; on bryairBSD it's `nobody`, who owns nothing. What's left to do for
+it do small helpers that know only that one thing: one opens files to read them,
+one starts the program that plays sound, prints or is a private window, one keeps
+the files below, and one the copies in `~/.cache`. Each can only do its own part.
+
+Files that you open are strangers' as well, mostly. A page that's a file:
+
+- starts offline. If it wants to use the internet, or to open an address there,
+  you're asked
+- gets pictures, styles, scripts, fonts and films from its own folder and what's in
+  there, but not from elsewhere, also not through links
+- can't read any file with a script, not even those
+- keeps what it remembers to itself: no other file sees that
+
+Hidden files, like the keys in `~/.ssh`, aren't opened for anyone, and neither are
+devices or what's in `/proc`.
+
 Apps on bryairBSD run as root for now, so the browser gives that up before it
 loads anything, and goes on as `nobody`, who's only allowed to use the speakers
-besides. Two small helpers stay behind: one only
-keeps the files below and opens new ones in `~/Downloads`, the other only looks
-after `~/.cache/bryBrowser`.
+besides. The helpers that write can't reach anything but their own folder and
+`~/Downloads`: Capsicum sees to that.
 
 Encryption is TLS 1.3, or 1.2 with only the ciphers that are still safe. Servers
 have to prove who they are with a certificate that the system's own list

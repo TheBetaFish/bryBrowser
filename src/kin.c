@@ -164,6 +164,11 @@ kin_origin(struct tab *t)
 			t->within = xstrdup(url_split(kin_rights(tab_top(t)),
 			    &at) && at.host[0] != '\0' ? site_of(at.host) :
 			    "local");
+	/* Files have no site, so each is on its own. */
+	if (starts(rights, "file:")) {
+		t->jar = xstrndup(rights, strcspn(rights, "?#"));
+		return;
+	}
 	t->jar = t->within != NULL ? xprintf("%s#within=%s", t->origin,
 	    t->within) : xstrdup(t->origin);
 }
@@ -1106,7 +1111,9 @@ hear_sock(struct tab *t, struct reader *r)
 			    compat_for(at) ? NET_COMPAT : NET_AGENT, t->within,
 			    !site_same(rights, to) };
 
-			if (ads_blocked(tab_top(t)->url, to))
+			if (tab_offline(t, s))
+				;
+			else if (ads_blocked(tab_top(t)->url, to))
 				tab_top(t)->ads++;
 			else
 				k = sock_open(&w, t, id);

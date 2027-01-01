@@ -4,6 +4,8 @@
 #include "crypto.h"
 #include "edit.h"
 #include "font.h"
+#include "fence.h"
+#include "hands.h"
 #include "keeper.h"
 #include "kin.h"
 #include "logins.h"
@@ -73,10 +75,10 @@ static struct {
  * nothing away from what the user was about to do. */
 static struct {
 	enum { CARD_NONE, CARD_SAVE, CARD_FILL, CARD_SHUT,
-	    CARD_PRINT } kind;
+	    CARD_PRINT, CARD_NET, CARD_LEAVE } kind;
 	int tab, cell;
 	int64_t since;
-	char *origin, *name, *word;
+	char *origin, *name, *word;	/* name: also the address to open */
 	int who[5], n;			/* logins to choose from */
 	unsigned turn;			/* they're still the same */
 } card;
@@ -562,14 +564,16 @@ static bool
 card_button(int i, struct area *a, const char **text)
 {
 	static const char *const save[] = { "Save", "Never here", "Not now" },
-	    *const shut[] = { "Unlock", "Not now" };
+	    *const shut[] = { "Unlock", "Not now" },
+	    *const net[] = { "Allow", "Stay offline" },
+	    *const leave[] = { "Open it", "Stay here" };
 	struct area c = card_place();
-	int n = card.kind == CARD_SAVE ? 3 : card.kind == CARD_SHUT ? 2 :
-	    card.n, w = (c.w - 24 - 8 * (n - 1)) / (n > 0 ? n : 1);
+	int n = card.kind == CARD_SAVE ? 3 : card.kind == CARD_FILL ? card.n :
+	    2, w = (c.w - 24 - 8 * (n - 1)) / (n > 0 ? n : 1);
 
 	if (card.kind == CARD_PRINT) {
 		static char row[3][40];
-		bool both = keeper_prints();
+		bool both = hands_prints();
 
 		n = both ? 5 : 4;
 		snprintf(row[0], sizeof(row[0]), "Paper: %s", settings.letter ?
@@ -603,7 +607,8 @@ card_button(int i, struct area *a, const char **text)
 		*text = logins[card.who[i]].name;
 	} else {
 		*a = (struct area){ c.x + 12 + i * (w + 8), c.y + 60, w, 28 };
-		*text = card.kind == CARD_SAVE ? save[i] : shut[i];
+		*text = (card.kind == CARD_SAVE ? save : card.kind == CARD_NET ?
+		    net : card.kind == CARD_LEAVE ? leave : shut)[i];
 	}
 	return true;
 }
@@ -633,13 +638,18 @@ draw_card(struct image *im)
 	bold.bold = true;
 	line = card.kind == CARD_PRINT ? xstrdup("Print this page") : card.kind
 	    == CARD_FILL ? xprintf("Sign in to %s as", host) :
-	    xstrdup(card.kind == CARD_SHUT ? "Your passwords are locked" :
+	    xstrdup(card.kind == CARD_NET ? "This file wants to use the "
+	    "internet" : card.kind == CARD_LEAVE ? "This file wants to open" :
+	    card.kind == CARD_SHUT ? "Your passwords are locked" :
 	    login_find(card.origin, card.name) >= 0 ? "Change the saved "
 	    "password?" : "Save this password?");
 	label(im, c.x + 14, c.y + 24, c.w - 50, line, &bold, l->ink);
 	free(line);
 	if (card.kind != CARD_FILL && card.kind != CARD_PRINT) {
-		line = card.kind == CARD_SHUT ? xprintf("for %s", host) :
+		line = card.kind == CARD_NET ? xstrdup("It could send what it "
+		    "knows to anyone.") : card.kind == CARD_LEAVE ?
+		    xstrdup(card.name) : card.kind == CARD_SHUT ?
+		    xprintf("for %s", host) :
 		    *card.name != '\0' ? xprintf("%s at %s", card.name, host) :
 		    xprintf("at %s", host);
 		label(im, c.x + 14, c.y + 46, c.w - 28, line, &small_style,
@@ -660,7 +670,8 @@ draw_card(struct image *im)
 			bde_button(bde(im), l, a.x, a.y, a.w, a.h, more != NULL
 			    ? more : *text != '\0' ? text : "(no name)",
 			    ui.hot == HOT_CARD + 1 + i, card.kind == CARD_PRINT ?
-			    i == 3 : i == 0 && card.kind != CARD_FILL);
+			    i == 3 : card.kind == CARD_NET ? i == 1 : i == 0 &&
+			    card.kind != CARD_FILL);
 			free(more);
 			continue;
 		}
@@ -781,6 +792,21 @@ card_hear(struct tab *t, int what, struct reader *r)
 		card_drop();
 }
 
+/* A page that's a file wants something from the internet, or, if there's an
+ * address, to open that. */
+static void
+card_ask(struct tab *t, const char *url)
+{
+	if (url == NULL && card.kind != CARD_NONE)
+		return;
+	card_drop();
+	card.kind = url != NULL ? CARD_LEAVE : CARD_NET;
+	card.name = xstrdup(url != NULL ? url : "");
+	card.tab = t->id;
+	card.cell = t->cell;
+	card.since = now_ms();
+}
+
 /* The card for printing. The cell is the page's, or a frame's that asked. */
 static void
 card_print(int cell)
@@ -848,7 +874,7 @@ print_hear(struct tab *t, struct reader *r)
 		return;
 	}
 	if (paper.to_printer)
-		say = keeper_print(paper.title, paper.file.p, paper.file.n) ?
+		say = hands_print(paper.title, paper.file.p, paper.file.n) ?
 		    xstrdup("It's on its way to the printer.") :
 		    xprintf("It can't be printed: %s", strerror(errno));
 	else {
@@ -925,6 +951,23 @@ card_use(int i)
 		if (i == 0)
 			tab_new("about:passwords", true, NULL);
 		break;
+	case CARD_NET:
+		if (i == 0 && t != NULL) {
+			free(t->online);
+			t->online = xstrdup(t->url);
+			tab_reload(t);
+		}
+		break;
+	case CARD_LEAVE:
+		if (i == 0 && t != NULL) {
+			char *url = xstrdup(card.name);
+
+			card_drop();
+			tab_go(t, url, NULL, 0, NULL, NULL);
+			free(url);
+			return;
+		}
+		break;
 	default:
 		break;
 	}
@@ -943,7 +986,8 @@ card_check(void)
 		return;
 	for (i = 0; i < tabs.n && tabs.tab[i]->id != card.tab; i++)
 		;
-	if (i == tabs.n || now_ms() - card.since > CARD_LONG ||
+	if (i == tabs.n || (now_ms() - card.since > CARD_LONG && card.kind !=
+	    CARD_NET) ||
 	    (card.kind != CARD_SAVE && tab_of_cell(card.cell) == NULL) ||
 	    (card.kind == CARD_FILL && card.turn != logins_turn))
 		card_drop();
@@ -1153,11 +1197,11 @@ command(int c)
 			    12 : t->url);
 		return;
 	case CMD_PRIVATE:
-		keeper_private("");
+		hands_private("");
 		return;
 	case CMD_LINK_PRIVATE:
 		if (ui.menu_link != NULL)
-			keeper_private(ui.menu_link);
+			hands_private(ui.menu_link);
 		return;
 	case CMD_MARK:
 		if (settings.private)
@@ -2158,11 +2202,10 @@ run(const char *url)
 
 /* Without a window: load a page, and write it down as a picture or text. */
 static int
-alone(const char *url, const char *out, int w, int h, float zoom)
+alone(const char *url, FILE *o, const char *out, int w, int h, float zoom)
 {
 	int64_t end = now_ms() + 30000;
 	struct tab *t;
-	FILE *o;
 	bool late = false;
 
 	tabs.accent = 0xff3b76d6;
@@ -2189,11 +2232,6 @@ alone(const char *url, const char *out, int w, int h, float zoom)
 	}
 	if (!tabs.out_done || !tabs.out_there) {
 		fprintf(stderr, "bryBrowser: nothing came of %s\n", url);
-		return 1;
-	}
-	o = strcmp(out, "-") == 0 ? stdout : fopen(out, "wb");
-	if (o == NULL) {
-		perror(out);
 		return 1;
 	}
 	if (tabs.dump == DUMP_VIEW || tabs.dump == DUMP_ALL)
@@ -2225,6 +2263,7 @@ int
 main(int argc, char **argv)
 {
 	const char *out = NULL, *url;
+	FILE *file;
 	char *typed_url, path[4096];
 	int c, w = 1000, h = 700, dump = DUMP_TEXT;
 	float zoom = 1;
@@ -2282,7 +2321,7 @@ main(int argc, char **argv)
 	    4, ".pdf") == 0)
 		dump = DUMP_PDF;
 	url = optind < argc ? argv[optind] : NULL;
-	if (settings.private && url == NULL && (url = getenv(KEEPER_URL)) !=
+	if (settings.private && url == NULL && (url = getenv(HANDS_URL)) !=
 	    NULL && !starts(url, "http:") && !starts(url, "https:"))
 		url = NULL;
 	if (url == NULL && out != NULL)
@@ -2291,17 +2330,14 @@ main(int argc, char **argv)
 		dump = DUMP_TEXT;
 	tabs.notice = notice;
 	tabs.show = tabs_show;
+	tabs.ask = card_ask;
 	tabs.hear = hear;
 	tabs_ready();
 	/* Pages' processes know what this one does now: nothing yet. */
 	cell_nursery(view_run, view_warm);
-	if (url != NULL && strchr(url, ':') == NULL && access(url, R_OK) == 0 &&
+	if (url != NULL && (*url == '/' || strchr(url, ':') == NULL) && access(url, R_OK) == 0 &&
 	    realpath(url, path) != NULL) {
-		struct buf b = { 0 };
-
-		buf_str(&b, "file://");
-		url_escape(&b, path, strlen(path), false);
-		typed_url = b.p;
+		typed_url = url_of_path(path);
 		tabs.given = page_given(typed_url, path);
 	} else
 		typed_url = url != NULL ? url_typed(url) : NULL;
@@ -2309,18 +2345,28 @@ main(int argc, char **argv)
 		typed_url = xstrdup("");
 	if (out != NULL) {
 		tabs.dump = dump;
+		tabs.ask = NULL;
+		file = strcmp(out, "-") == 0 ? stdout : fopen(out, "wb");
+		if (file == NULL) {
+			perror(out);
+			return 1;
+		}
+		hands_start(false);
+		fence_window(NULL);
 		net_start();
-		return alone(typed_url, out, w, h, zoom);
+		return alone(typed_url, file, out, w, h, zoom);
 	}
 	ui.b = bde_connect("bryBrowser");
 	if (ui.b == NULL) {
 		fprintf(stderr, "bryBrowser: no desktop: %s\n", strerror(errno));
 		return 1;
 	}
+	hands_start(true);
 	if (!keeper_start(typed_url, tabs.given != NULL ? tabs.given->data.p :
 	    "", tabs.given != NULL ? tabs.given->data.n : 0,
 	    settings.private))
 		return 0;		/* the one that runs has it */
+	fence_window(NULL);
 	recall_load();
 	net_start();
 	look();
