@@ -337,9 +337,8 @@ third(void)
 static void
 downloads(void)
 {
-	char *name, *other, path[300];
+	char *name, *other;
 	int fd = keeper_download("../a/x.bin", &name), no;
-	struct stat st;
 
 	is("a download has a place", fd >= 0 && write(fd, "abc", 3) == 3);
 	no = keeper_download("../a/x.bin", &other);
@@ -349,14 +348,6 @@ downloads(void)
 	close(no);
 	keeper_download_end(name, true);
 	keeper_download_end(other, false);
-	usleep(200000);
-	snprintf(path, sizeof(path), "%s/Downloads/%s", getenv("HOME"), name);
-	is("it's there", stat(path, &st) == 0 && st.st_size == 3);
-	unlink(path);
-	snprintf(path, sizeof(path), "%s/Downloads/%s", getenv("HOME"), other);
-	is("and the other isn't", stat(path, &st) != 0);
-	snprintf(path, sizeof(path), "%s/Downloads", getenv("HOME"));
-	rmdir(path);
 }
 
 static void
@@ -410,6 +401,17 @@ main(void)
 		wrong++;
 	}
 	usleep(200000);			/* the last helper ends */
+	snprintf(path, sizeof(path), "%s/Downloads/_a_x.bin", home);
+	if (stat(path, &st) != 0 || st.st_size != 3) {
+		printf("not ok: the download isn't there\n");
+		wrong++;
+	}
+	unlink(path);
+	snprintf(path, sizeof(path), "%s/Downloads", home);
+	if (rmdir(path) != 0) {		/* The other one wasn't wanted. */
+		printf("not ok: there's something else in %s\n", path);
+		wrong++;
+	}
 	for (i = 0; i < COUNT(file); i++) {
 		snprintf(path, sizeof(path), "%s/.config/bryBrowser/%s", home,
 		    file[i]);
