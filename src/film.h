@@ -25,6 +25,7 @@ struct frame {
 };
 
 struct film;
+struct crew;
 /* head: what the file says before the first one */
 struct film *film_new(int kind, const uint8_t *head, size_t n);
 /* One packet. True if there's a picture to show, which stays until the next
@@ -32,8 +33,15 @@ struct film *film_new(int kind, const uint8_t *head, size_t n);
 bool film_read(struct film *f, const uint8_t *data, size_t n,
     struct frame *out);
 void film_free(struct film *f);
+/* Those that it works with, and that can help with its pictures when it's done:
+ * or NULL */
+struct crew *film_crew(const struct film *f);
 /* As pixels. What it's for has to be as large as the frame. */
-void frame_paint(const struct frame *f, uint32_t *px);
+void frame_paint(const struct frame *f, uint32_t *px, struct crew *c);
+/* To another size, fast: between two pixels each, or the mean of 2 x 2 before
+ * that if it gets a lot smaller */
+void film_scale(const uint32_t *px, int pw, int ph, uint32_t *out, int w,
+    int h, struct crew *c);
 bool film_key(int kind, const uint8_t *data, size_t n);
 
 struct vp8;
@@ -44,11 +52,13 @@ void vp8_free(struct vp8 *v);
 struct vp9;
 struct vp9 *vp9_new(void);
 bool vp9_read(struct vp9 *v, const uint8_t *data, size_t n, struct frame *out);
+struct crew *vp9_crew(const struct vp9 *v);
 void vp9_free(struct vp9 *v);
 
 struct av1;
 struct av1 *av1_new(void);
 bool av1_read(struct av1 *v, const uint8_t *data, size_t n, struct frame *out);
+struct crew *av1_crew(const struct av1 *v);
 void av1_free(struct av1 *v);
 
 #endif

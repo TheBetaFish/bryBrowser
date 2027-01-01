@@ -21,6 +21,10 @@ struct picture {
 	bool scaled_crisp;
 	bool film;		/* it's another one soon, so it has to be
 				 * scaled fast; and nothing shines through */
+	/* The player has scaled it already, to the size that was wanted for the
+	 * last one: or else NULL */
+	const uint32_t *fit;
+	int fit_w, fit_h, want_w, want_h;
 	/* The last one that was scaled */
 	uint32_t *scaled;
 	int scaled_w, scaled_h, scaled_frame;

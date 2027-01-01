@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: 0BSD */
 /* Films: what all kinds need, and from their pictures to pixels. */
 #include "filmint.h"
+#include "crew.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -42,6 +43,13 @@ film_read(struct film *f, const uint8_t *data, size_t n, struct frame *out)
 	return f->kind == FILM_VP8 ? vp8_read(f->vp8, data, n, out) :
 	    f->kind == FILM_VP9 ? vp9_read(f->vp9, data, n, out) :
 	    av1_read(f->av1, data, n, out);
+}
+
+struct crew *
+film_crew(const struct film *f)
+{
+	return f->kind == FILM_VP9 ? vp9_crew(f->vp9) : f->kind == FILM_AV1 ?
+	    av1_crew(f->av1) : NULL;
 }
 
 void
@@ -397,16 +405,17 @@ shallow(uint8_t *to, const uint16_t *from, int n, int bits, bool full)
 }
 
 static void
-deep_paint(const struct frame *f, uint32_t *px)
+deep_paint(const struct frame *f, uint32_t *px, int y, int to)
 {
 	struct mix m = mix_for(f);
-	int cw = (f->w + f->sx) >> f->sx, ch = (f->h + f->sy) >> f->sy, x, y, i;
+	int cw = (f->w + f->sx) >> f->sx, ch = (f->h + f->sy) >> f->sy, x, i;
 	size_t room = (size_t)f->w + 16;
 	uint8_t *mem = xmalloc(room * 7), *l = mem, *c[2], *u, *v;
 	const uint16_t *at;
 
 	memset(mem, 128, room * 7);
-	for (y = 0; y < f->h; y++, px += f->w) {
+	px += (size_t)y * (size_t)f->w;
+	for (; y < to; y++, px += f->w) {
 		int cy = y >> f->sy, other = cy;
 
 		shallow(l, f->deep[0] + y * (ptrdiff_t)f->ys, f->w, f->bits,
@@ -444,20 +453,21 @@ deep_paint(const struct frame *f, uint32_t *px)
 	free(mem);
 }
 
-void
-frame_paint(const struct frame *f, uint32_t *px)
+/* The rows from y on, which has to be even */
+static void
+rows_paint(const struct frame *f, uint32_t *px, int y, int to)
 {
 	struct mix m = mix_for(f);
-	int cw = (f->w + f->sx) >> f->sx, y, x;
+	int cw = (f->w + f->sx) >> f->sx, x;
 	uint8_t *wide, *u, *v;
 
 	if (f->deep[0] != NULL) {
-		deep_paint(f, px);
+		deep_paint(f, px, y, to);
 		return;
 	}
 	wide = xmalloc((size_t)(cw + 8) * 4);
-
-	for (y = 0; y < f->h; y++, px += f->w) {
+	px += (size_t)y * (size_t)f->w;
+	for (; y < to; y++, px += f->w) {
 		const uint8_t *l = f->y + y * (ptrdiff_t)f->ys;
 
 		u = f->u + (y >> f->sy) * (ptrdiff_t)f->uvs;
@@ -479,4 +489,187 @@ frame_paint(const struct frame *f, uint32_t *px)
 		row_paint(px, l, u, v, f->w, &m);
 	}
 	free(wide);
+}
+
+/* It's done in this many parts, if there's somebody to help. */
+enum { PARTS = 16 };
+
+struct painting {
+	const struct frame *f;
+	uint32_t *px;
+};
+
+static void
+part_paint(void *with, int i, int who)
+{
+	const struct painting *p = with;
+	int h = p->f->h;
+
+	(void)who;
+	rows_paint(p->f, p->px, h * i / PARTS & ~1, i + 1 == PARTS ? h :
+	    h * (i + 1) / PARTS & ~1);
+}
+
+void
+frame_paint(const struct frame *f, uint32_t *px, struct crew *c)
+{
+	if (c == NULL)
+		rows_paint(f, px, 0, f->h);
+	else
+		crew_do(c, part_paint, &(struct painting){ f, px }, PARTS);
+}
+
+/* ---- Another size ---- */
+struct scaling {
+	const uint32_t *px;
+	uint32_t *out;
+	int pw, ph, w, h;
+};
+
+static void
+part_halve(void *with, int i, int who)
+{
+	const struct scaling *s = with;
+	int x, y;
+
+	(void)who;
+	for (y = s->h * i / PARTS; y < s->h * (i + 1) / PARTS; y++) {
+		const uint32_t *a = s->px + (size_t)y * 2 * (size_t)s->pw,
+		    *b = a + s->pw;
+		uint32_t *to = s->out + (size_t)y * (size_t)s->w;
+
+		for (x = 0; x < s->w; x++, a += 2, b += 2) {
+			uint32_t rb = (a[0] & 0xff00ff) + (a[1] & 0xff00ff) +
+			    (b[0] & 0xff00ff) + (b[1] & 0xff00ff) + 0x20002,
+			    g = (a[0] & 0xff00) + (a[1] & 0xff00) + (b[0] &
+			    0xff00) + (b[1] & 0xff00) + 0x200;
+
+			to[x] = 0xff000000 | (rb >> 2 & 0xff00ff) | (g >> 2 &
+			    0xff00);
+		}
+	}
+}
+
+/* Between a and b: f is how much of b, in 256ths */
+static inline uint32_t
+between(uint32_t a, uint32_t b, uint32_t f)
+{
+	uint32_t rb = ((a & 0xff00ff) * (256 - f) + (b & 0xff00ff) * f) >> 8 &
+	    0xff00ff;
+	uint32_t g = ((a >> 8 & 0xff) * (256 - f) + (b >> 8 & 0xff) * f) &
+	    0xff00;
+
+	return 0xff000000 | rb | g;
+}
+
+static void
+rows_mix(uint32_t *to, const uint32_t *a, const uint32_t *b, uint32_t f, int n)
+{
+	int i = 0;
+
+#ifdef __SSE2__
+	const __m128i zero = _mm_setzero_si128(), fb = _mm_set1_epi16((short)
+	    f), fa = _mm_set1_epi16((short)(256 - f));
+	__m128i p, q, low, high;
+
+	for (; i + 4 <= n; i += 4) {
+		p = _mm_loadu_si128((const __m128i *)(a + i));
+		q = _mm_loadu_si128((const __m128i *)(b + i));
+		low = _mm_srli_epi16(_mm_add_epi16(_mm_mullo_epi16(
+		    _mm_unpacklo_epi8(p, zero), fa), _mm_mullo_epi16(
+		    _mm_unpacklo_epi8(q, zero), fb)), 8);
+		high = _mm_srli_epi16(_mm_add_epi16(_mm_mullo_epi16(
+		    _mm_unpackhi_epi8(p, zero), fa), _mm_mullo_epi16(
+		    _mm_unpackhi_epi8(q, zero), fb)), 8);
+		_mm_storeu_si128((__m128i *)(to + i), _mm_packus_epi16(low,
+		    high));
+	}
+#endif
+	for (; i < n; i++)
+		to[i] = between(a[i], b[i], f);
+}
+
+/* from has one more, for the last pixel's neighbor */
+static void
+row_scale(uint32_t *to, int w, const uint32_t *from, int pw)
+{
+	int64_t by = ((int64_t)pw << 16) / w, at = by / 2 - 32768, k;
+	int x = 0;
+
+#ifdef __SSE2__
+	const __m128i zero = _mm_setzero_si128(), all = _mm_set1_epi32((int)
+	    0xff000000);
+
+	for (; x + 2 <= w; x += 2) {
+		__m128i v[2], f;
+		int i, part;
+
+		for (i = 0; i < 2; i++, at += by) {
+			k = at < 0 ? 0 : at;
+			part = (int)(k >> 8 & 255);
+			f = _mm_shufflelo_epi16(_mm_cvtsi32_si128(256 - part),
+			    0);
+			f = _mm_unpacklo_epi64(f, _mm_shufflelo_epi16(
+			    _mm_cvtsi32_si128(part), 0));
+			v[i] = _mm_mullo_epi16(_mm_unpacklo_epi8(
+			    _mm_loadl_epi64((const __m128i *)(from + (k >>
+			    16))), zero), f);
+			v[i] = _mm_srli_epi16(_mm_add_epi16(v[i],
+			    _mm_unpackhi_epi64(v[i], v[i])), 8);
+		}
+		f = _mm_unpacklo_epi64(v[0], v[1]);
+		_mm_storel_epi64((__m128i *)(to + x), _mm_or_si128(
+		    _mm_packus_epi16(f, f), all));
+	}
+#endif
+	for (; x < w; x++, at += by) {
+		k = at < 0 ? 0 : at;
+		to[x] = between(from[k >> 16], from[(k >> 16) + 1],
+		    (uint32_t)(k >> 8 & 255));
+	}
+}
+
+static void
+part_scale(void *with, int i, int who)
+{
+	const struct scaling *s = with;
+	uint32_t *mixed = xmalloc(((size_t)s->pw + 1) * 4);
+	int64_t at;
+	int y;
+
+	(void)who;
+	for (y = s->h * i / PARTS; y < s->h * (i + 1) / PARTS; y++) {
+		const uint32_t *a;
+
+		at = ((int64_t)(2 * y + 1) * s->ph * 128) / s->h - 128;
+		at = at < 0 ? 0 : at;
+		a = s->px + (size_t)(at >> 8) * (size_t)s->pw;
+		rows_mix(mixed, a, (at >> 8) + 1 < s->ph ? a + s->pw : a,
+		    (uint32_t)(at & 255), s->pw);
+		mixed[s->pw] = mixed[s->pw - 1];
+		row_scale(s->out + (size_t)y * (size_t)s->w, s->w, mixed,
+		    s->pw);
+	}
+	free(mixed);
+}
+
+void
+film_scale(const uint32_t *px, int pw, int ph, uint32_t *out, int w, int h,
+    struct crew *c)
+{
+	struct scaling s = { .pw = pw, .ph = ph };
+	uint32_t *own = NULL;
+
+	while (w * 2 <= pw && h * 2 <= ph) {
+		s = (struct scaling){ px, NULL, pw, ph, pw / 2, ph / 2 };
+		s.out = xmalloc((size_t)s.w * (size_t)s.h * 4);
+		crew_do(c, part_halve, &s, PARTS);
+		free(own);
+		px = own = s.out;
+		pw = s.w;
+		ph = s.h;
+	}
+	s = (struct scaling){ px, out, pw, ph, w, h };
+	crew_do(c, part_scale, &s, PARTS);
+	free(own);
 }

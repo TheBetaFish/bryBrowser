@@ -2,6 +2,7 @@
 /* Plays files that are partly broken, and does everything that a page can do
  * with them, in any order: fuzzplay SEED SECONDS FILE... Built with sanitizers,
  * by make fuzzplay; for those of threads, make fuzzplay SAN=thread. */
+#include "../src/crew.h"
 #include "../src/player.h"
 #include "../src/speaker.h"
 
@@ -118,7 +119,10 @@ play(const struct file *files, int nfiles, int news)
 		case 0: player_play(p, roll(4) != 0); break;
 		case 1: player_seek(p, moment()); break;
 		case 2: player_rate(p, (roll(100) + 1) / 20.0, roll(2)); break;
-		case 3: player_gain(p, roll(10) / 5.0); break;
+		case 3:
+			player_gain(p, roll(10) / 5.0);
+			player_fit(p, roll(900), roll(700));
+			break;
 		case 4:
 			if (src[s].script)
 				player_cut(p, k);
@@ -152,6 +156,10 @@ play(const struct file *files, int nfiles, int news)
 		if (player_shot(p) != NULL) {
 			const struct shot *z = player_shot(p);
 
+			if (z->fit_w > 0 && z->fit[(size_t)z->fit_w * (size_t)
+			    z->fit_h - 1] >> 24 != 255)
+				abort();
+
 			if (z->px[(size_t)z->w * (size_t)z->h - 1] >> 24 != 255)
 				abort();
 		}
@@ -175,6 +183,7 @@ main(int argc, char **argv)
 
 	if (argc < 4)
 		return 2;
+	crew_look();
 	seed = strtoull(argv[1], NULL, 10) * 0x9e3779b97f4a7c15u + 1;
 	end = now_ms() + atoi(argv[2]) * 1000;
 	for (i = 3; i < argc; i++)

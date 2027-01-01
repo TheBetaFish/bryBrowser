@@ -2,6 +2,7 @@
 /* What all pictures have in common, and the PNG and GIF ones, from their
  * specifications. */
 #include "picture.h"
+#include "film.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -128,78 +129,6 @@ scale_row(const uint32_t *in, int step, int from, uint32_t *out, int ostep,
 	}
 }
 
-/* Between two pixels each, or the mean of 2 x 2 before that if it gets a lot
- * smaller: for films */
-static void
-scale_film(const uint32_t *px, int pw, int ph, uint32_t *out, int w, int h)
-{
-	uint32_t *half = NULL, *mixed, *own = NULL;
-	int x, y, i;
-
-	while (w * 2 <= pw && h * 2 <= ph) {
-		int hw = pw / 2, hh = ph / 2;
-
-		half = xmalloc((size_t)hw * (size_t)hh * 4);
-		for (y = 0; y < hh; y++) {
-			const uint32_t *a = px + (size_t)y * 2 * (size_t)pw,
-			    *b = a + pw;
-			uint32_t *to = half + (size_t)y * (size_t)hw;
-
-			for (x = 0; x < hw; x++, a += 2, b += 2) {
-				uint32_t rb = (a[0] & 0xff00ff) + (a[1] &
-				    0xff00ff) + (b[0] & 0xff00ff) + (b[1] &
-				    0xff00ff) + 0x20002, g = (a[0] & 0xff00) +
-				    (a[1] & 0xff00) + (b[0] & 0xff00) + (b[1] &
-				    0xff00) + 0x200;
-
-				to[x] = 0xff000000 | (rb >> 2 & 0xff00ff) |
-				    (g >> 2 & 0xff00);
-			}
-		}
-		free(own);
-		px = own = half;
-		pw = hw;
-		ph = hh;
-	}
-	/* One more, for the last pixel's neighbor */
-	mixed = xmalloc(((size_t)pw + 1) * 4);
-	for (y = 0; y < h; y++, out += w) {
-		int64_t at = ((int64_t)(2 * y + 1) * ph * 128) / h - 128, by;
-		const uint32_t *a, *b;
-		uint32_t f;
-
-		at = at < 0 ? 0 : at;
-		a = px + (size_t)(at >> 8) * (size_t)pw;
-		b = (at >> 8) + 1 < ph ? a + pw : a;
-		f = (uint32_t)(at & 255);
-		for (i = 0; i < pw; i++) {
-			uint32_t rb = ((a[i] & 0xff00ff) * (256 - f) + (b[i] &
-			    0xff00ff) * f) >> 8 & 0xff00ff, g = ((a[i] >> 8 &
-			    0xff) * (256 - f) + (b[i] >> 8 & 0xff) * f) &
-			    0xff00;
-
-			mixed[i] = rb | g;
-		}
-		mixed[pw] = mixed[pw - 1];
-		by = ((int64_t)pw << 16) / w;
-		at = by / 2 - 32768;
-		for (x = 0; x < w; x++, at += by) {
-			int64_t k = at < 0 ? 0 : at;
-			const uint32_t *p = mixed + (k >> 16);
-			uint32_t rb, g;
-
-			f = (uint32_t)(k >> 8 & 255);
-			rb = ((p[0] & 0xff00ff) * (256 - f) + (p[1] &
-			    0xff00ff) * f) >> 8 & 0xff00ff;
-			g = ((p[0] >> 8 & 0xff) * (256 - f) + (p[1] >> 8 &
-			    0xff) * f) & 0xff00;
-			out[x] = 0xff000000 | rb | g;
-		}
-	}
-	free(mixed);
-	free(own);
-}
-
 /* image-rendering: pixelated */
 bool picture_crisp;
 
@@ -218,6 +147,14 @@ picture_at(struct picture *p, int frame, int w, int h, uint32_t color)
 	px = p->px + (size_t)frame * p->w * p->h;
 	if (p->svg == NULL && w == p->w && h == p->h)
 		return px;
+	if (p->film && !picture_crisp) {
+		if ((int64_t)w * h > (int64_t)p->want_w * p->want_h) {
+			p->want_w = w;
+			p->want_h = h;
+		}
+		if (p->fit != NULL && p->fit_w == w && p->fit_h == h)
+			return p->fit;
+	}
 	if (p->scaled != NULL && p->scaled_crisp != picture_crisp) {
 		free(p->scaled);
 		p->scaled = NULL;
@@ -232,7 +169,7 @@ picture_at(struct picture *p, int frame, int w, int h, uint32_t color)
 		p->scaled_w = w;
 		p->scaled_h = h;
 		p->scaled_frame = frame;
-		scale_film(px, p->w, p->h, p->scaled, w, h);
+		film_scale(px, p->w, p->h, p->scaled, w, h, NULL);
 		return p->scaled;
 	}
 	free(p->scaled);
@@ -249,7 +186,7 @@ picture_at(struct picture *p, int frame, int w, int h, uint32_t color)
 		return p->scaled;
 	}
 	if (p->film && !picture_crisp) {
-		scale_film(px, p->w, p->h, p->scaled, w, h);
+		film_scale(px, p->w, p->h, p->scaled, w, h, NULL);
 		return p->scaled;
 	}
 	if (picture_crisp) {

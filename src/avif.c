@@ -328,7 +328,7 @@ frame_put(struct canvas *c, struct frame *f, int x, int y, bool alpha)
 	px = malloc((size_t)f->w * (size_t)f->h * sizeof(*px));
 	if (px == NULL)
 		return false;
-	frame_paint(f, px);
+	frame_paint(f, px, NULL);
 	for (i = 0; i < h; i++)
 		memcpy(c->px + (size_t)(y + i) * (size_t)c->w + x, px +
 		    (size_t)i * (size_t)f->w, (size_t)w * sizeof(*px));

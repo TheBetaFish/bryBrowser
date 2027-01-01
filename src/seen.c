@@ -1007,7 +1007,24 @@ seen_paint(struct image *im, const struct image *was, struct sight *s,
 	else if (c.n > 0 || moves) {
 		struct rect part = { 0 };
 
-		rows_copy(im, was, view, 0, 0);
+		/* The largest part is drawn anew anyway. */
+		for (i = 1, m = 0; i < c.n; i++)
+			if (size_of(c.r[i]) > size_of(c.r[m]))
+				m = i;
+		if (c.n == 0)
+			rows_copy(im, was, view, 0, 0);
+		else {
+			struct rect r = c.r[m];
+
+			rows_copy(im, was, (struct rect){ 0, 0, im->w, r.y0 },
+			    0, 0);
+			rows_copy(im, was, (struct rect){ 0, r.y0, r.x0, r.y1 },
+			    0, 0);
+			rows_copy(im, was, (struct rect){ r.x1, r.y0, im->w,
+			    r.y1 }, 0, 0);
+			rows_copy(im, was, (struct rect){ 0, r.y1, im->w,
+			    im->h }, 0, 0);
+		}
 		if (moves) {
 			part = mv.in;
 			rows_copy(im, was, both(part, moved(part, mv.x, mv.y)),

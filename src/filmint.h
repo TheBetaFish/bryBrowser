@@ -85,6 +85,16 @@ shorts_load(const uint8_t *p)
 #endif
 }
 
+/* Only 4: what's next to them may be another thread's. */
+static inline shorts
+shorts_load4(const uint8_t *p)
+{
+	uint8_t few[8] = { 0 };
+
+	memcpy(few, p, 4);
+	return shorts_load(few);
+}
+
 /* n of them, 4 or 8, cut to what a byte can have */
 static inline void
 shorts_store(uint8_t *p, shorts v, int n)

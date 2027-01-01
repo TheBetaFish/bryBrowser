@@ -6,6 +6,7 @@
 #include <stdlib.h>
 
 #include "../src/box.h"
+#include "../src/crew.h"
 #include "../src/film.h"
 #include "../src/sound.h"
 
@@ -79,9 +80,9 @@ got(void *who, int track, struct packet *p)
 			    t->head.p, t->head.n);
 		film_key(t->kind, data, n);
 		if (films[track] != NULL && film_read(films[track], data, n,
-		    &f) && f.w * (long)f.h < 2000000 && roll(4) == 0) {
+		    &f) && f.w * (long)f.h < 2100000 && roll(4) == 0) {
 			px = malloc((size_t)f.w * (size_t)f.h * 4);
-			frame_paint(&f, px);
+			frame_paint(&f, px, film_crew(films[track]));
 			sum += px[(size_t)f.w * (size_t)f.h - 1];
 			free(px);
 		}
@@ -159,6 +160,7 @@ main(int argc, char **argv)
 	size_t n;
 	FILE *f;
 
+	crew_look();
 	for (i = 3; i < argc; i++) {
 		if ((f = fopen(argv[i], "rb")) == NULL)
 			return 2;

@@ -16,7 +16,8 @@ struct worker {
 
 struct crew {
 	pthread_mutex_t lock;
-	pthread_cond_t begin, end;
+	pthread_cond_t begin, end, step;
+	_Atomic int asleep;		/* until the next step */
 	struct worker all[CREW_MOST];
 	int workers;			/* beside the one that asks */
 	void (*f)(void *arg, int i, int who);
@@ -77,6 +78,7 @@ crew_new(void)
 	pthread_mutex_init(&c->lock, NULL);
 	pthread_cond_init(&c->begin, NULL);
 	pthread_cond_init(&c->end, NULL);
+	pthread_cond_init(&c->step, NULL);
 	pthread_attr_init(&how);
 	pthread_attr_setstacksize(&how, 1 << 20);
 	for (i = 0; i < processors - 1; i++) {
@@ -106,6 +108,7 @@ crew_free(struct crew *c)
 		pthread_join(c->all[i].thread, NULL);
 	pthread_cond_destroy(&c->begin);
 	pthread_cond_destroy(&c->end);
+	pthread_cond_destroy(&c->step);
 	pthread_mutex_destroy(&c->lock);
 	free(c);
 }
@@ -129,5 +132,35 @@ crew_do(struct crew *c, void (*f)(void *arg, int i, int who), void *arg, int n)
 	take(c, 0);
 	while (c->left > 0)
 		pthread_cond_wait(&c->end, &c->lock);
+	pthread_mutex_unlock(&c->lock);
+}
+
+void
+crew_tell(struct crew *c, _Atomic int *at, int far)
+{
+	atomic_store(at, far);
+	if (c == NULL || atomic_load(&c->asleep) == 0)
+		return;
+	pthread_mutex_lock(&c->lock);
+	pthread_cond_broadcast(&c->step);
+	pthread_mutex_unlock(&c->lock);
+}
+
+void
+crew_wait(struct crew *c, _Atomic int *at, int far)
+{
+	int i;
+
+	/* It's mostly there, or nearly. */
+	for (i = 0; i < 1000; i++)
+		if (atomic_load(at) >= far)
+			return;
+	if (c == NULL)
+		return;
+	pthread_mutex_lock(&c->lock);
+	atomic_fetch_add(&c->asleep, 1);
+	while (atomic_load(at) < far)
+		pthread_cond_wait(&c->step, &c->lock);
+	atomic_fetch_sub(&c->asleep, 1);
 	pthread_mutex_unlock(&c->lock);
 }

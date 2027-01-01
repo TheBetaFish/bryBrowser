@@ -98,7 +98,7 @@ struct player {
 
 	/* Pictures */
 	struct shot *queue, **queue_end, *shown, *unused;
-	int nshots;
+	int fit_w, fit_h;	/* how large they're shown, or 0 */
 	bool fresh;		/* none is shown since it started there */
 	uint64_t frames, dropped;
 
@@ -664,12 +664,13 @@ film_step(struct player *p)
 	size_t size = 0, need;
 	int i, waits = 0;
 	bool paint, good, set;
+	int fit_w, fit_h;
 
 	if (!used(p, FILM) || p->unplaced)
 		return false;
 	for (s = p->queue; s != NULL; s = s->next) {
 		waits++;
-		size += s->room;
+		size += s->room + s->fit_room;
 	}
 	if (waits >= (p->play || p->fresh ? 8 : 1) || (waits >= 2 && size +
 	    size / (size_t)waits > SHOTS_MOST))
@@ -711,6 +712,8 @@ film_step(struct player *p)
 		p->unused = s->next;
 	else
 		s = NULL;
+	fit_w = p->fit_w;
+	fit_h = p->fit_h;
 	pthread_mutex_unlock(&p->lock);
 
 	if (set) {
@@ -732,7 +735,18 @@ film_step(struct player *p)
 		s->h = f.h;
 		s->time = v.p->time;
 		s->lasts = end - v.p->time;
-		frame_paint(&f, s->px);
+		frame_paint(&f, s->px, film_crew(p->film));
+		s->fit_w = fit_w == f.w && fit_h == f.h ? 0 : fit_w;
+		s->fit_h = fit_h;
+		need = (size_t)s->fit_w * (size_t)fit_h * 4;
+		if (s->fit_room < need) {
+			free(s->fit);
+			s->fit = xmalloc(need);
+			s->fit_room = need;
+		}
+		if (s->fit_w > 0)
+			film_scale(s->px, f.w, f.h, s->fit, fit_w, fit_h,
+			    film_crew(p->film));
 	}
 
 	pthread_mutex_lock(&p->lock);
@@ -835,6 +849,7 @@ player_free(struct player *p)
 	while ((s = p->unused) != NULL) {
 		p->unused = s->next;
 		free(s->px);
+		free(s->fit);
 		free(s);
 	}
 	for (i = 0; i < 2; i++) {
@@ -1460,4 +1475,14 @@ const struct shot *
 player_shot(const struct player *p)
 {
 	return p->shown;
+}
+
+void
+player_fit(struct player *p, int w, int h)
+{
+	pthread_mutex_lock(&p->lock);
+	/* A page can ask for more than any screen has. */
+	p->fit_w = h <= 0 || (int64_t)w * h > 4096 * 2304 ? 0 : w;
+	p->fit_h = h;
+	pthread_mutex_unlock(&p->lock);
 }

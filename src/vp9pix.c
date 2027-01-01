@@ -498,7 +498,7 @@ film_undo(int16_t *c, int size, bool across, bool down, int rows, uint8_t *to,
 			c[0] = 0;
 			for (i = 0; i < n; i++, to += stride)
 				if (n == 4)
-					shorts_store(to, shorts_load(to) + add,
+					shorts_store(to, shorts_load4(to) + add,
 					    4);
 				else
 					for (x = 0; x < n; x += 8)
@@ -520,7 +520,7 @@ film_undo(int16_t *c, int size, bool across, bool down, int rows, uint8_t *to,
 		line_4(u, down);
 		add = all(1 << (shift - 1));
 		for (i = 0; i < 4; i++, to += stride)
-			shorts_store(to, shorts_load(to) + (plus(u[i], add) >>
+			shorts_store(to, shorts_load4(to) + (plus(u[i], add) >>
 			    shift), 4);
 		return;
 	}

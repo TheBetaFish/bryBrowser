@@ -522,10 +522,12 @@ pixels(struct sight *s, struct picture *p, int w, int h, uint32_t color)
 	return picture_at(p, frame, w, h, color);
 }
 
-/* Pixels at x, y, only where r is. Tiled if they're told to be. */
+/* Pixels at x, y, only where r is. Tiled if they're told to be. solid: nothing
+ * shines through them. */
 static void
 pixels_draw(struct image *im, const uint32_t *px, int w, int h, float x,
-    float y, bool tile_x, bool tile_y, const struct round *r, float opacity)
+    float y, bool tile_x, bool tile_y, const struct round *r, float opacity,
+    bool solid)
 {
 	struct limits l = limit(im, r->x0, r->y0, r->x1, r->y1);
 	int ox = (int)whole(x), oy = (int)whole(y), i, k;
@@ -554,7 +556,10 @@ pixels_draw(struct image *im, const uint32_t *px, int w, int h, float x,
 		for (i = l.x0; i < l.x1 && !ends; at = 0) {
 			int many = l.x1 - i < w - at ? l.x1 - i : w - at;
 
-			over_pixels(row + i, from + at, most, many);
+			if (solid && most == 255)
+				memcpy(row + i, from + at, (size_t)many * 4);
+			else
+				over_pixels(row + i, from + at, most, many);
 			i += many;
 		}
 		if (!ends)
@@ -785,7 +790,8 @@ gradient_draw(struct image *im, const struct round *r, const struct gradient *g,
 		v[0] = left + 0.5f - x - mx;
 		v[1] = high + 0.5f - y - my;
 		pixels_draw(im, wash_of(steps, v, many_w, many_h), many_w,
-		    many_h, left, high, false, false, r, opacity);
+		    many_h, left, high, false, false, r, opacity,
+		    false);
 		free(steps);
 		return;
 	}
@@ -853,7 +859,7 @@ back_draw(struct image *im, struct sight *s, const struct style *st,
 		pixels_draw(im, px, t.w, t.h, x + len_px(k->x, w - pw), y +
 		    len_px(k->y, h - ph), k->repeat == W_repeat || k->repeat ==
 		    W_repeat_x, k->repeat == W_repeat || k->repeat ==
-		    W_repeat_y, r, opacity);
+		    W_repeat_y, r, opacity, false);
 		free(px);
 		return;
 	}
@@ -892,7 +898,7 @@ back_draw(struct image *im, struct sight *s, const struct style *st,
 	pixels_draw(im, pixels(s, p, (int)pw, (int)ph, st->color), (int)pw,
 	    (int)ph, x + len_px(k->x, w - pw), y + len_px(k->y, h - ph),
 	    k->repeat == W_repeat || k->repeat == W_repeat_x, k->repeat ==
-	    W_repeat || k->repeat == W_repeat_y, r, opacity);
+	    W_repeat || k->repeat == W_repeat_y, r, opacity, p->film);
 	picture_crisp = false;
 }
 
@@ -1070,7 +1076,7 @@ picture_fit(struct image *im, struct sight *s, struct picture *p,
 		return;
 	picture_crisp = st->crisp == W_pixelated || st->crisp == W_crisp_edges;
 	pixels_draw(im, pixels(s, p, (int)pw, (int)ph, st->color), (int)pw,
-	    (int)ph, x, y, false, false, r, opacity);
+	    (int)ph, x, y, false, false, r, opacity, p->film);
 	picture_crisp = false;
 }
 
@@ -3055,7 +3061,11 @@ paint(struct image *im, struct sight *s)
 		for (i = 0; i < im->h; i++)
 			memset(im->px + (size_t)i * (size_t)im->stride, 0,
 			    (size_t)im->w * 4);
-	else
+	else if (l == NULL || l->canvas_box == NULL || s->bare ||
+	    l->canvas_box->style->bg >> 24 != 255 ||
+	    l->canvas_box->style->bg_clip == W_text ||
+	    l->canvas_box->style->bg_mixed != NULL)
+		/* Or else the page has its own, which covers it. */
 		fill_round(im, &all, s->dark ? 0xff1c1c1e : 0xffffffff);
 	s->holes = NULL;
 	if (s->places != NULL)

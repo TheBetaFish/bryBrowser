@@ -82,7 +82,13 @@ struct shot {			/* a picture */
 	int w, h;
 	double time, lasts;
 	size_t room;
+	uint32_t *fit;		/* the same at the size that was wanted, if
+				 * fit_w isn't 0 */
+	int fit_w, fit_h;
+	size_t fit_room;
 };
+/* How large they'll be shown */
+void player_fit(struct player *p, int w, int h);
 /* What's to be shown now, or NULL. It stays until player_work(). */
 const struct shot *player_shot(const struct player *p);
 

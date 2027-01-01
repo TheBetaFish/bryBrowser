@@ -11,6 +11,7 @@
 
 #include "bools.h"
 #include "vp9tab.h"
+#include "crew.h"
 
 enum { THIS, LAST, GOLDEN, OTHER };
 enum { NEAREST = 10, NEAR, ZERO, NEW };		/* after the 10 of film_guess */
@@ -45,7 +46,6 @@ struct counts {
 /* The blocks of a picture, for each 8x8 pixels */
 struct map {
 	struct cell *all, **at;
-	size_t used;
 	bool good;
 };
 
@@ -57,8 +57,6 @@ struct vp9 {
 	struct map map, before;
 	uint8_t *parts, *parts_new;	/* the segment of each */
 	uint8_t *up_cut, *up_part, *up_any[3];
-	uint8_t left_cut[8], left_part[8], left_any[3][16];
-	int from_col, to_col;		/* of the tile */
 
 	/* What the header says */
 	int profile, space, sx, sy;
@@ -87,7 +85,12 @@ struct vp9 {
 	int steps[8][2][2];		/* by part, color, first or not */
 	uint8_t levels[8][4][2];
 	bool learn;
-	int16_t *c;
+
+	struct crew *crew;
+	bool has_crew;
+	struct work *work;		/* for each column of tiles */
+	int work_n;
+	_Atomic int smoothed[FILM_SIDE * 2 / 64 + 1];	/* squares, by row */
 };
 
 /* In 4 and in 8 pixels */
@@ -812,6 +815,20 @@ struct here {
 	int x, y;			/* in 8 pixels */
 	int inside;			/* of the odds of how it moves */
 	struct move best[2], nearest[2], near[2];
+	struct counts *count;
+	int from_col, to_col;		/* of the tile */
+	uint8_t left_cut[8], left_part[8], left_any[3][16];
+	int16_t *c;
+};
+
+/* What a column of tiles needs for itself, so that several can be read at
+ * once */
+struct work {
+	_Alignas(16) int16_t c[1024];
+	struct here h;
+	struct counts count;
+	const uint8_t *data[4];		/* for each row */
+	size_t n[4];
 };
 
 static bool
@@ -851,14 +868,14 @@ part_read(struct here *h)
 	} else {
 		k->part = (uint8_t)part_near(v, h->x, h->y, k->kind);
 		if (v->parts_map && v->parts_near) {
-			near = flip(&h->b, v->near_odds[v->left_part[h->y &
+			near = flip(&h->b, v->near_odds[h->left_part[h->y &
 			    7] + v->up_part[h->x]]);
 			if (!near)
 				k->part = (uint8_t)walk(&h->b, part_tree,
 				    v->part_odds);
 			memset(v->up_part + h->x, near, (size_t)w);
 			for (i = 0; i < n; i++)
-				v->left_part[(h->y + i) & 7] = (uint8_t)near;
+				h->left_part[(h->y + i) & 7] = (uint8_t)near;
 		} else if (v->parts_map)
 			k->part = (uint8_t)walk(&h->b, part_tree,
 			    v->part_odds);
@@ -886,7 +903,7 @@ skip_read(struct here *h)
 	if (feature(v, h->k, PART_SKIP))
 		return;
 	h->k->skip = (uint8_t)flip(&h->b, v->odds.skip[c]);
-	v->count.skip[c][h->k->skip]++;
+	h->count->skip[c][h->k->skip]++;
 }
 
 static void
@@ -912,7 +929,7 @@ size_choose(struct here *h, bool any)
 	c = a + l > most;
 	k->size = (uint8_t)walk(&h->b, size_tree[most - 1], v->odds.size[most][
 	    c]);
-	v->count.size[most][c][k->size]++;
+	h->count->size[most][c][k->size]++;
 }
 
 /* All of a still picture. What the four parts of a block had counts for those
@@ -954,14 +971,14 @@ here_way(struct here *h)
 	for (y = 0; y < 2; y += n)
 		for (x = 0; x < 2; x += w) {
 			m = walk(&h->b, way_tree, v->odds.way[c]);
-			v->count.way[c][m]++;
+			h->count->way[c][m]++;
 			for (i = 0; i < n * w; i++)
 				k->small[(y + i / w) * 2 + x + i % w] =
 				    (uint8_t)m;
 		}
 	k->way = k->small[3];
 	k->way_uv = (uint8_t)walk(&h->b, way_tree, v->odds.way_uv[k->way]);
-	v->count.way_uv[k->way][k->way_uv]++;
+	h->count->way_uv[k->way][k->way_uv]++;
 }
 
 /* ---- Which old pictures ---- */
@@ -1126,12 +1143,12 @@ from_read(struct here *h)
 	if (v->twos == 2) {
 		c = two_hint(h);
 		two = flip(b, v->odds.two[c]);
-		v->count.two[c][two]++;
+		h->count->two[c][two]++;
 	}
 	if (two) {
 		c = which_two_hint(h);
 		w = flip(b, v->odds.which_two[c]);
-		v->count.which_two[c][w]++;
+		h->count->which_two[c][w]++;
 		c = v->turned[v->fixed];
 		k->from[c] = (uint8_t)v->fixed;
 		k->from[!c] = (uint8_t)v->choice[w];
@@ -1139,12 +1156,12 @@ from_read(struct here *h)
 	}
 	c = last_hint(h);
 	w = flip(b, v->odds.which[c][0]);
-	v->count.which[c][0][w]++;
+	h->count->which[c][0][w]++;
 	k->from[0] = LAST;
 	if (w) {
 		c = golden_hint(h);
 		w = flip(b, v->odds.which[c][1]);
-		v->count.which[c][1][w]++;
+		h->count->which[c][1][w]++;
 		k->from[0] = w ? OTHER : GOLDEN;
 	}
 }
@@ -1248,8 +1265,8 @@ moves_near(struct here *h, int from, int part)
 	for (i = 0; i < 8; i++) {
 		y = h->y + p[i][0];
 		x = h->x + p[i][1];
-		near[i] = y >= 0 && y < v->rows && x >= v->from_col && x <
-		    v->to_col ? v->map.at[(size_t)y * (size_t)v->cols +
+		near[i] = y >= 0 && y < v->rows && x >= h->from_col && x <
+		    h->to_col ? v->map.at[(size_t)y * (size_t)v->cols +
 		    (size_t)x] : NULL;
 	}
 	was = v->use_before ? v->before.at[(size_t)h->y * (size_t)v->cols +
@@ -1337,7 +1354,7 @@ move_part(struct here *h, int i, bool fine)
 {
 	struct bools *b = &h->b;
 	const struct odds *o = &h->v->odds;
-	struct counts *c = &h->v->count;
+	struct counts *c = h->count;
 	int sign, class, d = 0, k, part, f = 1, bit;
 
 	sign = flip(b, o->sign[i]);
@@ -1376,7 +1393,7 @@ move_read(struct here *h, struct move from)
 	bool fine = h->v->fine && is_small(from);
 	int joint = walk(&h->b, joint_tree, h->v->odds.joint);
 
-	h->v->count.joint[joint]++;
+	h->count->joint[joint]++;
 	if (joint & 2)
 		from.y = (int16_t)(from.y + move_part(h, 0, fine));
 	if (joint & 1)
@@ -1389,7 +1406,7 @@ old_way(struct here *h)
 {
 	int i = walk(&h->b, old_tree, h->v->odds.old_way[h->inside]);
 
-	h->v->count.old_way[h->inside][i]++;
+	h->count->old_way[h->inside][i]++;
 	return NEAREST + i;
 }
 
@@ -1412,7 +1429,7 @@ smooth_choose(struct here *h)
 		return;
 	c = l == u ? l : l == 3 ? u : u == 3 ? l : 3;
 	h->k->smooth = (uint8_t)walk(&h->b, smooth_tree, v->odds.smooth[c]);
-	v->count.smooth[c][h->k->smooth]++;
+	h->count->smooth[c][h->k->smooth]++;
 }
 
 static void
@@ -1471,8 +1488,8 @@ tokens_read(struct here *h, int size, int color, int old, const struct order *w,
 	    196, 177, 153, 140, 133, 130, 129 };
 	struct bools b = h->b;
 	const uint8_t (*odds)[6][3] = h->v->odds.token[size][color][old];
-	uint32_t (*count)[6][3] = h->v->count.token[size][color][old];
-	uint32_t (*more)[6][2] = h->v->count.more[size][color][old];
+	uint32_t (*count)[6][3] = h->count->token[size][color][old];
+	uint32_t (*more)[6][2] = h->count->more[size][color][old];
 	const uint8_t *band = size == 0 ? bands4 : band_of, *o, *t;
 	uint8_t seen[1024];
 	int most = 16 << (size * 2), c, x, v, e, by = step[0], i;
@@ -1698,11 +1715,11 @@ block_plane(struct here *h, int plane)
 	int x0 = h->x * 8 >> sx, y0 = h->y * 8 >> sy, x, y, i, way, part = 0;
 	int wide = (v->cols * 2) >> sx, high = (v->rows * 2) >> sy, how, got;
 	uint8_t *up = v->up_any[plane] + (x0 >> 2);
-	uint8_t *left = v->left_any[plane] + ((y0 >> 2) & 15);
+	uint8_t *left = h->left_any[plane] + ((y0 >> 2) & 15);
 	bool any = false;
 
 	if (sy)
-		left = v->left_any[plane] + ((y0 >> 2) & 7);
+		left = h->left_any[plane] + ((y0 >> 2) & 7);
 	if (plane) {
 		if (k->kind < S8)
 			size = 0;
@@ -1758,13 +1775,13 @@ block_plane(struct here *h, int plane)
 			}
 			got = tokens_read(h, size, plane > 0, old,
 			    &orders[size][how == 1 ? 2 : how == 2 ? 1 : 0], a +
-			    l, v->steps[k->part][plane > 0], v->c);
+			    l, v->steps[k->part][plane > 0], h->c);
 			memset(up + x, got > 0, (size_t)step);
 			memset(left + y, got > 0, (size_t)step);
 			if (got == 0)
 				continue;
 			any = true;
-			film_undo(v->c, v->exact ? -1 : size, how & 2, how & 1,
+			film_undo(h->c, v->exact ? -1 : size, how & 2, how & 1,
 			    orders[size][how == 1 ? 2 : how == 2 ? 1 :
 			    0].rows[got], to, v->now->s[plane]);
 		}
@@ -1775,7 +1792,8 @@ static void
 block_read(struct here *h, int x, int y, int kind)
 {
 	struct vp9 *v = h->v;
-	struct cell *k = &v->map.all[v->map.used++], **at;
+	struct cell *k = &v->map.all[(size_t)y * (size_t)v->cols + (size_t)x];
+	struct cell **at;
 	int w = within(wide8[kind], 0, v->cols - x), i, j, old = 0, u, l;
 	int n = within(high8[kind], 0, v->rows - y);
 	bool any = false;
@@ -1785,7 +1803,7 @@ block_read(struct here *h, int x, int y, int kind)
 	h->y = y;
 	h->k = k;
 	h->up = y > 0 ? at[-(ptrdiff_t)v->cols] : NULL;
-	h->left = x > v->from_col ? at[-1] : NULL;
+	h->left = x > h->from_col ? at[-1] : NULL;
 	k->kind = (uint8_t)kind;
 	k->from[0] = k->from[1] = 0;
 	part_read(h);
@@ -1799,7 +1817,7 @@ block_read(struct here *h, int x, int y, int kind)
 			i = h->up && h->left ? u && l ? 3 : u || l : 2 * (u ||
 			    l);
 			old = flip(&h->b, v->odds.old[i]);
-			v->count.old[i][old]++;
+			h->count->old[i][old]++;
 		}
 	}
 	size_choose(h, !k->skip || !old);
@@ -1835,13 +1853,13 @@ square_read(struct here *h, int x, int y, int level)
 		return;
 	for (i = 0; i < n; i++) {
 		u |= v->up_cut[x + i];
-		l |= v->left_cut[(y + i) & 7];
+		l |= h->left_cut[(y + i) & 7];
 	}
 	c = (level * 4) + ((l & bit) != 0) * 2 + ((u & bit) != 0);
 	o = v->still ? key_cut_odds[c] : v->odds.cut[c];
 	cut = low && right ? walk(&h->b, cut_tree, o) : right ? flip(&h->b,
 	    o[1]) ? 3 : 1 : low ? flip(&h->b, o[2]) ? 3 : 2 : 3;
-	v->count.cut[c][cut]++;
+	h->count->cut[c][cut]++;
 	kind = kinds[level][cut];
 	if (level == 0 || cut == 0)
 		block_read(h, x, y, kind);
@@ -1864,7 +1882,7 @@ square_read(struct here *h, int x, int y, int level)
 		    1 };
 
 		memset(v->up_cut + x, bits_of[wide4[kind]], (size_t)n);
-		memset(v->left_cut + (y & 7), bits_of[high4[kind]], (size_t)n);
+		memset(h->left_cut + (y & 7), bits_of[high4[kind]], (size_t)n);
 	}
 }
 
@@ -1876,15 +1894,49 @@ tile_at(int i, int n, int by)
 	return at < n ? at : n;
 }
 
+static void
+column_make(void *with, int col, int who)
+{
+	struct vp9 *v = with;
+	struct work *w = &v->work[col];
+	struct here *h = &w->h;
+	int row, x, y;
+
+	(void)who;
+	memset(h, 0, sizeof *h);
+	h->v = v;
+	h->c = w->c;
+	h->count = &w->count;
+	h->from_col = tile_at(col, v->cols, v->cols_bits);
+	h->to_col = tile_at(col + 1, v->cols, v->cols_bits);
+	memset(&w->count, 0, sizeof w->count);
+	for (row = 0; row < 1 << v->rows_bits; row++) {
+		bools_new(&h->b, w->data[row], w->n[row]);
+		flip(&h->b, 128);
+		for (y = tile_at(row, v->rows, v->rows_bits); y < tile_at(row +
+		    1, v->rows, v->rows_bits); y += 8) {
+			memset(h->left_cut, 0, sizeof h->left_cut);
+			memset(h->left_part, 0, sizeof h->left_part);
+			memset(h->left_any, 0, sizeof h->left_any);
+			for (x = h->from_col; x < h->to_col; x += 8)
+				square_read(h, x, y, 3);
+		}
+	}
+}
+
 static bool
 tiles_make(struct vp9 *v, const uint8_t *p, size_t n)
 {
-	int row, col, x, y, rows = 1 << v->rows_bits, cols = 1 << v->cols_bits;
-	size_t len, line = (size_t)(v->up_part - v->up_cut);
-	struct here h = { .v = v };
+	int row, col, rows = 1 << v->rows_bits, cols = 1 << v->cols_bits;
+	size_t len, line = (size_t)(v->up_part - v->up_cut), i;
+	uint32_t *sum = (uint32_t *)&v->count;
 
+	if (v->work_n < cols) {
+		free(v->work);
+		v->work = xcalloc((size_t)cols, sizeof *v->work);
+		v->work_n = cols;
+	}
 	memset(v->up_cut, 0, line * 8);
-	v->map.used = 0;
 	for (row = 0; row < rows; row++)
 		for (col = 0; col < cols; col++) {
 			len = n;
@@ -1898,20 +1950,19 @@ tiles_make(struct vp9 *v, const uint8_t *p, size_t n)
 				if (len > n)
 					return false;
 			}
-			bools_new(&h.b, p, len);
-			flip(&h.b, 128);
+			v->work[col].data[row] = p;
+			v->work[col].n[row] = len;
 			p += len;
 			n -= len;
-			v->from_col = tile_at(col, v->cols, v->cols_bits);
-			v->to_col = tile_at(col + 1, v->cols, v->cols_bits);
-			for (y = tile_at(row, v->rows, v->rows_bits); y <
-			    tile_at(row + 1, v->rows, v->rows_bits); y += 8) {
-				memset(v->left_cut, 0, sizeof v->left_cut);
-				memset(v->left_part, 0, sizeof v->left_part);
-				memset(v->left_any, 0, sizeof v->left_any);
-				for (x = v->from_col; x < v->to_col; x += 8)
-					square_read(&h, x, y, 3);
-			}
+		}
+	crew_do(v->crew, column_make, v, cols);
+	if (v->learn)
+		for (col = 0; col < cols; col++) {
+			const uint32_t *one = (const uint32_t *)
+			    &v->work[col].count;
+
+			for (i = 0; i < sizeof v->count / sizeof *sum; i++)
+				sum[i] += one[i];
 		}
 	return true;
 }
@@ -1987,17 +2038,35 @@ smooth_square(struct vp9 *v, int plane, bool flat, int col, int row)
 		}
 }
 
+/* Each square changes a bit of those to the left of it and above it, so the row
+ * above has to be ahead by two. */
+static void
+smooth_row(void *with, int row, int who)
+{
+	struct vp9 *v = with;
+	int cols = (v->cols + 7) >> 3, x, plane;
+
+	(void)who;
+	for (x = 0; x < cols; x++) {
+		if (row > 0)
+			crew_wait(v->crew, &v->smoothed[row - 1], x + 2 < cols ?
+			    x + 2 : cols);
+		for (plane = 0; plane < 3; plane++) {
+			smooth_square(v, plane, false, x * 8, row * 8);
+			smooth_square(v, plane, true, x * 8, row * 8);
+		}
+		crew_tell(v->crew, &v->smoothed[row], x + 1);
+	}
+}
+
 static void
 smooth(struct vp9 *v)
 {
-	int x, y, plane;
+	int rows = (v->rows + 7) >> 3, i;
 
-	for (y = 0; y < v->rows; y += 8)
-		for (x = 0; x < v->cols; x += 8)
-			for (plane = 0; plane < 3; plane++) {
-				smooth_square(v, plane, false, x, y);
-				smooth_square(v, plane, true, x, y);
-			}
+	for (i = 0; i < rows; i++)
+		atomic_store(&v->smoothed[i], 0);
+	crew_do(v->crew, smooth_row, v, rows);
 }
 
 /* ---- All of it ---- */
@@ -2007,7 +2076,6 @@ vp9_new(void)
 	struct vp9 *v = xcalloc(1, sizeof *v);
 
 	pthread_once(&once, tables_make);
-	v->c = xcalloc(1024, sizeof *v->c);
 	return v;
 }
 
@@ -2027,8 +2095,15 @@ vp9_free(struct vp9 *v)
 	free(v->parts);
 	free(v->parts_new);
 	free(v->up_cut);
-	free(v->c);
+	free(v->work);
+	crew_free(v->crew);
 	free(v);
+}
+
+struct crew *
+vp9_crew(const struct vp9 *v)
+{
+	return v->crew;
 }
 
 /* One picture. 1: there's something to show, -1: it's broken */
@@ -2068,6 +2143,11 @@ picture_read(struct vp9 *v, const uint8_t *data, size_t n)
 	i->space = v->space;
 	i->full = v->full;
 	image_keep(&v->images, &v->now, i);
+	/* For a small one they'd be slower. */
+	if (!v->has_crew && v->cols * v->rows > 5000) {
+		v->crew = crew_new();
+		v->has_crew = true;
+	}
 	v->odds = v->saved[v->slot];
 	memset(&v->count, 0, sizeof v->count);
 	v->learn = !v->tough && !v->still_odds;

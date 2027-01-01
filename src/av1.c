@@ -1311,6 +1311,12 @@ av1_read(struct av1 *v, const uint8_t *data, size_t n, struct frame *out)
 	return any;
 }
 
+struct crew *
+av1_crew(const struct av1 *v)
+{
+	return v->crew;
+}
+
 void
 av1_free(struct av1 *v)
 {

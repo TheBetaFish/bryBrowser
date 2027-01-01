@@ -307,6 +307,13 @@ picture_set(struct media *m)
 	if (s == NULL || m->node->tag != TAG_video || (s->px == m->pic.px &&
 	    m->node->pic == &m->pic))
 		return;
+	/* As large as the last one was shown, so that it needn't be done while
+	 * the page waits for it */
+	player_fit(m->player, m->pic.want_w, m->pic.want_h);
+	m->pic.want_w = m->pic.want_h = 0;
+	m->pic.fit = s->fit_w > 0 ? s->fit : NULL;
+	m->pic.fit_w = s->fit_w;
+	m->pic.fit_h = s->fit_h;
 	if (m->node->pic != &m->pic || m->pic.w != s->w || m->pic.h != s->h)
 		p->need_layout = true;
 	m->pic.w = s->w;
