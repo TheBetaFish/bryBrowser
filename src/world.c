@@ -15,8 +15,9 @@
 #include "web.h"
 
 enum {
-	MEMORY_MOST = 768 * 1024 * 1024,
+	MEMORY_MOST = 1536 * 1024 * 1024,
 	TIME_MOST = 15000,		/* ms for one script */
+	TIME_SEEN = 60000,		/* where the user can stop it */
 	TIME_WORKER = 1 << 30,		/* nobody waits for those */
 	AT_ONCE = 80,			/* ms before the page is drawn again */
 };
@@ -98,7 +99,11 @@ world_call(struct world *w, jsv (*f)(js *J, void *with), void *with,
 		return false;
 	if (w->deep++ == 0)
 		J->until = now_ms() + (w->p->script != NULL ? TIME_WORKER :
-		    TIME_MOST);
+		    about.to != NULL ? TIME_SEEN : TIME_MOST);
+	if (w->deep == 1) {
+		w->p->in_script = true;
+		w->p->in_time = false;
+	}
 	ok = js_try(J, f, with, result, NULL);
 	if (!ok && !J->fatal)
 		report(J, J->error);
@@ -123,6 +128,8 @@ world_call(struct world *w, jsv (*f)(js *J, void *with), void *with,
 		js_jobs(J);
 	}
 	w->deep--;
+	w->p->in_script = false;
+	page_items(w->p);
 	if (J->fatal)
 		die(w);
 	return ok;

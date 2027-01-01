@@ -454,6 +454,75 @@ push(struct parser *s, struct node *n)
 		s->open[s->nopen++] = n;
 }
 
+/* Who has had an id, so that it isn't looked for in all of the page. Nodes stay
+ * for as long as their document does. Where too many have the same one, the
+ * first of them is found soon anyway. */
+struct called {
+	struct called *next;
+	const char *id;
+	int n;
+	struct node *is[6];
+};
+
+static struct called **
+called_at(struct doc *d, const char *id)
+{
+	struct called **at = &d->called[((uintptr_t)id >> 4) * 2654435761u >>
+	    7 & (d->called_room - 1)];
+
+	while (*at != NULL && (*at)->id != id)
+		at = &(*at)->next;
+	return at;
+}
+
+static void
+set_id(struct doc *d, struct node *n, const char *id)
+{
+	struct called *c, **at;
+	size_t i;
+
+	n->id = id;
+	if (id == NULL)
+		return;
+	if (d->ncalled >= d->called_room) {
+		struct called **was = d->called, *next;
+		size_t room = d->called_room;
+
+		d->called_room = room > 0 ? room * 2 : 64;
+		d->called = xcalloc(d->called_room, sizeof(*d->called));
+		for (i = 0; i < room; i++)
+			for (c = was[i]; c != NULL; c = next) {
+				next = c->next;
+				at = called_at(d, c->id);
+				c->next = *at;
+				*at = c;
+			}
+		free(was);
+	}
+	at = called_at(d, id);
+	if ((c = *at) == NULL) {
+		c = *at = arena_get(&d->arena, sizeof(*c));
+		c->id = id;
+		d->ncalled++;
+	}
+	for (i = 0; i < COUNT(c->is) && (int)i < c->n; i++)
+		if (c->is[i] == n)
+			return;
+	if (c->n < COUNT(c->is))
+		c->is[c->n] = n;
+	if (c->n <= COUNT(c->is))
+		c->n++;
+}
+
+/* Scripts can find these by their names, too: window.search */
+static void
+set_name(struct doc *d, const struct node *n)
+{
+	if (n->tag == TAG_form || n->tag == TAG_img || n->tag == TAG_embed ||
+	    n->tag == TAG_object)
+		d->named = true;
+}
+
 /* <b> that a closed paragraph was in the middle of goes on in the next one. */
 static void
 reopen(struct parser *s)
@@ -468,7 +537,7 @@ reopen(struct parser *s)
 		n = element(s, was->tag, was->name);
 		n->attrs = was->attrs;
 		n->nattrs = was->nattrs;
-		n->id = was->id;
+		set_id(s->d, n, was->id);
 		n->classes = was->classes;
 		n->nclasses = was->nclasses;
 		append(now(s), n);
@@ -839,7 +908,9 @@ attributes(struct parser *s, const char *p, struct node *n, bool *closed)
 		memcpy(n->attrs, list, sizeof(*list) * (size_t)n->nattrs);
 		value = node_attr(n, "id");
 		if (value != NULL && *value != '\0')
-			n->id = intern(value, strlen(value));
+			set_id(s->d, n, intern(value, strlen(value)));
+		if (node_attr(n, "name") != NULL)
+			set_name(s->d, n);
 		value = node_attr(n, "class");
 		if (value != NULL)
 			split_classes(s, n, value);
@@ -866,7 +937,7 @@ merge(struct parser *s, struct node *to, const struct node *n)
 	to->attrs = all;
 	to->nattrs = k;
 	if (to->id == NULL)
-		to->id = n->id;
+		set_id(s->d, to, n->id);
 	if (to->nclasses == 0) {
 		to->classes = n->classes;
 		to->nclasses = n->nclasses;
@@ -1698,6 +1769,34 @@ done:
 /* ---- Changes by scripts ---- */
 
 struct node *
+node_called(struct doc *d, const char *id)
+{
+	const struct called *c = d->ncalled > 0 ? *called_at(d, id) : NULL;
+	const struct node *up;
+	struct node *n, *hit = NULL;
+	int i, hits = 0;
+
+	if (c == NULL)
+		return NULL;
+	for (i = 0; c->n <= COUNT(c->is) && i < c->n; i++) {
+		if (c->is[i]->id != id)
+			continue;
+		for (up = c->is[i]; up->parent != NULL; up = up->parent)
+			;
+		if (up == d->root) {
+			hit = c->is[i];
+			hits++;
+		}
+	}
+	if (c->n <= COUNT(c->is) && hits < 2)
+		return hit;
+	for (n = d->root; n != NULL; n = node_next(n, NULL))
+		if (n->id == id)
+			return n;
+	return NULL;
+}
+
+struct node *
 node_new(struct doc *d, enum node_type type)
 {
 	struct node *n = arena_get(&d->arena, sizeof(*n));
@@ -1810,8 +1909,10 @@ node_set(struct doc *d, struct node *n, const char *name, const char *value)
 		all[i].value = value;
 	}
 	if (strcmp(name, "id") == 0)
-		n->id = value != NULL && *value != '\0' ? intern(value,
-		    strlen(value)) : NULL;
+		set_id(d, n, value != NULL && *value != '\0' ? intern(value,
+		    strlen(value)) : NULL);
+	else if (strcmp(name, "name") == 0)
+		set_name(d, n);
 	else if (strcmp(name, "class") == 0) {
 		n->nclasses = 0;
 		if (value != NULL)
@@ -1832,7 +1933,7 @@ node_copy(struct doc *d, const struct node *n, bool all)
 		at->space_name = k->space_name;
 		at->attrs = k->attrs;
 		at->nattrs = k->nattrs;
-		at->id = k->id;
+		set_id(d, at, k->id);
 		at->classes = k->classes;
 		at->nclasses = k->nclasses;
 		at->text = k->text;
@@ -2008,6 +2109,7 @@ doc_free(struct doc *d)
 		return;
 	arena_free(&d->arena);
 	free(d->slots);
+	free(d->called);
 	free(d->url);
 	free(d->base);
 	free(d);

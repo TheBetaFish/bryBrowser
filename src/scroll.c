@@ -142,6 +142,7 @@ page_snap(const struct page *p, const struct node *in, bool aside, float from,
 
 	if (how == 0)
 		return to;
+	page_items(p);
 	w = way_of(p, in, aside);
 	to = fminf(fmaxf(to, 0), w.most);
 	sign = to > from + 0.5f ? 1 : to < from - 0.5f ? -1 : 0;
@@ -205,6 +206,7 @@ page_go(struct page *p, struct node *n, float x, float y, char how)
 	const struct style *st;
 	struct way a, b;
 
+	page_items(p);
 	if (p->layout == NULL || (n != NULL && !scrolls(n)))
 		return;
 	st = style_for(p, n);
@@ -254,6 +256,7 @@ page_goes(struct page *p, int64_t now)
 		return 0;
 	if (now < g->then + 10)
 		return g->then + 10;
+	page_items(p);
 	if (p->layout == NULL || (g->n != NULL && !scrolls(g->n))) {
 		g->on = false;
 		return 0;
@@ -308,6 +311,7 @@ page_bring(struct page *p, struct node *n, char down, char across, char how)
 	struct node *up;
 	float dx = 0, dy = 0;		/* how far it will have gone by then */
 
+	page_items(p);
 	if (p->layout == NULL || p->doc == NULL)
 		return;
 	for (up = flat_up(n);; up = up != NULL ? flat_up(up) : NULL) {
@@ -422,6 +426,7 @@ page_share(struct page *p, const struct node *n, struct span line,
 	float v[6], a, c, x, y, r[2];
 	int i = 0;
 
+	page_items(p);
 	if (p->layout == NULL || n->style == NULL || n->box == NULL)
 		return NAN;
 	if (span_call(line, "scroll", &args)) {

@@ -3,4 +3,6 @@
 3 mixed 40 20
 4 higher 50+9
 5 icons rgb(0, 0, 255) blur(2px)
-6 back rgb(255, 0, 0) none
+6 moves 8100 true true
+7 elsewhere 30 20 true
+8 back rgb(255, 0, 0) none

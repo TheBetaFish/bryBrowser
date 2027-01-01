@@ -101,6 +101,9 @@ struct page {
 	struct surround around;
 	bool need_style, need_layout, need_draw;
 	bool need_all;		/* styles for all, not only what's marked */
+	bool in_script;		/* one runs now */
+	bool in_time;		/* it has seen what moves */
+	int64_t moved;		/* when that was */
 	bool need_svg;		/* some <svg> has no colors yet */
 	bool shown;		/* it was laid out before */
 	bool dark;
@@ -220,6 +223,10 @@ bool page_busy(const struct page *p);
 void page_got(struct request *r, struct page *p, bool more);
 /* Style and lay out what changed. True if it has to be drawn. */
 void page_moves(struct page *p, int64_t now);
+/* Make the layout's items, if it isn't done yet: what's drawn, how far things
+ * can be scrolled, and where sticky ones are */
+void page_items(const struct page *p);
+void page_sticks(const struct page *p, const struct node *n);
 bool page_ready(struct page *p, int64_t now);
 int64_t page_when(const struct page *p);	/* the next thing to do, or 0 */
 void page_size(struct page *p, float w, float h, float zoom);

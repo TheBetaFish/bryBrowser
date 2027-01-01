@@ -1144,6 +1144,10 @@ names_get(js *J, struct js_obj *o, jsv key)
 	    js_has(J, o->shape->proto, key))
 		return JS_HOLE;
 	s = js_utf8(J, key, NULL);
+	if (!w->d->named) {
+		k = node_called(w->d, intern(s, strlen(s)));
+		return k != NULL ? dom_wrap(w, (struct node *)k) : JS_HOLE;
+	}
 	for (k = w->d->root; k != NULL; k = node_next(k, NULL)) {
 		if (k->type != NODE_ELEMENT)
 			continue;
@@ -1361,30 +1365,15 @@ FN(by_id)
 	size_t len;
 	const char *s = js_utf8(J, js_to_str(J, ARG(0)), &len), *id;
 	struct node *k;
-	int slot;
 
 	if (len == 0)
 		return JS_NULL;
 	id = intern(s, len);
-	slot = (int)(((uintptr_t)id >> 4) * 2654435761u >> 8 &
-	    (COUNT(w->ids) - 1));
-	k = w->ids[slot].n;
-	if (e == w->d->root && w->ids[slot].id == id && k != NULL && k->id ==
-	    id) {
-		const struct node *top;
-
-		for (top = k; top->parent != NULL; top = top->parent)
-			;
-		if (top == e)
-			return dom_wrap(w, k);
-	}
+	if (e == w->d->root)
+		return dom_wrap(w, node_called(w->d, id));
 	for (k = node_next(e, e); k != NULL; k = node_next(k, e))
 		if (k->id == id)
 			break;
-	if (e == w->d->root && k != NULL) {
-		w->ids[slot].id = id;
-		w->ids[slot].n = k;
-	}
 	return dom_wrap(w, k);
 }
 
@@ -2058,15 +2047,20 @@ style_set(js *J, struct js_obj *o, jsv key, jsv v)
 const struct js_host_class style_class = { "CSSStyleDeclaration", style_get,
 	style_set, NULL, NULL, NULL, NULL };
 
-/* What moves is where it should be at this moment. */
+/* What moves is where it should be at this moment. But as long as a script
+ * runs, time stands still for it. And a page that takes long to be made isn't
+ * made again for each one that asks. */
 static void
 in_time(struct page *p)
 {
-	int64_t t;
+	int64_t t, now = now_ms();
 
-	if (p->moves != NULL && !p->need_style && (t = motions_when(p->moves,
-	    now_ms())) > 0 && t <= now_ms())
-		page_moves(p, now_ms());
+	if (p->moves == NULL || p->need_style || p->in_time || now < p->moved +
+	    p->cost * 2)
+		return;
+	p->in_time = p->in_script;
+	if ((t = motions_when(p->moves, now)) > 0 && t <= now)
+		page_moves(p, now);
 }
 
 static jsv
@@ -2409,6 +2403,7 @@ FN(fn_box)
 		return JS_NULL;
 	in_time(w->p);
 	page_flush(w->p, true);
+	page_sticks(w->p, e);
 	if (w->p->layout == NULL || !layout_rect(e, v, &fixed))
 		return JS_NULL;
 	layout_seen(e, &v[4], &v[5], &fixed);
@@ -2462,11 +2457,13 @@ FN(fn_size)
 		    (double)(b->h - b->border[TOP] - b->border[BOTTOM]);
 		break;
 	case SIZE_SCROLL_W:
+		page_items(p);
 		v = all ? fmax((double)p->layout->w, (double)p->w) :
 		    fmax((double)b->full_w, (double)b->w) -
 		    (double)(b->border[LEFT] + b->border[RIGHT]);
 		break;
 	case SIZE_SCROLL_H:
+		page_items(p);
 		v = all ? fmax((double)p->layout->h, (double)p->h) :
 		    fmax((double)b->full_h, (double)b->h) -
 		    (double)(b->border[TOP] + b->border[BOTTOM]);

@@ -134,6 +134,7 @@ struct layout {
 	float x, y;		/* how far the page is scrolled */
 	float tied_x, tied_y;	/* the same when it was laid out */
 	bool sticks;		/* something moves along with that */
+	bool stale;		/* the items aren't made yet: page_items() */
 	int ngroups, groups_room;
 	float w, h;		/* of the whole page */
 	int texts;
@@ -145,7 +146,8 @@ struct layout {
 typedef bool (*size_fn)(struct node *n, const struct style *st, float *w,
     float *h, float *ratio);
 
-/* The styles have to be there. The window is what fixed things are placed in. */
+/* The styles have to be there. The window is what fixed things are placed in.
+ * What's drawn of it isn't there before layout_items(). */
 bool layout_bar(const struct box *b, bool aside, float *r);
 struct layout *layout_make(struct doc *d, float window_w, float window_h,
     float zoom, size_fn size, float scroll_x, float scroll_y);

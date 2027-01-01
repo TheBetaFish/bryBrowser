@@ -1510,12 +1510,15 @@ struct over {				/* drawn on top of the others */
 	struct view view;
 	int z;
 	int items;			/* so many has one that's below */
-	bool done;
+	int waits;			/* the heap of those that wait: not
+					 * about this one, see pile_wait() */
+	int under;			/* the same for those below that are
+					 * drawn */
 };
 
 struct pile {
 	struct over *v;
-	int n, room;
+	int n, room, waits, under;
 	int below;			/* so many of those have to be drawn */
 };
 
@@ -1625,6 +1628,30 @@ stick(struct walk *w, struct box *b, const struct view *v)
 	b->stuck_y = dy;
 }
 
+/* Does this one come before that one? */
+static bool
+goes_first(const struct pile *pile, int a, int b)
+{
+	return pile->v[a].z != pile->v[b].z ? pile->v[a].z < pile->v[b].z :
+	    a < b;
+}
+
+/* Those that wait are in a heap: each comes before the two that are at twice
+ * its place, so that the next one is always at the top. */
+static void
+pile_wait(struct pile *pile, int is)
+{
+	int i, up;
+
+	for (i = pile->waits++; i > 0; i = up) {
+		up = (i - 1) / 2;
+		if (!goes_first(pile, is, pile->v[up].waits))
+			break;
+		pile->v[i].waits = pile->v[up].waits;
+	}
+	pile->v[i].waits = is;
+}
+
 /* A child: now, or on top of the others later */
 static void
 draw_child(struct walk *w, struct box *b, const struct box *around,
@@ -1676,19 +1703,24 @@ draw_child(struct walk *w, struct box *b, const struct box *around,
 	o->view = k;
 	o->z = b->on_top ? INT_MAX : b->style->z_auto ? 0 : b->style->z;
 	o->items = 0;
-	o->done = false;
 	pile->below += o->z < 0;
+	pile_wait(pile, pile->n - 1);
 }
 
 static int
-pile_next(const struct pile *pile, bool below)
+pile_next(struct pile *pile)
 {
-	int i, best = -1;
+	int best = pile->v[0].waits, last = pile->v[--pile->waits].waits, i, k;
 
-	for (i = 0; i < pile->n; i++)
-		if (!pile->v[i].done && (!below || pile->v[i].z < 0) && (best <
-		    0 || pile->v[i].z < pile->v[best].z))
-			best = i;
+	for (i = 0; (k = 2 * i + 1) < pile->waits; i = k) {
+		if (k + 1 < pile->waits && goes_first(pile, pile->v[k +
+		    1].waits, pile->v[k].waits))
+			k++;
+		if (!goes_first(pile, pile->v[k].waits, last))
+			break;
+		pile->v[i].waits = pile->v[k].waits;
+	}
+	pile->v[i].waits = last;
 	return best;
 }
 
@@ -1697,7 +1729,6 @@ pile_draw(struct walk *w, struct pile *pile, int i)
 {
 	struct over o = pile->v[i];	/* there may be more by then */
 
-	pile->v[i].done = true;
 	pile->below -= o.z < 0;
 	draw_box(w, o.box, o.view, pile);
 }
@@ -1707,16 +1738,16 @@ static void
 draw_below(struct walk *w, struct pile *pile, int start)
 {
 	while (pile->below > 0) {
-		int from = w->l->nitems, best = pile_next(pile, true), at =
-		    start, i, k;
+		int from = w->l->nitems, best = pile_next(pile), at = start,
+		    i, k;
 		struct item *t;
 
 		pile_draw(w, pile, best);
 		k = w->l->nitems - from;
-		for (i = 0; i < pile->n; i++)
-			if (pile->v[i].z < 0 && pile->v[i].done && i != best &&
-			    pile->v[i].z <= pile->v[best].z)
-				at += pile->v[i].items;
+		for (i = 0; i < pile->under; i++)
+			if (pile->v[pile->v[i].under].z <= pile->v[best].z)
+				at += pile->v[pile->v[i].under].items;
+		pile->v[pile->under++].under = best;
 		pile->v[best].items = k;
 		if (k == 0 || at >= from)
 			continue;
@@ -1732,11 +1763,9 @@ draw_below(struct walk *w, struct pile *pile, int start)
 static void
 pile_end(struct walk *w, struct pile *pile, int start)
 {
-	int i;
-
 	draw_below(w, pile, start);
-	while ((i = pile_next(pile, false)) >= 0) {
-		pile_draw(w, pile, i);
+	while (pile->waits > 0) {
+		pile_draw(w, pile, pile_next(pile));
 		/* One that isn't a wall can hold some that go below it. */
 		draw_below(w, pile, start);
 	}
@@ -2448,7 +2477,8 @@ layout_make(struct doc *d, float window_w, float window_h, float zoom,
 		late_layout(&p, p.late[i], l->root);
 	free(p.late);
 	free(p.anchor);
-	layout_items(l, window_w, window_h);
+	l->w = 0;
+	l->h = l->root->h;
 	return l;
 }
 

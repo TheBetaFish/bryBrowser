@@ -74,7 +74,6 @@ struct world {
 	struct blob *blobs;
 	struct { const char *text; struct query *q; } queries[64];
 	int query_at;
-	struct { const char *id; struct node *n; } ids[256];
 	enum { READ_LOADING, READ_THERE, READ_DONE } ready;
 	int64_t wake;			/* for timers, or 0 */
 	int deep;			/* scripts within scripts */

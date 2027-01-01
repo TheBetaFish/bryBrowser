@@ -662,8 +662,7 @@ js_collect(js *J)
 	mark_all(J);
 	mark_weak(J);
 	sweep(J);
-	J->limit = J->used * 2 > (size_t)64 << 20 ? J->used * 2 :
-	    (size_t)64 << 20;
+	J->limit = J->used * 2 + ((size_t)64 << 20);
 	if (J->limit > J->most)
 		J->limit = J->used + (J->most - J->used) / 2;
 	J->collecting = false;

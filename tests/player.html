@@ -63,6 +63,23 @@ addEventListener('load', async () => {
 	await wait(400);
 	say('icons', [...new Set(paths.map(p => getComputedStyle(p).fill))],
 		getComputedStyle(icons.firstChild).filter);
+	const many = document.createElement('div'), e = new MouseEvent(
+		'mousemove', { clientX: 30, clientY: 20, bubbles: true });
+	many.style.cssText = `position: fixed; left: 10px; top: 5px;
+		border: 4px solid`;
+	many.innerHTML = '<i style="position: relative">x</i> '.repeat(9000);
+	document.body.append(many);
+	icons.classList.toggle('on');
+	const since = performance.now();
+	let sum = 0;
+	for (let i = 0; i < 300; i++) {
+		many.dispatchEvent(e);
+		sum += e.offsetX + e.offsetY;
+	}
+	say('moves', sum, e.target === many, performance.now() - since < 2000);
+	many.remove();
+	document.dispatchEvent(e);
+	say('elsewhere', e.offsetX, e.offsetY, e.target === document);
 	icons.classList.remove('on');
 	await wait(400);
 	say('back', [...new Set(paths.map(p => getComputedStyle(p).fill))],

@@ -347,8 +347,14 @@ const MouseEvent = kind('MouseEvent', UIEvent, { screenX: 0, screenY: 0,
 	get x() { return this.clientX; }, get y() { return this.clientY; },
 	get pageX() { return this.clientX + $.window(false)[2]; },
 	get pageY() { return this.clientY + $.window(false)[3]; },
-	get offsetX() { return this.clientX - ($.box(this.target)?.[0] ?? 0); },
-	get offsetY() { return this.clientY - ($.box(this.target)?.[1] ?? 0); },
+	get offsetX() {
+		const e = this.target, box = e?.nodeType === 1 && $.box(e);
+		return box ? this.clientX - box[0] - e.clientLeft : this.pageX;
+	},
+	get offsetY() {
+		const e = this.target, box = e?.nodeType === 1 && $.box(e);
+		return box ? this.clientY - box[1] - e.clientTop : this.pageY;
+	},
 	get layerX() { return this.offsetX; },
 	get layerY() { return this.offsetY; },
 	get which() { return this.button + 1; },
@@ -645,6 +651,7 @@ function dispatch(target, e, trusted, checked) {
 	}
 	s.phase = 0;
 	s.now = null;
+	s.target = path[path.length - 1].target;
 	s.stop = 0;
 	s.path = [];
 	return !e.defaultPrevented;

@@ -196,6 +196,7 @@ choose_where(struct page *p, struct where m, float *r, bool *fixed,
 	struct hit h;
 	int i, g;
 
+	page_items(p);
 	*in = NULL;
 	*fixed = false;
 	if (l == NULL || n == NULL)
@@ -268,6 +269,7 @@ choose_at(struct page *p, float x, float y, struct node *in, struct where *m)
 	float least = 1e30f, px = 0;
 	int i, at, *map;
 
+	page_items(p);
 	for (i = 0; l != NULL && i < l->nitems; i++) {
 		const struct item *t = &l->items[i];
 		float qx = t->fixed ? x : x + p->x, qy = t->fixed ? y : y +
@@ -374,6 +376,7 @@ choose_spots(struct page *p)
 	if (!p->chosen)
 		return;
 	p->selected = false;
+	page_items(p);
 	if (p->layout == NULL || same_one || !spot_of(p->layout, &p->sel[0],
 	    false, &a) || !spot_of(p->layout, &p->sel[1], true, &b))
 		return;
@@ -396,6 +399,7 @@ choose_nodes(struct page *p)
 	struct where m[2];
 	int i;
 
+	page_items(p);
 	for (i = 0; i < 2 && p->selected && p->layout != NULL; i++) {
 		const struct item *t = item_of_text(p->layout, s[i]->text);
 		const struct piece *q = t != NULL ? t->piece : NULL;
@@ -605,6 +609,7 @@ FN(fn_rects)
 	if (m.node->type != NODE_TEXT || p->layout == NULL || !dom_connected(w,
 	    m.node))
 		return js_from_obj(all);
+	page_items(p);
 	for (i = 0; i < p->layout->nitems; i++) {
 		const struct item *t = &p->layout->items[i];
 		const struct piece *q = t->piece;

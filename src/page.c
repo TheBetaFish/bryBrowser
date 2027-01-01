@@ -561,17 +561,6 @@ svg_other(struct page *p, struct node *n)
 	}
 }
 
-static struct node *
-node_called(struct doc *d, const char *id)
-{
-	struct node *n;
-
-	for (n = d->root; n != NULL; n = node_next(n, NULL))
-		if (n->id == id)
-			return n;
-	return NULL;
-}
-
 /* What the page's style sheets say of something in a picture, where it isn't
  * the same as for what it's in */
 static float svg_zoom, svg_wide, svg_high;	/* the viewBox */
@@ -1668,6 +1657,31 @@ background_want(struct page *p, const struct style *st)
 	}
 }
 
+static void items_make(struct page *p);
+
+void
+page_items(const struct page *p)
+{
+	if (p->layout == NULL || !p->layout->stale)
+		return;
+	p->layout->stale = false;
+	layout_items(p->layout, p->w, p->h);
+}
+
+/* The same, if it's what says where this is */
+void
+page_sticks(const struct page *p, const struct node *n)
+{
+	if (p->layout == NULL || !p->layout->stale)
+		return;
+	for (; n != NULL; n = flat_up(n))
+		if (n->type == NODE_ELEMENT && n->style != NULL &&
+		    n->style->position == W_sticky) {
+			page_items(p);
+			return;
+		}
+}
+
 static void
 looked(struct page *p, struct node *n)
 {
@@ -1773,7 +1787,7 @@ style_some(struct page *p)
 	if (news == NEWS_PLACE || p->layout == NULL)
 		p->need_layout = true;
 	else if (news == NEWS_LOOK && !p->need_layout)
-		layout_items(p->layout, p->w, p->h);
+		items_make(p);
 	if (news != NEWS_NONE)
 		p->need_draw = p->laid = true;
 	return true;
@@ -1943,6 +1957,7 @@ page_sight(struct page *p)
 
 	if (p->stale)
 		page_flush(p, true);
+	page_items(p);
 	effects_of = p;
 	for (k = p->effects; k != NULL && p->doc != NULL; k = k->next)
 		effect_look(p, k);
@@ -1950,6 +1965,16 @@ page_sight(struct page *p)
 	    p->y, .focus = p->focus, .dark = p->dark, .accent = about.accent,
 	    .zoom = p->zoom, .now = now_ms(), .picture = picture_for,
 	    .effect = effect_for, .effects = p->effects_at };
+}
+
+/* All that's drawn, in its order. While a script runs nobody sees it, and few
+ * ask: then it's only made for those. */
+static void
+items_make(struct page *p)
+{
+	p->layout->stale = true;
+	if (!p->in_script)
+		page_items(p);
 }
 
 /* What sticks somewhere goes along when the page is scrolled. */
@@ -1962,8 +1987,8 @@ keep_up(struct page *p)
 		return;
 	l->x = p->x;
 	l->y = p->y;
-	if (l->sticks)
-		layout_items(l, p->w, p->h);
+	if (l->stale || l->sticks)
+		items_make(p);
 }
 
 void
@@ -1973,6 +1998,7 @@ page_scroll(struct page *p, float x, float y)
 
 	if (p->layout == NULL)
 		return;
+	page_items(p);
 	most_x = fmaxf(p->layout->w - p->w, 0);
 	most_y = fmaxf(p->layout->h - p->h, 0);
 	x = roundf(fminf(fmaxf(x, 0), most_x));
@@ -2018,9 +2044,14 @@ page_to(struct page *p, const char *frag)
 static bool
 bar_change(struct page *p)
 {
-	bool tall = p->layout->h > p->h + 1;
+	bool tall = p->layout->root->h > p->h + 1;
 
-	if (p->bar <= 0 || tall == p->barred)
+	if (p->bar <= 0 || (tall && p->barred))
+		return false;
+	/* What sticks out of its box counts, too. */
+	page_items(p);
+	tall = p->layout->h > p->h + 1;
+	if (tall == p->barred)
 		return false;
 	p->barred = tall;
 	p->w = p->wide - (tall ? p->bar : 0);
@@ -2055,6 +2086,7 @@ page_flush(struct page *p, bool layout)
 		layout_free(p->layout);
 		p->layout = layout_make(p->doc, p->w, p->h, p->zoom,
 		    thing_size, p->x, p->y);
+		items_make(p);
 		p->lines = true;
 		again = letters_want(p) || (tries++ < 2 && bar_change(p));
 		/* What depends on how much room there is in its container */
@@ -2081,13 +2113,14 @@ page_moves(struct page *p, int64_t now)
 {
 	if (p->moves == NULL || p->styles == NULL || p->need_style)
 		return;
+	p->moved = now;
 	switch (motions_tick(p->moves, now, &p->around, css_arena(
 	    p->styles), svg_colors, p)) {
 	case MOVES_NOTHING:
 		break;
 	case MOVES_LOOK:
 		if (!p->need_layout && p->layout != NULL)
-			layout_items(p->layout, p->w, p->h);
+			items_make(p);
 		p->need_draw = p->laid = true;
 		break;
 	case MOVES_PLACE:
@@ -2318,6 +2351,7 @@ page_find(struct page *p, const char *what)
 	p->need_draw = true;
 	if (n == 0 || p->layout == NULL)
 		return;
+	page_items(p);
 	/* All the text, and where each byte is from */
 	for (k = 0; k < p->layout->nitems; k++) {
 		const struct item *t = &p->layout->items[k];
@@ -2507,6 +2541,7 @@ page_where(const struct page *p, const struct node *n, float *x, float *y)
 	bool fixed;
 	float r[4];
 
+	page_items(p);
 	if (p->layout == NULL || !layout_rect(n, r, &fixed))
 		return false;
 	*x = r[0];
@@ -2523,6 +2558,7 @@ page_scroll_in(struct page *p, struct node *n, float x, float y)
 {
 	const struct box *b = n->box;
 
+	page_items(p);
 	if (b == NULL || p->layout == NULL || (b->style->overflow_x ==
 	    W_visible && b->style->overflow_y == W_visible))
 		return;
@@ -2533,7 +2569,7 @@ page_scroll_in(struct page *p, struct node *n, float x, float y)
 	n->scroll_x = x;
 	n->scroll_y = y;
 	p->laid = p->lines = true;
-	layout_items(p->layout, p->w, p->h);
+	items_make(p);
 	p->need_draw = true;
 	p->scrolled_in = n;
 }

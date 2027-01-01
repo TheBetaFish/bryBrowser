@@ -139,6 +139,9 @@ struct doc {
 	struct node **slots;		/* that have something in them */
 	int nslots, slots_room;
 	bool slots_full;		/* slots_fill() was the last one */
+	bool named;			/* a form or picture has had a name */
+	struct called **called;		/* who has which id, see node_called */
+	size_t ncalled, called_room;
 };
 
 /* The text has to be UTF-8, and stay for as long as the document does. */
@@ -160,6 +163,8 @@ void doc_free(struct doc *d);
 char *html_utf8(const char *data, size_t n, const char *charset, size_t *len);
 
 const char *node_attr(const struct node *n, const char *name);	/* or NULL */
+/* The first one in the document with that id, which has to be interned */
+struct node *node_called(struct doc *d, const char *id);
 struct node *node_next(const struct node *n, const struct node *within);
 struct node *node_after(const struct node *n, const struct node *within);
 					/* the next that isn't inside of n */
