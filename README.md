@@ -6,7 +6,7 @@ no conditions. It's an app for BDE, bryairBSD's desktop.
 
 It isn't built on WebKit, Chromium or Firefox. All of this is its own code:
 
-- HTTP, the older 1.1 and HTTP/2, cookies, compressed answers, and addresses
+- HTTP: 1.1, HTTP/2 and HTTP/3, cookies, compressed answers, and addresses
 - reading HTML the way the standard says, broken pages included
 - JavaScript: the language itself, and what scripts can do with a page: change
   it, listen to the mouse and keys, load more, keep things, draw on a
@@ -39,7 +39,8 @@ It isn't built on WebKit, Chromium or Firefox. All of this is its own code:
   pages, selecting and copying
 - saved passwords, private windows, blocking ads, and printing, also into PDF
   files
-- encryption: TLS 1.3 and 1.2, certificates, and all the calculating for them
+- encryption: TLS 1.3 and 1.2, QUIC, certificates, and all the calculating for
+  them
 
 What isn't: the usual letters and the windows come from BDE's library, which is 0BSD too.
 There's nothing else to install, and no code from other projects.
@@ -83,7 +84,8 @@ but with their text over it, so that it can be searched and copied.
 
 `make check` runs the tests, and `make fuzz` builds a program that gives broken
 pages, pictures and WebAssembly to it. `make fuzztls` does the same for certificates and
-encryption, `make fuzzh2` for HTTP/2, `make fuzzfilm` and `make fuzzplay` for
+encryption, `make fuzzh2` for HTTP/2, `make fuzzh3` and
+`make fuzzquic` for HTTP/3, `make fuzzfilm` and `make fuzzplay` for
 films and sound, and `make fuzztab` pits hostile pages' processes against the
 window. Python 3 and the `openssl` program are needed for the tests, but not for
 the browser.
@@ -196,7 +198,7 @@ gone when you close it. The sites and your network still see that you were there
   weight. Text in those, and where pages ask for a font of the computer, is in
   BDE's typeface.
 - H.264, which most MP4 files have: of those only the sound is played. Of the AAC
-  for low bitrates (HE-AAC), the highest notes are missing. AV1 and AVIF; HTTP/3
+  for low bitrates (HE-AAC), the highest notes are missing. AV1 and AVIF.
 - Frames can talk to each other, but not reach into each other, even if they're
   from the same site. *Back* doesn't go back in a frame, only in the whole page.
 - For scripts: WebGL, copy-protected films, microphones and cameras, and service

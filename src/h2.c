@@ -96,6 +96,7 @@ unpack_text(const uint8_t *p, size_t n, struct buf *to)
 	int len = 0, k;
 	size_t i;
 
+	pthread_once(&codes_made, codes_make);
 	for (i = 0; i < n * 8; i++) {
 		code = code << 1 | (p[i / 8] >> (7 - i % 8) & 1);
 		if (++len > 30)
@@ -117,8 +118,8 @@ unpack_text(const uint8_t *p, size_t n, struct buf *to)
 	return len < 8 && code == (1u << len) - 1;
 }
 
-static bool
-number_read(const uint8_t **p, const uint8_t *end, int bits, size_t *v)
+bool
+pack_number_read(const uint8_t **p, const uint8_t *end, int bits, size_t *v)
 {
 	size_t most = ((size_t)1 << bits) - 1;
 	int shift = 0;
@@ -139,8 +140,8 @@ number_read(const uint8_t **p, const uint8_t *end, int bits, size_t *v)
 	return true;
 }
 
-static void
-number_write(struct buf *b, int first, int bits, size_t v)
+void
+pack_number_write(struct buf *b, int first, int bits, size_t v)
 {
 	size_t most = ((size_t)1 << bits) - 1;
 
@@ -154,15 +155,15 @@ number_write(struct buf *b, int first, int bits, size_t v)
 	buf_char(b, (char)v);
 }
 
-static bool
-text_read(const uint8_t **p, const uint8_t *end, struct buf *to)
+bool
+pack_text_read(const uint8_t **p, const uint8_t *end, int bits, struct buf *to)
 {
-	bool packed = *p < end && (**p & 128) != 0;
+	bool packed = *p < end && (**p >> bits & 1) != 0;
 	size_t n;
 
 	to->n = 0;
 	buf_add(to, "", 0);
-	if (!number_read(p, end, 7, &n) || n > (size_t)(end - *p))
+	if (!pack_number_read(p, end, bits, &n) || n > (size_t)(end - *p))
 		return false;
 	*p += n;
 	if (packed)
@@ -171,21 +172,22 @@ text_read(const uint8_t **p, const uint8_t *end, struct buf *to)
 	return true;
 }
 
-static void
-text_write(struct buf *b, const char *s)
+void
+pack_text_write(struct buf *b, int first, int bits_n, const char *s)
 {
 	size_t n = strlen(s), bits = 0, i;
 	uint64_t have = 0;
 	int k = 0;
 
+	pthread_once(&codes_made, codes_make);
 	for (i = 0; i < n; i++)
 		bits += bits_of[(uint8_t)s[i]];
 	if ((bits + 7) / 8 >= n) {
-		number_write(b, 0, 7, n);
+		pack_number_write(b, first, bits_n, n);
 		buf_add(b, s, n);
 		return;
 	}
-	number_write(b, 128, 7, (bits + 7) / 8);
+	pack_number_write(b, first | 1 << bits_n, bits_n, (bits + 7) / 8);
 	for (i = 0; i < n; i++) {
 		have = have << bits_of[(uint8_t)s[i]] | code_of[(uint8_t)s[i]];
 		for (k += bits_of[(uint8_t)s[i]]; k >= 8; k -= 8)
@@ -195,7 +197,7 @@ text_write(struct buf *b, const char *s)
 		buf_char(b, (char)(have << (8 - k) | (0xffu >> k)));
 }
 
-static struct pack_entry *
+struct pack_entry *
 pack_at(struct pack *k, int i)
 {
 	return &k->e[(k->first + i) % COUNT(k->e)];
@@ -220,7 +222,7 @@ pack_free(struct pack *k)
 	pack_limit(k, 0);
 }
 
-static void
+void
 pack_add(struct pack *k, const char *name, const char *value)
 {
 	size_t size = strlen(name) + strlen(value) + 32, most = k->most;
@@ -252,7 +254,7 @@ pack_read(struct pack *k, const uint8_t *p, size_t n, pack_field f, void *with)
 		int c = *p, bits = c & 128 ? 7 : c & 64 ? 6 : c & 32 ? 5 : 4;
 		size_t i;
 
-		if (!number_read(&p, end, bits, &i)) {
+		if (!pack_number_read(&p, end, bits, &i)) {
 			ok = false;
 			break;
 		}
@@ -277,11 +279,11 @@ pack_read(struct pack *k, const uint8_t *p, size_t n, pack_field f, void *with)
 			e = pack_at(k, (int)i);
 			buf_str(&name, e->name);
 			buf_str(&value, e->value);
-		} else if (bits == 7 || !text_read(&p, end, &name)) {
+		} else if (bits == 7 || !pack_text_read(&p, end, 7, &name)) {
 			ok = false;
 			break;
 		}
-		if (bits != 7 && !text_read(&p, end, &value)) {
+		if (bits != 7 && !pack_text_read(&p, end, 7, &value)) {
 			ok = false;
 			break;
 		}
@@ -317,17 +319,17 @@ pack_write(struct pack *k, struct buf *b, const char *name, const char *value,
 			continue;
 		if (strcmp(e != NULL ? e->value : fixed[i - 1].value, value) ==
 		    0) {
-			number_write(b, 128, 7, i);
+			pack_number_write(b, 128, 7, i);
 			return;
 		}
 		if (same_name == 0)
 			same_name = i;
 	}
 	keep = keep && strlen(name) + strlen(value) + 32 <= k->most / 2;
-	number_write(b, keep ? 64 : 0, keep ? 6 : 4, same_name);
+	pack_number_write(b, keep ? 64 : 0, keep ? 6 : 4, same_name);
 	if (same_name == 0)
-		text_write(b, name);
-	text_write(b, value);
+		pack_text_write(b, 0, 7, name);
+	pack_text_write(b, 0, 7, value);
 	if (keep)
 		pack_add(k, name, value);
 }
@@ -345,37 +347,28 @@ enum { NO_ERROR = 0, PROTOCOL_ERROR = 1, FLOW_ERROR = 3, SIZE_ERROR = 6,
 	13 };
 enum {
 	FRAME = 16384,			/* the longest */
-	HEADS_MOST = 256 * 1024,
-	OURS = 4 << 20,			/* that may come before it's read */
-	OURS_ALL = 32 << 20,		/* for all streams */
 	OUT_MOST = 256 * 1024,		/* before we wait until it's gone */
-	OUT_FLOOD = 4 << 20,		/* somebody makes us answer and answer */
+	OUT_FLOOD = 4 << 20,		/* we have to answer and answer */
 	IDLE_MS = 60000,
 	QUIET_MS = 10000, PING_MS = 6000,
 	ID_MOST = 1 << 30,
 };
 
 struct stream {
+	struct lane l;			/* first, so it's that, too */
 	struct stream *next;
 	struct h2 *h;
 	uint32_t id;			/* 0: the server doesn't know of it */
-	pthread_cond_t came;
-	struct buf ask, body;
-	size_t body_at, body_size;	/* body_size: as announced */
+	size_t body_at;
 	int64_t theirs, ours;		/* how much may still be sent */
-	struct buf in;
-	size_t in_at, owed;
-	bool said;			/* all of what's asked is in ask */
 	bool sent;			/* all of it */
-	bool answered, ended, broken, refused, left, quit;
 };
 
 struct h2 {
+	struct road r;
 	struct h2 *next;
 	struct conn *c;
 	char key[300];
-	pthread_mutex_t m;
-	int wake[2];
 	struct stream *streams;
 	int nopen, most;
 	uint32_t last_id;
@@ -392,13 +385,6 @@ struct h2 {
 
 static pthread_mutex_t all_lock = PTHREAD_MUTEX_INITIALIZER;
 static struct h2 *all;
-
-static void
-poke(struct h2 *h)
-{
-	if (write(h->wake[1], "", 1) < 0)
-		return;			/* it's full, so it's awake */
-}
 
 static void
 frame(struct buf *b, int type, int flags, uint32_t id, const void *p, size_t n)
@@ -447,12 +433,9 @@ stream_free(struct stream *s)
 	for (p = &s->h->streams; *p != s; p = &(*p)->next)
 		;
 	*p = s->next;
-	if (s->id != 0 && !(s->ended && s->sent) && !s->broken)
+	if (s->id != 0 && !(s->l.ended && s->sent) && !s->l.broken)
 		s->h->nopen--;
-	pthread_cond_destroy(&s->came);
-	buf_free(&s->ask);
-	buf_free(&s->body);
-	buf_free(&s->in);
+	lane_end(&s->l);
 	free(s);
 }
 
@@ -460,15 +443,15 @@ stream_free(struct stream *s)
 static void
 stream_over(struct stream *s, bool broken)
 {
-	bool was = (s->ended && s->sent) || s->broken;
+	bool was = (s->l.ended && s->sent) || s->l.broken;
 
 	if (broken)
-		s->broken = true;
+		s->l.broken = true;
 	else
-		s->ended = true;
-	if (s->id != 0 && !was && ((s->ended && s->sent) || s->broken))
+		s->l.ended = true;
+	if (s->id != 0 && !was && ((s->l.ended && s->sent) || s->l.broken))
 		s->h->nopen--;
-	pthread_cond_broadcast(&s->came);
+	pthread_cond_broadcast(&s->l.came);
 }
 
 static void
@@ -491,87 +474,24 @@ give_up(struct h2 *h, uint32_t why)
 	return false;
 }
 
-/* A header, in the form of HTTP/1.1 */
-struct writer { struct buf b; bool bad, status, plain; int number; };
-
-static bool
-field(void *with, const char *name, size_t name_n, const char *value, size_t n)
-{
-	static const char *const not[] = { "connection", "keep-alive",
-	    "proxy-connection", "transfer-encoding", "upgrade" };
-	struct writer *w = with;
-	size_t i;
-
-	if (w->bad || w->b.n + name_n + n > HEADS_MOST) {
-		w->bad = true;
-		return true;		/* The rest has to be unpacked, too. */
-	}
-	for (i = 0; i < n; i++)
-		if (value[i] == '\r' || value[i] == '\n')
-			w->bad = true;
-	for (i = 1; i < name_n; i++)
-		if ((uint8_t)name[i] <= ' ' || name[i] == ':' || (uint8_t)
-		    name[i] >= 127)
-			w->bad = true;
-	if (name_n == 0 || (uint8_t)name[0] <= ' ' || w->bad) {
-		w->bad = true;
-		return true;
-	}
-	if (name[0] == ':') {
-		if (strcmp(name, ":status") != 0 || w->status || w->plain ||
-		    n != 3 || !is_digit(value[0]) || !is_digit(value[1]) ||
-		    !is_digit(value[2])) {
-			w->bad = true;
-			return true;
-		}
-		w->status = true;
-		w->number = atoi(value);
-		buf_printf(&w->b, "HTTP/1.1 %s \r\n", value);
-		return true;
-	}
-	w->plain = true;
-	for (i = 0; i < (size_t)COUNT(not); i++)
-		if (same(name, not[i]))
-			return true;
-	buf_add(&w->b, name, name_n);
-	buf_str(&w->b, ": ");
-	buf_add(&w->b, value, n);
-	buf_str(&w->b, "\r\n");
-	return true;
-}
-
 static bool
 block_read(struct h2 *h)
 {
 	struct stream *s = stream_by(h, h->block_id);
-	struct writer w = { 0 };
+	struct answer a = { 0 };
 	bool ok = pack_read(&h->in, (const uint8_t *)h->block.p, h->block.n,
-	    field, &w);
+	    answer_field, &a);
 
 	h->block_id = 0;
 	h->block.n = 0;
-	if (!ok) {
-		buf_free(&w.b);
-		return give_up(h, PACK_ERROR);
-	}
-	if (s != NULL && !s->ended && !s->broken) {
-		if (s->answered) {	/* after the end: nobody wants those */
-			if (w.status || !h->block_ends)
-				stream_reset(s, PROTOCOL_ERROR);
-		} else if (w.bad || !w.status || (w.number < 200 &&
-		    h->block_ends))
+	if (ok && s != NULL && !s->l.ended && !s->l.broken) {
+		if (!lane_hear(&s->l, &a, h->block_ends))
 			stream_reset(s, PROTOCOL_ERROR);
-		else {
-			buf_add(&s->in, w.b.p, w.b.n);
-			buf_str(&s->in, "\r\n");
-			s->answered = w.number >= 200;
-			pthread_cond_broadcast(&s->came);
-		}
-		if (h->block_ends && !s->broken)
+		else if (h->block_ends)
 			stream_over(s, false);
 	}
-	buf_free(&w.b);
-	return true;
+	buf_free(&a.b);
+	return ok || give_up(h, PACK_ERROR);
 }
 
 static bool
@@ -630,26 +550,26 @@ frame_read(struct h2 *h, int type, int flags, uint32_t id, const uint8_t *p,
 		h->ours -= (int64_t)all_n;
 		if (h->ours < 0)
 			return give_up(h, FLOW_ERROR);
-		if (h->ours < OURS_ALL / 2) {
+		if (h->ours < ROAD_WINDOW / 2) {
 			frame_number(&h->plain, WINDOW_UPDATE, 0,
-			    (uint32_t)(OURS_ALL - h->ours));
-			h->ours = OURS_ALL;
+			    (uint32_t)(ROAD_WINDOW - h->ours));
+			h->ours = ROAD_WINDOW;
 		}
 		s = stream_by(h, id);
-		if (s == NULL || s->broken)
+		if (s == NULL || s->l.broken)
 			return true;
 		s->ours -= (int64_t)all_n;
-		if (s->ended || !s->answered || s->ours < 0) {
+		if (s->l.ended || !s->l.answered || s->ours < 0) {
 			stream_reset(s, s->ours < 0 ? FLOW_ERROR :
 			    PROTOCOL_ERROR);
 			return true;
 		}
-		s->owed += all_n - n;
-		if (s->left)
-			s->owed += n;
+		s->l.owed += all_n - n;
+		if (s->l.left)
+			s->l.owed += n;
 		else if (n > 0) {
-			buf_add(&s->in, p, n);
-			pthread_cond_broadcast(&s->came);
+			buf_add(&s->l.in, p, n);
+			pthread_cond_broadcast(&s->l.came);
 		}
 		if (flags & END_STREAM)
 			stream_over(s, false);
@@ -675,16 +595,16 @@ frame_read(struct h2 *h, int type, int flags, uint32_t id, const uint8_t *p,
 		if (n != 4 || id == 0 || id > h->last_id)
 			return give_up(h, PROTOCOL_ERROR);
 		s = stream_by(h, id);
-		if (s == NULL || s->broken)
+		if (s == NULL || s->l.broken)
 			return true;
-		if (s->ended) {		/* It doesn't want the rest. */
+		if (s->l.ended) {		/* It doesn't want the rest. */
 			if (!s->sent)
 				h->nopen--;
 			s->sent = true;
 			return true;
 		}
 		if (number(p) == REFUSED || number(p) == NEED_1_1)
-			s->refused = true;
+			s->l.refused = true;
 		if (number(p) == NEED_1_1) {
 			net_old(h->key);
 			h->going = true;
@@ -709,8 +629,8 @@ frame_read(struct h2 *h, int type, int flags, uint32_t id, const uint8_t *p,
 		h->going = true;
 		for (s = h->streams; s != NULL; s = s->next)
 			if (s->id == 0 || s->id > (number(p) & INT32_MAX)) {
-				s->refused = true;
-				if (!s->broken)
+				s->l.refused = true;
+				if (!s->l.broken)
 					stream_over(s, true);
 			}
 		if (number(p + 4) == NEED_1_1)
@@ -727,7 +647,7 @@ frame_read(struct h2 *h, int type, int flags, uint32_t id, const uint8_t *p,
 			    give_up(h, v == 0 ? PROTOCOL_ERROR : FLOW_ERROR);
 		}
 		s = stream_by(h, id);
-		if (s == NULL || s->broken)
+		if (s == NULL || s->l.broken)
 			return true;
 		s->theirs += v;
 		if (v == 0 || s->theirs > INT32_MAX)
@@ -767,75 +687,49 @@ frames_read(struct h2 *h)
 	}
 }
 
-/* From what's written in the form of HTTP/1.1 */
+struct asking { struct h2 *h; struct buf b; };
+
+static void
+ask_field(void *with, const char *name, const char *value, bool keep)
+{
+	struct asking *a = with;
+
+	pack_write(&a->h->out, &a->b, name, value, keep);
+}
+
 static void
 ask_send(struct h2 *h, struct stream *s)
 {
-	char *line = s->ask.p, *next, *path, *end, *host = NULL, *p, *v;
-	struct buf b = { 0 };
-	bool ends = s->body_size == 0;
+	struct asking a = { h, { 0 } };
+	struct buf *b = &a.b;
+	bool ends = s->l.body_size == 0;
 	size_t at, n;
 
 	h->last_id = h->last_id == 0 ? 1 : h->last_id + 2;
 	s->id = h->last_id;
 	s->theirs = h->first_window;
-	s->ours = OURS;
+	s->ours = LANE_WINDOW;
 	h->nopen++;
 	if (h->shrink) {
-		number_write(&b, 32, 5, h->out.most);
+		pack_number_write(b, 32, 5, h->out.most);
 		h->shrink = false;
 	}
-	next = strstr(line, "\r\n") + 2;
-	next[-2] = '\0';
-	path = strchr(line, ' ');
-	*path++ = '\0';
-	end = strrchr(path, ' ');
-	*end = '\0';
-	for (p = next; (p = strchr(p, '\n')) != NULL; p++)
-		if (starts(p + 1, "Host: "))
-			host = p + 7;
-	if (starts(next, "Host: "))
-		host = next + 6;
-	pack_write(&h->out, &b, ":method", line, true);
-	pack_write(&h->out, &b, ":scheme", "https", true);
-	v = host != NULL ? xstrndup(host, strcspn(host, "\r")) : xstrdup("");
-	pack_write(&h->out, &b, ":authority", v, true);
-	free(v);
-	pack_write(&h->out, &b, ":path", path, false);
-	for (line = next; *line != '\0' && *line != '\r'; line = next) {
-		next = strstr(line, "\r\n");
-		*next = '\0';
-		next += 2;
-		v = strchr(line, ':');
-		if (v == NULL)
-			continue;
-		*v++ = '\0';
-		while (*v == ' ')
-			v++;
-		for (p = line; *p != '\0'; p++)
-			*p = (char)lower(*p);
-		if (strcmp(line, "host") == 0 || strcmp(line, "connection") ==
-		    0)
-			continue;
-		pack_write(&h->out, &b, line, v, strcmp(line, "authorization")
-		    != 0 && strcmp(line, "content-length") != 0);
-	}
-	for (at = 0; at == 0 || at < b.n; at += n) {
-		n = b.n - at < FRAME ? b.n - at : FRAME;
+	lane_ask(&s->l, ask_field, &a);
+	for (at = 0; at == 0 || at < b->n; at += n) {
+		n = b->n - at < FRAME ? b->n - at : FRAME;
 		frame(&h->plain, at == 0 ? HEADERS : CONTINUATION, (at == 0 &&
-		    ends ? END_STREAM : 0) | (at + n == b.n ? END_HEADERS : 0),
-		    s->id, b.p + at, n);
+		    ends ? END_STREAM : 0) | (at + n == b->n ? END_HEADERS :
+		    0), s->id, b->p + at, n);
 	}
 	s->sent = ends;
-	buf_free(&b);
-	buf_free(&s->ask);
+	buf_free(b);
 }
 
 static void
 body_send(struct h2 *h, struct stream *s)
 {
 	while (!s->sent && h->plain.n + h->raw.n - h->raw_at < OUT_MOST) {
-		size_t n = s->body.n - s->body_at;
+		size_t n = s->l.body.n - s->body_at;
 		int64_t may = h->theirs < s->theirs ? h->theirs : s->theirs;
 		bool last;
 
@@ -845,17 +739,17 @@ body_send(struct h2 *h, struct stream *s)
 			n = may > 0 ? (size_t)may : 0;
 		if (n == 0)
 			break;
-		last = s->body_at + n >= s->body_size;
-		frame(&h->plain, DATA, last ? END_STREAM : 0, s->id, s->body.p
+		last = s->body_at + n >= s->l.body_size;
+		frame(&h->plain, DATA, last ? END_STREAM : 0, s->id, s->l.body.p
 		    + s->body_at, n);
 		s->body_at += n;
 		h->theirs -= (int64_t)n;
 		s->theirs -= (int64_t)n;
 		if (last) {
 			s->sent = true;
-			if (s->ended && !s->broken)
+			if (s->l.ended && !s->l.broken)
 				h->nopen--;
-			buf_free(&s->body);
+			buf_free(&s->l.body);
 		}
 	}
 }
@@ -868,25 +762,26 @@ streams_look(struct h2 *h)
 
 	for (s = h->streams; s != NULL; s = next) {
 		next = s->next;
-		if (s->left && (s->id == 0 || s->broken || (s->ended &&
-		    s->sent) || s->quit)) {
-			if (s->id != 0 && !s->broken && !(s->ended && s->sent))
+		if (s->l.left && (s->id == 0 || s->l.broken || (s->l.ended &&
+		    s->sent) || s->l.quit)) {
+			if (s->id != 0 && !s->l.broken && !(s->l.ended &&
+			    s->sent))
 				stream_reset(s, CANCEL);
 			stream_free(s);
 			continue;
 		}
-		if (s->broken)
+		if (s->l.broken)
 			continue;
-		if (s->id == 0 && s->said && !h->going && h->nopen < h->most)
+		if (s->id == 0 && s->l.said && !h->going && h->nopen < h->most)
 			ask_send(h, s);
 		if (s->id == 0)
 			continue;
 		body_send(h, s);
-		if (s->owed > OURS / 2 && !s->ended) {
+		if (s->l.owed > LANE_WINDOW / 2 && !s->l.ended) {
 			frame_number(&h->plain, WINDOW_UPDATE, s->id,
-			    (uint32_t)s->owed);
-			s->ours += (int64_t)s->owed;
-			s->owed = 0;
+			    (uint32_t)s->l.owed);
+			s->ours += (int64_t)s->l.owed;
+			s->l.owed = 0;
 		}
 	}
 }
@@ -977,7 +872,7 @@ listen_for(struct h2 *h)
 	int64_t now = now_ms();
 
 	for (s = h->streams; s != NULL; s = s->next)
-		if (s->id != 0 && !s->ended && !s->broken)
+		if (s->id != 0 && !s->l.ended && !s->l.broken)
 			break;
 	if (s == NULL)
 		return;
@@ -993,9 +888,7 @@ static void
 h2_free(struct h2 *h)
 {
 	conn_free(h->c);
-	pthread_mutex_destroy(&h->m);
-	close(h->wake[0]);
-	close(h->wake[1]);
+	road_end(&h->r);
 	pack_free(&h->in);
 	pack_free(&h->out);
 	buf_free(&h->plain);
@@ -1009,7 +902,8 @@ static void *
 run(void *arg)
 {
 	static const uint8_t wishes[] = { 0, 2, 0, 0, 0, 0,	/* no pushing */
-	    0, 4, OURS >> 24, OURS >> 16 & 255, OURS >> 8 & 255, OURS & 255,
+	    0, 4, LANE_WINDOW >> 24, LANE_WINDOW >> 16 & 255, LANE_WINDOW >> 8
+	    & 255, LANE_WINDOW & 255,
 	    0, 6, HEADS_MOST >> 24, HEADS_MOST >> 16 & 255, HEADS_MOST >> 8 &
 	    255, HEADS_MOST & 255 };
 	struct h2 *h = arg, **p;
@@ -1018,14 +912,14 @@ run(void *arg)
 
 	buf_str(&h->plain, "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n");
 	frame(&h->plain, SETTINGS, 0, 0, wishes, sizeof(wishes));
-	frame_number(&h->plain, WINDOW_UPDATE, 0, OURS_ALL - 65535);
-	h->ours = OURS_ALL;
+	frame_number(&h->plain, WINDOW_UPDATE, 0, ROAD_WINDOW - 65535);
+	h->ours = ROAD_WINDOW;
 	h->heard = h->since = now_ms();
-	pthread_mutex_lock(&h->m);
+	pthread_mutex_lock(&h->r.m);
 	take(h);		/* what came with the end of the handshake */
 	while (!h->dead) {
 		struct pollfd f[2] = { { .fd = h->c->fd, .events = POLLIN },
-		    { .fd = h->wake[0], .events = POLLIN } };
+		    { .fd = h->r.wake[0], .events = POLLIN } };
 		char some[64];
 
 		streams_look(h);
@@ -1040,9 +934,9 @@ run(void *arg)
 			h->since = now_ms();
 		else if (h->going || now_ms() - h->since > IDLE_MS) {
 			/* Not while somebody is about to ask for more */
-			pthread_mutex_unlock(&h->m);
+			pthread_mutex_unlock(&h->r.m);
 			pthread_mutex_lock(&all_lock);
-			pthread_mutex_lock(&h->m);
+			pthread_mutex_lock(&h->r.m);
 			if (h->streams == NULL) {
 				for (p = &all; *p != h; p = &(*p)->next)
 					;
@@ -1056,17 +950,17 @@ run(void *arg)
 				break;
 			continue;
 		}
-		pthread_mutex_unlock(&h->m);
+		pthread_mutex_unlock(&h->r.m);
 		poll(f, 2, h->dry ? 1000 : 0);
-		while (f[1].revents != 0 && read(h->wake[0], some,
+		while (f[1].revents != 0 && read(h->r.wake[0], some,
 		    sizeof(some)) == (ssize_t)sizeof(some))
 			;
-		pthread_mutex_lock(&h->m);
+		pthread_mutex_lock(&h->r.m);
 		if (!h->dry || (f[0].revents & ~POLLOUT))
 			take(h);
 	}
 	give(h);
-	pthread_mutex_unlock(&h->m);
+	pthread_mutex_unlock(&h->r.m);
 	if (!gone) {
 		pthread_mutex_lock(&all_lock);
 		for (p = &all; *p != h; p = &(*p)->next)
@@ -1075,12 +969,12 @@ run(void *arg)
 		pthread_mutex_unlock(&all_lock);
 	}
 	/* Nobody can come any more, but some may still be here. */
-	pthread_mutex_lock(&h->m);
+	pthread_mutex_lock(&h->r.m);
 	for (s = h->streams; s != NULL; s = next) {
 		next = s->next;
 		if (s->id == 0)
-			s->refused = true;
-		if (!s->ended && !s->broken)
+			s->l.refused = true;
+		if (!s->l.ended && !s->l.broken)
 			stream_over(s, true);
 	}
 	while (h->streams != NULL) {
@@ -1088,19 +982,19 @@ run(void *arg)
 
 		for (s = h->streams; s != NULL; s = next) {
 			next = s->next;
-			if (s->left)
+			if (s->l.left)
 				stream_free(s);
 		}
 		if (h->streams == NULL)
 			break;
-		pthread_mutex_unlock(&h->m);
-		poll(&(struct pollfd){ .fd = h->wake[0], .events = POLLIN }, 1,
-		    1000);
-		if (read(h->wake[0], &c, 1) < 0)
+		pthread_mutex_unlock(&h->r.m);
+		poll(&(struct pollfd){ .fd = h->r.wake[0], .events = POLLIN },
+		    1, 1000);
+		if (read(h->r.wake[0], &c, 1) < 0)
 			errno = 0;
-		pthread_mutex_lock(&h->m);
+		pthread_mutex_lock(&h->r.m);
 	}
-	pthread_mutex_unlock(&h->m);
+	pthread_mutex_unlock(&h->r.m);
 	h2_free(h);
 	return NULL;
 }
@@ -1121,15 +1015,9 @@ h2_start(struct conn *c)
 	h->most = 100;
 	h->first_window = h->theirs = 65535;
 	h->in.most = h->out.most = 4096;
-	pthread_mutex_init(&h->m, NULL);
-	if (pipe(h->wake) != 0) {
-		h->wake[0] = h->wake[1] = -1;
+	if (!road_start(&h->r)) {
 		h2_free(h);
 		return;
-	}
-	for (i = 0; i < 2; i++) {
-		fcntl(h->wake[i], F_SETFL, O_NONBLOCK);
-		fcntl(h->wake[i], F_SETFD, FD_CLOEXEC);
 	}
 	tls_use(c->tls, &way);
 	pthread_mutex_lock(&all_lock);
@@ -1152,132 +1040,27 @@ h2_more(const char *key)
 {
 	struct conn *c = NULL;
 	struct stream *s, **end;
-	pthread_condattr_t how;
 	struct h2 *h;
 
 	pthread_mutex_lock(&all_lock);
 	for (h = all; h != NULL; h = h->next) {
 		if (strcmp(h->key, key) != 0)
 			continue;
-		pthread_mutex_lock(&h->m);
+		pthread_mutex_lock(&h->r.m);
 		if (!h->dead && !h->going && h->last_id < ID_MOST)
 			break;
-		pthread_mutex_unlock(&h->m);
+		pthread_mutex_unlock(&h->r.m);
 	}
 	if (h != NULL) {
 		s = xcalloc(1, sizeof(*s));
 		s->h = h;
-		pthread_condattr_init(&how);
-		pthread_condattr_setclock(&how, CLOCK_MONOTONIC);
-		pthread_cond_init(&s->came, &how);
-		pthread_condattr_destroy(&how);
+		lane_start(&s->l, &h->r);
 		for (end = &h->streams; *end != NULL; end = &(*end)->next)
 			;
 		*end = s;
-		pthread_mutex_unlock(&h->m);
-		c = xcalloc(1, sizeof(*c));
-		c->fd = -1;
-		c->stream = s;
-		snprintf(c->key, sizeof(c->key), "%s", key);
+		pthread_mutex_unlock(&h->r.m);
+		c = lane_conn(&s->l, key);
 	}
 	pthread_mutex_unlock(&all_lock);
 	return c;
-}
-
-bool
-h2_write(struct conn *c, const char *p, size_t n)
-{
-	struct stream *s = c->stream;
-	bool ok;
-
-	pthread_mutex_lock(&s->h->m);
-	ok = !s->broken;
-	if (!s->said) {
-		const char *size;
-
-		buf_add(&s->ask, p, n);
-		if (s->ask.n >= 4 && strcmp(s->ask.p + s->ask.n - 4,
-		    "\r\n\r\n") == 0) {
-			s->said = true;
-			size = strstr(s->ask.p, "\r\nContent-Length: ");
-			if (size != NULL)
-				s->body_size = strtoull(size + 18, NULL, 10);
-		}
-	} else
-		buf_add(&s->body, p, n);
-	pthread_mutex_unlock(&s->h->m);
-	poke(s->h);
-	return ok;
-}
-
-ssize_t
-h2_read(struct conn *c, void *to, size_t n, struct request *r, int ms)
-{
-	struct stream *s = c->stream;
-	struct h2 *h = s->h;
-	int64_t end = now_ms() + ms;
-	size_t k;
-
-	pthread_mutex_lock(&h->m);
-	while (s->in.n == s->in_at && !s->ended && !s->broken) {
-		struct timespec t;
-
-		if (r->stop || now_ms() > end) {
-			pthread_mutex_unlock(&h->m);
-			return -1;
-		}
-		/* That's no reason for others to wait. */
-		pthread_mutex_unlock(&h->m);
-		net_stand_in();
-		pthread_mutex_lock(&h->m);
-		if (s->in.n > s->in_at || s->ended || s->broken)
-			break;
-		clock_gettime(CLOCK_MONOTONIC, &t);
-		t.tv_nsec += 200000000;
-		if (t.tv_nsec >= 1000000000) {
-			t.tv_nsec -= 1000000000;
-			t.tv_sec++;
-		}
-		pthread_cond_timedwait(&s->came, &h->m, &t);
-	}
-	k = s->in.n - s->in_at;
-	if (k > n)
-		k = n;
-	if (k > 0) {
-		memcpy(to, s->in.p + s->in_at, k);
-		s->in_at += k;
-		s->owed += k;
-		if (s->in_at == s->in.n)
-			s->in_at = s->in.n = 0;
-		if (s->owed > OURS / 2)
-			poke(h);
-	} else if (s->broken)
-		/* It can be asked again if that can't do any harm. */
-		c->used = s->refused || (s->body_size == 0 && !s->answered);
-	pthread_mutex_unlock(&h->m);
-	return k > 0 ? (ssize_t)k : s->broken ? -1 : 0;
-}
-
-bool
-h2_here(const struct stream *s)
-{
-	bool r;
-
-	pthread_mutex_lock(&s->h->m);
-	r = s->in.n > s->in_at;
-	pthread_mutex_unlock(&s->h->m);
-	return r;
-}
-
-void
-h2_leave(struct stream *s, bool read)
-{
-	struct h2 *h = s->h;
-
-	pthread_mutex_lock(&h->m);
-	s->left = true;
-	s->quit = !read;
-	/* Not after this: it can be gone as soon as it's unlocked. */
-	poke(h);
-	pthread_mutex_unlock(&h->m);
 }

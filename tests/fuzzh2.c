@@ -67,7 +67,7 @@ round_trip(struct pack *out, struct pack *in)
 	buf_add(&got, "", 0);
 	if (dice(9) == 0) {
 		pack_limit(out, dice(4097));
-		number_write(&b, 32, 5, out->most);
+		pack_number_write(&b, 32, 5, out->most);
 	}
 	while (n-- > 0) {
 		if (dice(2)) {
@@ -116,9 +116,9 @@ ask(struct h2 *h)
 		return;
 	hold = *c;
 	free(c);
-	h2_write(&hold, some[which], strlen(some[which]));
+	lane_write(&hold, some[which], strlen(some[which]));
 	if (which == 1)
-		h2_write(&hold, body, sizeof(body));
+		lane_write(&hold, body, sizeof(body));
 	(void)h;
 }
 
@@ -190,7 +190,7 @@ check(struct h2 *h)
 	int n = 0;
 
 	for (s = h->streams; s != NULL; s = s->next)
-		n += s->id != 0 && !s->broken && !(s->ended && s->sent);
+		n += s->id != 0 && !s->l.broken && !(s->l.ended && s->sent);
 	if (n != h->nopen && !h->dead) {
 		printf("%d open, not %d\n", n, h->nopen);
 		abort();
@@ -211,10 +211,10 @@ talk(void)
 	strcpy(h->key, "a.b");
 	h->most = 100;
 	h->first_window = h->theirs = 65535;
-	h->ours = OURS_ALL;
+	h->ours = ROAD_WINDOW;
 	h->in.most = h->out.most = 4096;
-	pthread_mutex_init(&h->m, NULL);
-	h->wake[0] = h->wake[1] = -1;
+	pthread_mutex_init(&h->r.m, NULL);
+	h->r.wake[0] = h->r.wake[1] = -1;
 	all = h;
 	wild = 5 + dice(3) * dice(400);
 	ask(h);
@@ -230,21 +230,21 @@ talk(void)
 		check(h);
 		h->plain.n = 0;
 		for (s = h->streams; s != NULL; s = next) {
-			struct conn c = { .stream = s };
+			struct conn c = { .lane = &s->l };
 
 			next = s->next;
-			if (!s->left && (s->in.n > s->in_at || s->ended ||
-			    s->broken)) {
-				ssize_t n = h2_read(&c, to, 1 + dice(sizeof(
+			if (!s->l.left && (s->l.in.n > s->l.in_at || s->l.ended ||
+			    s->l.broken)) {
+				ssize_t n = lane_read(&c, to, 1 + dice(sizeof(
 				    to)), &r, 0);
 
 				answers += n > 0;
 				ends += n == 0;
 				resets += n < 0;
 			}
-			if (!s->left && dice(s->ended || s->broken ? 2 : 40)
+			if (!s->l.left && dice(s->l.ended || s->l.broken ? 2 : 40)
 			    == 0)
-				h2_leave(s, dice(2));
+				lane_leave(&s->l, dice(2));
 		}
 	}
 	given_up += h->dead;

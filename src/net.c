@@ -20,6 +20,7 @@
 
 #include "cookies.h"
 #include "h2.h"
+#include "h3.h"
 #include "netint.h"
 #include "hands.h"
 #include "page.h"
@@ -32,6 +33,7 @@ enum {
 	THREADS = 8,
 	EXTRA_MOST = 100,	/* threads in place of those that wait long */
 	WAIT_CONNECT = 15000,
+	WAIT_NEW = 300,
 	WAIT_READ = 30000,
 	WAIT_FLOW = 300000,	/* for somebody who thinks before he answers */
 	FLOW_MOST = 256 * 1024,		/* at once */
@@ -97,8 +99,8 @@ conn_free(struct conn *c)
 {
 	if (c == NULL)
 		return;
-	if (c->stream != NULL)
-		h2_leave(c->stream, false);
+	if (c->lane != NULL)
+		lane_leave(c->lane, false);
 	tls_free(c->tls);
 	if (c->fd >= 0)
 		close(c->fd);
@@ -134,9 +136,9 @@ conn_keep(struct conn *c)
 	struct conn *old;
 	int i, oldest = 0;
 
-	if (c->stream != NULL) {	/* It has been the last of it. */
-		h2_leave(c->stream, true);
-		c->stream = NULL;
+	if (c->lane != NULL) {	/* It has been the last of it. */
+		lane_leave(c->lane, true);
+		c->lane = NULL;
 		conn_free(c);
 		return;
 	}
@@ -294,8 +296,8 @@ conn_read(struct conn *c, void *to, size_t n, struct request *r)
 {
 	struct talk w = { c, r, r->flow ? WAIT_FLOW : WAIT_READ };
 
-	if (c->stream != NULL)
-		return h2_read(c, to, n, r, w.ms);
+	if (c->lane != NULL)
+		return lane_read(c, to, n, r, w.ms);
 	return c->tls != NULL ? tls_read(c->tls, &w, to, n) :
 	    wire_get(&w, to, n);
 }
@@ -305,8 +307,8 @@ conn_write(struct conn *c, const char *p, size_t n, struct request *r)
 {
 	struct talk w = { c, r, WAIT_READ };
 
-	if (c->stream != NULL)
-		return h2_write(c, p, n);
+	if (c->lane != NULL)
+		return lane_write(c, p, n);
 	return c->tls != NULL ? tls_write(c->tls, &w, p, n) :
 	    wire_send(&w, p, n);
 }
@@ -324,7 +326,7 @@ conn_some(struct conn *c, void *to, size_t n, struct request *r)
 bool
 conn_more(const struct conn *c)
 {
-	return c->stream != NULL ? h2_here(c->stream) : c->tls != NULL &&
+	return c->lane != NULL ? lane_here(c->lane) : c->tls != NULL &&
 	    tls_more(c->tls);
 }
 
@@ -602,6 +604,8 @@ conn_get(const struct url *u, const char *key, struct request *r, bool fresh,
 {
 	struct conn *c = NULL;
 	struct timespec t;
+	struct url proxy;
+	bool new;
 	int is;
 
 	if (strcmp(u->scheme, "https") != 0) {
@@ -609,11 +613,19 @@ conn_get(const struct url *u, const char *key, struct request *r, bool fresh,
 			c = conn_kept(key);
 		return c != NULL ? c : conn_open(u, key, r, error);
 	}
+	/* HTTP/3 if it's there, and if it isn't but could be, it only gets a
+	 * moment: where its packets are thrown away, nobody says so. */
+	new = !fresh && !proxy_for(u, &proxy);
 	for (;;) {
+		if (new && (c = h3_more(key, r, 0)) != NULL)
+			return c;
 		if ((c = h2_more(key)) != NULL)
 			return c;
 		if (!fresh && (c = conn_kept(key)) != NULL)
 			return c;
+		if (new && (c = h3_more(key, r, WAIT_NEW)) != NULL)
+			return c;
+		new = false;
 		/* While somebody finds out what it is, wait for that: there
 		 * may be no need for another connection. */
 		is = server_is(key, SERVER_ASKED);
@@ -927,7 +939,9 @@ ask_once(struct request *r, const char *url, bool post, bool fresh,
 			else if (same_n(line.p, n, "content-encoding")) {
 				free(packed);
 				packed = xstrdup(v);
-			} else if (same_n(line.p, n, "location")) {
+			} else if (same_n(line.p, n, "alt-svc") && secure)
+				h3_heard(key, &u, v);
+			else if (same_n(line.p, n, "location")) {
 				free(location);
 				location = xstrdup(v);
 			} else if (same_n(line.p, n, "refresh")) {
@@ -1548,6 +1562,7 @@ net_forget(const char *host)
 		} else
 			at = &k->next;
 	shelf_forget(host != NULL ? site : NULL);
+	h3_forget(host);
 }
 
 static bool

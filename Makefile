@@ -18,7 +18,7 @@ MEDIA	= src/box.o src/webm.o src/mp4.o src/sound.o src/wave.o src/flac.o \
 	  src/mp3.o src/vorbis.o src/opus.o src/silk.o src/celt.o src/aac.o \
 	  src/film.o src/vp8.o src/vp9.o src/vp9pix.o src/player.o src/tone.o \
 	  src/spectrum.o src/graph.o src/sounds.o src/soundfile.o src/speaker.o
-OBJS	= src/base.o src/url.o src/inflate.o src/net.o src/shelf.o src/h2.o src/sock.o \
+OBJS	= src/base.o src/url.o src/inflate.o src/net.o src/shelf.o src/h2.o src/h3.o src/quic.o src/qpack.o src/lane.o src/sock.o \
 	  src/tls.o src/cert.o \
 	  src/hash.o src/cipher.o src/public.o src/picture.o src/jpeg.o \
 	  src/webp.o src/bmp.o src/shape.o src/blend.o src/svg.o src/effect.o src/brotli.o src/typeface.o src/cff.o src/letters.o src/html.o src/css.o src/style.o src/boxes.o \
@@ -28,7 +28,7 @@ OBJS	= src/base.o src/url.o src/inflate.o src/net.o src/shelf.o src/h2.o src/soc
 	  src/recall.o src/wasm.o src/wasmrun.o src/wasmfast.o src/jswasm.o src/ads.o src/logins.o src/pack.o src/pdf.o src/print.o src/own.o src/view.o src/tab.o src/downs.o src/kin.o src/vault.o src/inner.o $(MEDIA) $(JS)
 HDRS	= src/base.h src/blend.h src/cert.h src/colors.h src/crypto.h src/css.h src/cssint.h \
 	  src/curves.h src/dom.h src/edit.h src/entities.h src/font.h src/keeper.h src/hands.h src/fence.h src/letters.h src/typeface.h src/layout.h src/layoutint.h \
-	  src/net.h src/shelf.h src/h2.h src/page.h src/paint.h src/seen.h src/picture.h src/roots.h src/shape.h \
+	  src/net.h src/shelf.h src/h2.h src/h3.h src/quic.h src/qpack.h src/lane.h src/page.h src/paint.h src/seen.h src/picture.h src/roots.h src/shape.h \
 	  src/js.h src/jsint.h src/wasm.h src/x86.h src/tls.h src/unicode.h src/usual.h src/webptab.h \
 	  src/canvas.h src/choose.h src/jsdom.h src/motion.h src/web.h src/world.h src/wire.h src/cell.h src/zone.h \
 	  src/cookies.h src/fetch.h src/recall.h src/ads.h src/logins.h src/pack.h src/pdf.h src/print.h src/own.h src/tab.h src/downs.h src/view.h \
@@ -61,7 +61,7 @@ src/web.h: src/web.js
 
 # Python 3 and the openssl program are only needed for the tests.
 check: bryBrowser tests/fence/try tests/try tests/js tests/lock tests/keep tests/shelf \
-	    tests/ads tests/pack tests/seen
+	    tests/ads tests/pack tests/quic tests/seen
 	tests/lock
 	tests/fence/try
 	tests/near.sh ./bryBrowser
@@ -71,6 +71,7 @@ check: bryBrowser tests/fence/try tests/try tests/js tests/lock tests/keep tests
 	    tests/letters.html tests/edit.html tests/print.html
 	tests/seen 1 500 tests/seen.html
 	tests/pack
+	tests/quic
 	tests/print.py ./bryBrowser
 	tests/js -f 0 tests/engine.js
 	tests/js -f 1 tests/engine.js
@@ -112,6 +113,9 @@ tests/play: tests/play.c $(MEDIA) src/base.o
 tests/pack: tests/pack.c $(OBJS)
 	$(CC) $(FLAGS) -o $@ tests/pack.c $(OBJS) $(LIBS)
 
+tests/quic: tests/quic.c $(OBJS)
+	$(CC) $(FLAGS) -Isrc -o $@ tests/quic.c $(OBJS:src/quic.o=) $(LIBS)
+
 tests/shelf: tests/shelf.c $(OBJS)
 	$(CC) $(FLAGS) -o $@ tests/shelf.c $(OBJS) $(LIBS)
 
@@ -149,7 +153,16 @@ fuzztls: tests/fuzztls.c $(HDRS)
 # And for HTTP/2: ./fuzzh2 1 100000
 fuzzh2: tests/fuzzh2.c $(HDRS)
 	$(CC) $(FLAGS) -fsanitize=address,undefined -o $@ tests/fuzzh2.c \
-	    src/base.c -lpthread
+	    src/lane.c src/base.c -lpthread
+
+# And for HTTP/3 and what's below it
+fuzzquic: tests/fuzzquic.c $(HDRS)
+	$(CC) $(FLAGS) -fsanitize=address,undefined -o $@ tests/fuzzquic.c \
+	    src/hash.c src/cipher.c src/public.c src/base.c -lpthread
+
+fuzzh3: tests/fuzzh3.c $(HDRS)
+	$(CC) $(FLAGS) -fsanitize=address,undefined -o $@ tests/fuzzh3.c \
+	    src/h2.c src/qpack.c src/lane.c src/base.c -lpthread
 
 install: bryBrowser
 	install -d $(DESTDIR)$(PREFIX)/bin $(DESTDIR)$(PREFIX)/share/bde/apps

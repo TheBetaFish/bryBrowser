@@ -10,7 +10,7 @@
 struct conn {
 	int fd;
 	struct tls *tls;
-	struct stream *stream;	/* or instead of both: see h2.h */
+	struct lane *lane;	/* or instead of both: see lane.h */
 	char key[300];		/* scheme, host and port */
 	int64_t since;
 	bool used;		/* it has answered something before */

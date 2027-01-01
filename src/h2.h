@@ -1,28 +1,17 @@
 /* SPDX-License-Identifier: 0BSD */
-/* HTTP/2: many requests at once over one connection (RFC 9113 and 7541). For
- * net.c, each of them looks like a connection of its own that speaks HTTP/1.1:
- * it writes a request in that form, and reads an answer. */
+/* HTTP/2: many requests at once over one connection (RFC 9113 and 7541), each
+ * of them as in lane.h */
 #ifndef H2_H
 #define H2_H
 
-#include "netint.h"
-
-struct stream;
+#include "lane.h"
 
 /* From now on, the connection belongs to HTTP/2. */
 void h2_start(struct conn *c);
 /* One more request to this server, or NULL if there's no connection to it */
 struct conn *h2_more(const char *key);
 
-/* What's behind such a one: like conn_read() and so on */
-ssize_t h2_read(struct conn *c, void *to, size_t n, struct request *r, int ms);
-bool h2_write(struct conn *c, const char *p, size_t n);
-bool h2_here(const struct stream *s);	/* there's some without waiting */
-/* No more of it. If it's not at its end, the server is told to stop, unless
- * what's missing is only that end. */
-void h2_leave(struct stream *s, bool read);
-
-/* Packing headers: also for the tests */
+/* Packing headers: for h3.c, too, which has its own way to do that */
 struct pack_entry { char *name, *value; };
 struct pack {
 	struct pack_entry e[128];	/* a ring: the newest is at first */
@@ -37,5 +26,16 @@ void pack_write(struct pack *k, struct buf *b, const char *name,
     const char *value, bool keep);
 void pack_limit(struct pack *k, size_t most);
 void pack_free(struct pack *k);
+void pack_add(struct pack *k, const char *name, const char *value);
+struct pack_entry *pack_at(struct pack *k, int i);	/* 0 is the newest */
+/* A number in what's left of its first byte, and then a text whose size is
+ * such a number, after a bit that says whether it's packed itself. to has an
+ * end like any string then, too. False if it isn't all there. */
+bool pack_number_read(const uint8_t **p, const uint8_t *end, int bits,
+    size_t *v);
+void pack_number_write(struct buf *b, int first, int bits, size_t v);
+bool pack_text_read(const uint8_t **p, const uint8_t *end, int bits,
+    struct buf *to);
+void pack_text_write(struct buf *b, int first, int bits_n, const char *s);
 
 #endif

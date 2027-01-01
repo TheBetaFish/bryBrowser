@@ -32,6 +32,7 @@ enum {
 enum {
 	SERVER_NAME = 0, GROUPS = 10, POINTS = 11, SIGNATURES = 13, ALPN = 16,
 	EXTENDED_SECRET = 23, VERSIONS = 43, COOKIE = 44, KEY_SHARE = 51,
+	WISHES = 57,
 	RENEGOTIATION = 0xff01,
 };
 
@@ -39,7 +40,8 @@ enum {
 enum {
 	UNEXPECTED = 10, BAD_RECORD = 20, OVERFLOW = 22, HANDSHAKE_FAILED = 40,
 	BAD_CERTIFICATE = 42, UNKNOWN_CA = 48, ILLEGAL = 47, DECODE = 50,
-	DECRYPT = 51, OLD_VERSION = 70, NOT_ASKED = 110,
+	DECRYPT = 51, OLD_VERSION = 70, MISSING = 109, NOT_ASKED = 110,
+	NO_PROTOCOL = 120,
 };
 
 struct suite {
@@ -89,11 +91,15 @@ struct flow {
 
 struct tls {
 	struct tls_way way;
+	const struct tls_apart *apart;	/* or NULL */
+	const uint8_t *wishes;
+	size_t wishes_n;
+	int stage;
 	void *with;
 	char host[256];
 	const char *error;
 	char text[96];
-	bool unsafe, open, ended, broken, dry, offer_h2, h2;
+	bool unsafe, open, ended, broken, dry, offer_h2, h2, h3, wished;
 
 	const struct suite *suite;
 	bool new;			/* TLS 1.3 */
@@ -210,7 +216,9 @@ fail(struct tls *t, int alert, const char *why)
 	if (!t->broken) {
 		t->broken = true;
 		t->error = why;
-		if (alert != 0)
+		if (t->apart != NULL)
+			t->apart->stop(t->with, alert);
+		else if (alert != 0)
 			send_record(t, ALERT, a, 2);
 	}
 	return false;
@@ -248,6 +256,12 @@ send_record(struct tls *t, int type, const uint8_t *p, size_t n)
 	uint8_t *b = t->box, nonce[12], also[13];
 	size_t size = n, before = 0;
 
+	if (t->apart != NULL) {
+		if (type == HANDSHAKE && !t->apart->say(t->with, t->stage, p,
+		    n))
+			t->broken = true;
+		return !t->broken;
+	}
 	b[0] = (uint8_t)type;
 	b[1] = b[2] = 3;
 	if (type == CHANGE_CIPHER || !f->on) {
@@ -499,6 +513,16 @@ get_message(struct tls *t, int *type, struct bytes *whole)
 	int kind;
 
 	while (!take_message(t, type, whole)) {
+		if (t->apart != NULL && !t->broken) {
+			uint8_t part[2048];
+			ssize_t k = t->apart->hear(t->with, t->stage, part,
+			    sizeof(part));
+
+			if (k <= 0)
+				return fail(t, 0, "it doesn't answer");
+			add_message(t, part, (size_t)k);
+			continue;
+		}
 		if (t->broken || !get_record(t, &kind, &p, &n))
 			return false;
 		if (kind != HANDSHAKE)
@@ -562,9 +586,9 @@ send_message(struct tls *t, struct buf *b)
 /* ---- Secrets ---- */
 
 /* HKDF-Expand-Label of TLS 1.3 */
-static void
-expand(int hash, const uint8_t *secret, const char *label, const uint8_t *with,
-    size_t with_n, uint8_t *out, size_t n)
+void
+tls_expand(int hash, const uint8_t *secret, const char *label,
+    const uint8_t *with, size_t with_n, uint8_t *out, size_t n)
 {
 	uint8_t info[10 + 32 + HASH_MOST];
 	size_t len = strlen(label), at = 0;
@@ -593,13 +617,24 @@ flow_start(const struct tls *t, struct flow *f)
 {
 	uint8_t key[32];
 
-	expand(t->suite->hash, f->secret, "key", NULL, 0, key,
+	tls_expand(t->suite->hash, f->secret, "key", NULL, 0, key,
 	    key_size(t->suite));
-	expand(t->suite->hash, f->secret, "iv", NULL, 0, f->iv, 12);
+	tls_expand(t->suite->hash, f->secret, "iv", NULL, 0, f->iv, 12);
 	aead_start(&f->aead, t->suite->cipher, key);
 	wipe(key, sizeof(key));
 	f->n = 0;
 	f->on = true;
+}
+
+/* The same, whoever it is that encrypts */
+static void
+flow_use(struct tls *t, struct flow *f, int stage)
+{
+	if (t->apart != NULL)
+		t->apart->secret(t->with, stage, f == &t->out,
+		    t->suite->cipher, t->suite->hash, f->secret);
+	else
+		flow_start(t, f);
 }
 
 static void
@@ -608,7 +643,7 @@ flow_next(const struct tls *t, struct flow *f)
 	uint8_t s[HASH_MOST];
 	size_t n = (size_t)t->suite->hash;
 
-	expand(t->suite->hash, f->secret, "traffic upd", NULL, 0, s, n);
+	tls_expand(t->suite->hash, f->secret, "traffic upd", NULL, 0, s, n);
 	memcpy(f->secret, s, n);
 	wipe(s, sizeof(s));
 	flow_start(t, f);
@@ -621,7 +656,7 @@ finished_of(const struct tls *t, const uint8_t *secret, uint8_t *out)
 	size_t n = hash_so_far(t, seen);
 	struct hmac h;
 
-	expand(t->suite->hash, secret, "finished", NULL, 0, key, n);
+	tls_expand(t->suite->hash, secret, "finished", NULL, 0, key, n);
 	hmac_start(&h, t->suite->hash, key, n);
 	hmac_add(&h, seen, n);
 	hmac_end(&h, out);
@@ -679,11 +714,13 @@ say_hello(struct tls *t, struct bytes cookie)
 	whole = begin(&b, 3);
 	put(&b, 0x0303, 2);
 	buf_add(&b, t->ours, 32);
-	put(&b, 32, 1);
-	buf_add(&b, t->session, 32);
+	put(&b, t->apart != NULL ? 0 : 32, 1);
+	if (t->apart == NULL)
+		buf_add(&b, t->session, 32);
 	in = begin(&b, 2);
 	for (i = 0; i < sizeof(fast); i++)
-		put(&b, suites[order[i]].number, 2);
+		if (suites[order[i]].new || t->apart == NULL)
+			put(&b, suites[order[i]].number, 2);
 	end(&b, in, 2);
 	put(&b, 0x0100, 2);		/* no compression */
 	all = begin(&b, 2);
@@ -708,9 +745,11 @@ say_hello(struct tls *t, struct bytes cookie)
 	put(&b, X25519, 2);
 	put(&b, P256, 2);
 	put(&b, P384, 2);
-	put(&b, POINTS, 2);
-	put(&b, 2, 2);
-	put(&b, 0x0100, 2);
+	if (t->apart == NULL) {
+		put(&b, POINTS, 2);
+		put(&b, 2, 2);
+		put(&b, 0x0100, 2);
+	}
 	put(&b, SIGNATURES, 2);
 	ext = begin(&b, 2);
 	in = begin(&b, 2);
@@ -725,20 +764,30 @@ say_hello(struct tls *t, struct bytes cookie)
 		put(&b, 2, 1);
 		buf_str(&b, "h2");
 	}
-	put(&b, 8, 1);
-	buf_str(&b, "http/1.1");
+	put(&b, t->apart != NULL ? 2 : 8, 1);
+	buf_str(&b, t->apart != NULL ? "h3" : "http/1.1");
 	end(&b, in, 2);
 	end(&b, ext, 2);
-	put(&b, EXTENDED_SECRET, 2);
-	put(&b, 0, 2);
-	put(&b, RENEGOTIATION, 2);
-	put(&b, 1, 2);
-	put(&b, 0, 1);
 	put(&b, VERSIONS, 2);
-	put(&b, 5, 2);
-	put(&b, 4, 1);
-	put(&b, 0x0304, 2);
-	put(&b, 0x0303, 2);
+	if (t->apart != NULL) {
+		put(&b, 3, 2);
+		put(&b, 2, 1);
+		put(&b, 0x0304, 2);
+		put(&b, WISHES, 2);
+		ext = begin(&b, 2);
+		buf_add(&b, t->wishes, t->wishes_n);
+		end(&b, ext, 2);
+	} else {
+		put(&b, 5, 2);
+		put(&b, 4, 1);
+		put(&b, 0x0304, 2);
+		put(&b, 0x0303, 2);
+		put(&b, EXTENDED_SECRET, 2);
+		put(&b, 0, 2);
+		put(&b, RENEGOTIATION, 2);
+		put(&b, 1, 2);
+		put(&b, 0, 1);
+	}
 	if (cookie.n > 0) {
 		put(&b, COOKIE, 2);
 		ext = begin(&b, 2);
@@ -777,6 +826,11 @@ read_protocol(struct tls *t, struct bytes b)
 
 	if (list.bad || !all_read(&b) || !all_read(&list))
 		return fail(t, DECODE, "it sent something broken");
+	if (t->apart != NULL) {
+		t->h3 = one.n == 2 && memcmp(one.p, "h3", 2) == 0;
+		return t->h3 || fail(t, NO_PROTOCOL,
+		    "it answered something that wasn't asked");
+	}
 	t->h2 = one.n == 2 && memcmp(one.p, "h2", 2) == 0;
 	if (t->h2 ? !t->offer_h2 : one.n != 8 || memcmp(one.p, "http/1.1", 8)
 	    != 0)
@@ -862,9 +916,13 @@ read_hello(struct tls *t, struct bytes b, struct hello *h)
 		    "it only has old encryption that isn't safe any more");
 	if (h->new) {
 		/* It gives back what we sent there. */
-		if (session.n != 32 || memcmp(session.p, t->session, 32) != 0)
+		if (session.n != (t->apart != NULL ? 0 : 32) ||
+		    memcmp(session.p, t->session, session.n) != 0)
 			return fail(t, ILLEGAL, broken);
 	} else {
+		if (t->apart != NULL)
+			return fail(t, OLD_VERSION, "it only has old "
+			    "encryption");
 		if (h->again || (session.n == 32 && memcmp(session.p,
 		    t->session, 32) == 0))
 			return fail(t, ILLEGAL, broken);
@@ -984,7 +1042,7 @@ next_stage(const struct tls *t, uint8_t *secret, const uint8_t *with,
 	size_t n = (size_t)t->suite->hash;
 
 	hash_of(t->suite->hash, "", 0, none);
-	expand(t->suite->hash, secret, "derived", none, n, salt, n);
+	tls_expand(t->suite->hash, secret, "derived", none, n, salt, n);
 	hkdf_extract(t->suite->hash, salt, n, with, with_n, secret);
 	wipe(salt, sizeof(salt));
 }
@@ -1013,10 +1071,13 @@ connect_new(struct tls *t, struct hello *h)
 	next_stage(t, secret, shared, k);
 	wipe(shared, sizeof(shared));
 	hash_so_far(t, seen);
-	expand(hash, secret, "c hs traffic", seen, n, t->out.secret, n);
-	expand(hash, secret, "s hs traffic", seen, n, t->in.secret, n);
+	tls_expand(hash, secret, "c hs traffic", seen, n, t->out.secret, n);
+	tls_expand(hash, secret, "s hs traffic", seen, n, t->in.secret, n);
 	next_stage(t, secret, zero, n);
-	flow_start(t, &t->in);
+	t->stage = TLS_HANDSHAKE;
+	if (t->apart != NULL)
+		flow_use(t, &t->out, t->stage);
+	flow_use(t, &t->in, t->stage);
 
 	if (!want_message(t, ENCRYPTED_EXTENSIONS, &m, &b))
 		goto end;
@@ -1026,6 +1087,14 @@ connect_new(struct tls *t, struct hello *h)
 		one = get_part(&all, 2);
 		if (k == ALPN && !read_protocol(t, one))
 			goto end;
+		if (k == WISHES && t->apart != NULL && !t->wished) {
+			t->wished = true;
+			if (!t->apart->wishes(t->with, one.p, one.n)) {
+				fail(t, ILLEGAL, "it sent something broken");
+				goto end;
+			}
+			continue;
+		}
 		if (k != SERVER_NAME && k != GROUPS && k != ALPN) {
 			fail(t, NOT_ASKED,
 			    "it answered something that wasn't asked");
@@ -1036,7 +1105,12 @@ connect_new(struct tls *t, struct hello *h)
 		fail(t, DECODE, "it sent something broken");
 		goto end;
 	}
+	if (t->apart != NULL && !(t->h3 && t->wished)) {
+		fail(t, t->h3 ? MISSING : NO_PROTOCOL, "it doesn't do HTTP/3");
+		goto end;
+	}
 	note(t, m.p, m.n);
+
 	if (!get_message(t, &type, &m))
 		goto end;
 	if (type == CERTIFICATE_REQUEST) {
@@ -1081,13 +1155,14 @@ connect_new(struct tls *t, struct hello *h)
 	}
 	note(t, m.p, m.n);
 	hash_so_far(t, seen);
-	expand(hash, secret, "c ap traffic", seen, n, next_out, n);
-	expand(hash, secret, "s ap traffic", seen, n, next_in, n);
+	tls_expand(hash, secret, "c ap traffic", seen, n, next_out, n);
+	tls_expand(hash, secret, "s ap traffic", seen, n, next_in, n);
 
 	/* Our turn */
 	if (!send_record(t, CHANGE_CIPHER, (const uint8_t *)"\1", 1))
 		goto end;
-	flow_start(t, &t->out);
+	if (t->apart == NULL)
+		flow_start(t, &t->out);
 	if (t->asked) {
 		buf_add(&out, "\x0b\0\0\4\0\0\0\0", 8);
 		if (!send_message(t, &out))
@@ -1102,8 +1177,8 @@ connect_new(struct tls *t, struct hello *h)
 		goto end;
 	memcpy(t->out.secret, next_out, n);
 	memcpy(t->in.secret, next_in, n);
-	flow_start(t, &t->out);
-	flow_start(t, &t->in);
+	flow_use(t, &t->out, TLS_OPEN);
+	flow_use(t, &t->in, TLS_OPEN);
 	ok = true;
 end:
 	buf_free(&out);
@@ -1274,6 +1349,15 @@ void
 tls_offer_h2(struct tls *t)
 {
 	t->offer_h2 = true;
+}
+
+void
+tls_part(struct tls *t, const struct tls_apart *way, const uint8_t *wishes,
+    size_t n)
+{
+	t->apart = way;
+	t->wishes = wishes;
+	t->wishes_n = n;
 }
 
 bool

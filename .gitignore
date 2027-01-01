@@ -23,3 +23,6 @@
 /fuzzfilm
 /fuzzplay
 /tests/fence/try
+/fuzzquic
+/fuzzh3
+/tests/quic

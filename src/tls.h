@@ -36,4 +36,27 @@ bool tls_write(struct tls *t, void *with, const void *p, size_t n);
 const char *tls_error(const struct tls *t, bool *unsafe);
 void tls_free(struct tls *t);
 
+/* ---- For quic.c, which has records and keys of its own ---- */
+
+enum cipher;
+enum { TLS_HELLO, TLS_HANDSHAKE, TLS_OPEN };	/* how far it is */
+struct tls_apart {
+	/* A part of a message that's for a stage. Reading waits for it. */
+	bool (*say)(void *with, int stage, const uint8_t *p, size_t n);
+	ssize_t (*hear)(void *with, int stage, uint8_t *to, size_t n);
+	/* What its keys are made from. mine: to encrypt what we send */
+	void (*secret)(void *with, int stage, bool mine, enum cipher cipher,
+	    int hash, const uint8_t *secret);
+	/* The other side's wishes. False if they aren't allowed. */
+	bool (*wishes)(void *with, const uint8_t *p, size_t n);
+	void (*stop)(void *with, int alert);
+};
+/* Before connecting: only TLS 1.3, and for HTTP/3. wishes are ours, and have
+ * to stay there. */
+void tls_part(struct tls *t, const struct tls_apart *way,
+    const uint8_t *wishes, size_t n);
+/* HKDF-Expand-Label */
+void tls_expand(int hash, const uint8_t *secret, const char *label,
+    const uint8_t *with, size_t with_n, uint8_t *out, size_t n);
+
 #endif

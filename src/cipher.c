@@ -738,3 +738,19 @@ aead_open(const struct aead *a, const uint8_t nonce[12], const void *also,
 		stream(a, nonce, 2, in, n, out);
 	return true;
 }
+
+/* AES encrypts a counter that's made from a nonce and a number, and here both
+ * come from the sample: so it's the sample that's encrypted. */
+void
+aead_mask(const struct aead *a, const uint8_t sample[16], uint8_t mask[5])
+{
+	static const uint8_t zero[5];
+
+	if (a->kind == CHACHA20_POLY1305)
+		chacha_stream(a->key[0], sample + 4, get32(sample), zero, 5,
+		    mask);
+	else
+		stream(a, sample, (uint32_t)sample[12] << 24 | (uint32_t)
+		    sample[13] << 16 | (uint32_t)sample[14] << 8 | sample[15],
+		    zero, 5, mask);
+}

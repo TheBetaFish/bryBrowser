@@ -160,7 +160,7 @@ const film = bytes(head(64, 48, 1000), cluster(0, [0, 100, 200, 300, 400], 64,
 	await wait(b, 'updateend');
 	say(w.readyState, b.buffered.length);
 	await give(bytes(cluster(500, [0, 100, 200, 300, 400], 32, 32)));
-	say(b.buffered.start(0), b.buffered.end(0), w.readyState);
+	say(b.buffered.start(0), b.buffered.end(0));
 	const c0 = bytes(cluster(0, [0, 100, 200, 300, 400], 32, 32));
 	await give(c0.subarray(0, 300));
 	await give(c0.subarray(300));

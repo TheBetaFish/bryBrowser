@@ -68,6 +68,9 @@ void aead_seal(const struct aead *a, const uint8_t nonce[12], const void *also,
 bool aead_open(const struct aead *a, const uint8_t nonce[12], const void *also,
     size_t also_n, const uint8_t *in, size_t n, uint8_t *out);
 
+/* Five bytes to hide what's at the start of a packet of QUIC */
+void aead_mask(const struct aead *a, const uint8_t sample[16], uint8_t mask[5]);
+
 /* ---- Agreeing on a secret ---- */
 
 /* The numbers are those of TLS. */
