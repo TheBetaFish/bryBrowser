@@ -77,6 +77,10 @@ struct node {
 					 * see make(); or NULL */
 	uint8_t marked;			/* other rules can fit: REACH_ITSELF, or
 					 * REACH_INSIDE for what's in it, too */
+	uint8_t asked;			/* ASKED_...: what rules wanted to know
+					 * when they were tried here */
+	uint32_t had;			/* :has() can have another answer now:
+					 * see reach_up() */
 	int index;			/* its place among elements around it */
 	/* It's shown over all of the page: the later, the higher. */
 	unsigned over;

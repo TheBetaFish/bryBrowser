@@ -652,6 +652,8 @@ struct match {
 					 * is, or NULL */
 	char way;
 	bool starting;			/* it has just come */
+	struct told *told;		/* it's for a style: note what it
+					 * depends on. Or NULL */
 };
 
 static bool fits(const struct match *m, const struct selector *sel, int i,
@@ -765,6 +767,74 @@ says_host(const struct part *p)
 				return true;
 	}
 	return false;
+}
+
+struct told {
+	struct answer {
+		const struct node *n;
+		const struct test *t;
+		const struct node *host;
+		bool yes, odd;		/* odd: it depends on more */
+	} *v;
+	size_t n, size;
+};
+
+struct told *
+told_new(void)
+{
+	return xcalloc(1, sizeof(struct told));
+}
+
+void
+told_free(struct told *t)
+{
+	if (t == NULL)
+		return;
+	free(t->v);
+	free(t);
+}
+
+/* Where it is, or can be */
+static struct answer *
+told_at(const struct told *t, const struct node *n, const struct test *test)
+{
+	size_t h = (size_t)((((uintptr_t)n >> 4) * 31 + ((uintptr_t)test >>
+	    4)) * 11400714819323198485u >> 20) & (t->size - 1);
+
+	while (t->v[h].n != NULL && (t->v[h].n != n || t->v[h].t != test))
+		h = (h + 1) & (t->size - 1);
+	return &t->v[h];
+}
+
+static void
+told_put(const struct match *m, const struct test *test, const struct node *n,
+    bool yes)
+{
+	struct told *t = m->told;
+	struct answer *a;
+	size_t i;
+
+	if (t->n * 2 >= t->size) {
+		struct told old = *t;
+
+		t->size = old.size > 0 ? old.size * 2 : 256;
+		t->v = xcalloc(t->size, sizeof(*t->v));
+		for (i = 0; i < old.size; i++)
+			if (old.v[i].n != NULL)
+				*told_at(t, old.v[i].n, old.v[i].t) = old.v[i];
+		free(old.v);
+	}
+	a = told_at(t, n, test);
+	t->n += a->n == NULL;
+	*a = (struct answer){ n, test, m->host, yes, m->scope != NULL };
+}
+
+/* What's asked about one that depends on those beside it */
+static void
+ask(const struct match *m, const struct node *n, int what)
+{
+	if (m->told != NULL && n->parent != NULL)
+		((struct node *)(uintptr_t)n->parent)->asked |= (uint8_t)what;
 }
 
 static const struct node *
@@ -901,12 +971,17 @@ test_fits(const struct match *m, const struct test *t, const struct node *n)
 	case T_ROOT:
 		return n->tag == TAG_html;
 	case T_EMPTY:
+		if (m->told != NULL)
+			((struct node *)(uintptr_t)n)->asked |= ASKED_EMPTY;
 		for (k = n->first; k != NULL && k->type == NODE_COMMENT; k =
 		    k->next)
 			;
 		return k == NULL;
 	case T_NTH:
 	case T_NTH_LAST:
+		ask(m, n, t->a == 0 && t->b == 1 && t->n == 0 ? (t->kind ==
+		    T_NTH ? ASKED_FIRST : ASKED_LAST) : t->kind == T_NTH ?
+		    ASKED_BEFORE : ASKED_AFTER);
 		if (t->n > 0) {
 			if (!any_fits(m, t, n))
 				return false;
@@ -924,16 +999,20 @@ test_fits(const struct match *m, const struct test *t, const struct node *n)
 			node_count(n->parent);
 		return nth(t->a, t->b, n->index);
 	case T_NTH_TYPE:
+		ask(m, n, ASKED_BEFORE);
 		for (k = before(n); k != NULL; k = before(k))
 			at += k->name == n->name;
 		return nth(t->a, t->b, at);
 	case T_NTH_LAST_TYPE:
+		ask(m, n, ASKED_AFTER);
 		for (k = after(n); k != NULL; k = after(k))
 			at += k->name == n->name;
 		return nth(t->a, t->b, at);
 	case T_ONLY:
+		ask(m, n, ASKED_FIRST | ASKED_LAST);
 		return before(n) == NULL && after(n) == NULL;
 	case T_ONLY_TYPE:
+		ask(m, n, ASKED_BEFORE | ASKED_AFTER);
 		for (k = n->parent != NULL ? n->parent->first : NULL; k !=
 		    NULL; k = k->next)
 			if (k != n && k->name == n->name)
@@ -944,7 +1023,10 @@ test_fits(const struct match *m, const struct test *t, const struct node *n)
 	case T_IS:
 		return any_fits(m, t, n);
 	case T_HAS:
-		return has_fits(m, t, n);
+		r = has_fits(m, t, n);
+		if (m->told != NULL)
+			told_put(m, t, n, r);
+		return r;
 	case T_LINK:
 		return (n->tag == TAG_a || n->tag == TAG_area) &&
 		    node_attr(n, "href") != NULL;
@@ -1087,9 +1169,11 @@ fits(const struct match *m, const struct selector *sel, int i,
 			n = n->parent;
 		return n->host != NULL && fits(m, sel, i + 1, n->host);
 	case '+':
+		ask(m, n, ASKED_BEFORE);
 		n = before(n);
 		return n != NULL && fits(m, sel, i + 1, n);
 	case '~':
+		ask(m, n, ASKED_BEFORE);
 		while ((n = before(n)) != NULL)
 			if (fits(m, sel, i + 1, n))
 				return true;
@@ -2678,9 +2762,9 @@ int
 finder_find(const struct finder *f, const struct doc *d,
     bool (*visited)(const char *), const struct crowd *around,
     const struct node *n, const struct node *host, char way,
-    bool starting, struct found *out, int room)
+    bool starting, struct told *told, struct found *out, int room)
 {
-	struct match m = { visited, d, NULL, host, way, starting };
+	struct match m = { visited, d, NULL, host, way, starting, told };
 	uint64_t own = own_bits(n);
 	int count = 0, i;
 
@@ -2738,7 +2822,12 @@ struct reach {
 		bool after;		/* :has(+ ...) */
 		bool always;		/* any change can matter to it */
 		const struct test *has;
+		bool now;		/* something like it is different */
 	} *askers;
+	struct node **had;		/* those that it can matter to */
+	int nhad, had_room;
+	uint32_t turn;			/* never the same: what's in had has it,
+					 * too */
 	int nasks, asks_room;
 };
 
@@ -2924,9 +3013,12 @@ reach_part(struct reach *r, const struct part *p, uint8_t far, bool had, int of)
 struct reach *
 reach_new(struct sheet *const *sheets, int n)
 {
+	static uint32_t turns;
 	struct reach *r = xcalloc(1, sizeof(*r));
 	const struct media *m;
 	int i, k;
+
+	r->turn = ++turns;
 
 	for (i = 0; i < n; i++) {
 		for (k = 0; k < sheets[i]->nrules; k++)
@@ -2952,6 +3044,7 @@ reach_free(struct reach *r)
 		return;
 	free(r->v);
 	free(r->askers);
+	free(r->had);
 	free(r);
 }
 
@@ -3168,18 +3261,32 @@ is_about(const struct test *t, const struct names *who, bool new)
 	return false;
 }
 
+static void
+had_add(struct reach *r, struct asker *a, struct node *n)
+{
+	a->now = true;
+	if (n->had == r->turn || n->type != NODE_ELEMENT)
+		return;
+	n->had = r->turn;
+	if (r->nhad == r->had_room) {
+		r->had_room = r->had_room * 2 + 64;
+		r->had = xrealloc(r->had, sizeof(*r->had) * (size_t)
+		    r->had_room);
+	}
+	r->had[r->nhad++] = n;
+}
+
 /* Something is different in n that :has() asks for: mark those whose rules say
  * so, above it and beside those. Who: the names of what's different, before and
  * now; new: it came or went */
 bool
-reach_up(const struct reach *r, struct node *n, const struct names *who,
-    bool new)
+reach_up(struct reach *r, struct node *n, const struct names *who, bool new)
 {
 	struct node *up, *k;
-	int i, far;
+	int i;
 
 	for (i = 0; i < r->nasks; i++) {
-		const struct asker *a = &r->askers[i];
+		struct asker *a = &r->askers[i];
 
 		if (a->kind != T_HAS || (!a->always && !is_about(a->has, who,
 		    new)))
@@ -3187,18 +3294,52 @@ reach_up(const struct reach *r, struct node *n, const struct names *who,
 		for (up = n; up != NULL && up->type != NODE_ROOT; up =
 		    up->parent != NULL ? up->parent : up->host) {
 			for (k = a->after ? up->first : NULL; k != NULL; k =
-			    k->next) {
-				far = k->type == NODE_ELEMENT ? asked(r, k, i) :
-				    REACH_NOTHING;
-				if (!css_mark(k, far & ~REACH_HAD))
-					return false;
-			}
-			far = up->type == NODE_ELEMENT ? asked(r, up, i) :
-			    REACH_NOTHING;
-			if (!css_mark(up, far & ~REACH_HAD))
+			    k->next)
+				had_add(r, a, k);
+			had_add(r, a, up);
+		}
+	}
+	return true;
+}
+
+/* It may have been asked about something that's a part of another one: then its
+ * answer doesn't matter, as the other one's would be noted. */
+bool
+reach_had_now(struct reach *r, struct doc *d, bool (*visited)(const char *),
+    struct told *told)
+{
+	struct match m = { .visited = visited, .d = d };
+	struct node *n;
+	const struct answer *a;
+	int i, far;
+
+	if (r->nhad == 0)
+		return true;
+	while (r->nhad > 0) {
+		n = r->had[--r->nhad];
+		n->had = 0;
+		if (told->n == 0)
+			continue;
+		for (i = 0; i < r->nasks; i++) {
+			const struct asker *is = &r->askers[i];
+
+			if (!is->now)
+				continue;
+			a = told_at(told, n, is->has);
+			if (a->n == NULL)
+				continue;
+			m.host = a->host;
+			far = asked(r, n, i) & ~REACH_HAD;
+			if (far <= n->marked)
+				continue;
+			if (!a->odd && a->yes == has_fits(&m, is->has, n))
+				continue;
+			if (!css_mark(n, far))
 				return false;
 		}
 	}
+	for (i = 0; i < r->nasks; i++)
+		r->askers[i].now = false;
 	return true;
 }
 

@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<title>Only what can be different</title>
+<style>
+.a:has(.b) { color: #010203 }
+.a:has(> .c:last-child) .d { color: #112233 }
+.b:has(+ .c) { padding-left: 3px }
+.c:has(~ .a) > .b { padding-left: 4px }
+.c:has([x]) + .d { padding-left: 5px }
+.d:first-child { font-size: 11px }
+.a:last-child .b { font-size: 12px }
+.b:nth-child(odd) { color: #223344 }
+.c:nth-last-child(2) { color: #334455 }
+.b:only-child, .d:only-of-type { text-indent: 2px }
+.a:first-child ~ .c { text-indent: 3px }
+.a + .b + .c { text-indent: 4px }
+.d:empty { text-indent: 5px }
+.b:not(:empty) ~ .d .a { text-indent: 6px }
+.a:not(:has(.d)) .c { font-size: 13px }
+.c:nth-child(2 of .c) { margin-left: 2px }
+.d:last-of-type > .a { margin-left: 3px }
+</style>
+<p id=said></p>
+<div id=at></div>
+<div id=copy></div>
+<script>
+// A tree is changed again and again. Each time, its elements must look like
+// those of a copy that's new, for which all rules are tried.
+let seed = 77, wrong = 0, seen = 0;
+const at = document.getElementById("at"), copy = document.getElementById("copy");
+const one = (n) => {
+	seed = (seed * 1103515245 + 12345) % 2147483648;
+	return Math.floor(seed / 65536) % n;
+};
+const make = (deep) => {
+	const e = document.createElement(["div", "p", "span"][one(3)]);
+
+	e.className = "abcd"[one(4)];
+	if (one(4) === 0)
+		e.setAttribute("x", "");
+	for (let i = deep > 0 ? one(4) : 0; i > 0; i--)
+		e.append(make(deep - 1));
+	return e;
+};
+const any = () => {
+	const all = at.querySelectorAll("*");
+
+	return all[one(all.length)];
+};
+const look = (e) => {
+	const s = getComputedStyle(e);
+
+	return [s.color, s.paddingLeft, s.fontSize, s.textIndent, s.marginLeft].join();
+};
+const out = [];
+
+for (let round = 0; round < 300; round++) {
+	while (at.querySelectorAll("*").length < 25)
+		at.append(make(3));
+	const e = any(), f = any();
+
+	switch (one(9)) {
+	case 0: e.append(make(1)); break;
+	case 1: e.prepend(make(2)); break;
+	case 2: e.before(make(1)); break;
+	case 3: out.push(e); e.remove(); break;
+	case 4:
+		if (out.length > 0)
+			f.insertBefore(out.pop(), f.childNodes[one(f.childNodes.length + 1)] ?? null);
+		break;
+	case 5: e.className = "abcd"[one(4)]; break;
+	case 6: e.toggleAttribute("x"); break;
+	case 7:
+		if (!e.contains(f) && !f.contains(e))
+			e.after(f);
+		break;
+	case 8: e.append("text"); break;
+	}
+	const were = [...at.querySelectorAll("*")].map(look);
+
+	copy.replaceChildren(...at.cloneNode(true).childNodes);
+	[...copy.querySelectorAll("*")].forEach((c, i) => {
+		seen++;
+		wrong += look(c) !== were[i];
+	});
+	copy.replaceChildren();
+}
+at.replaceChildren();
+document.getElementById("said").textContent = (seen > 9000 ? "enough" : "only " + seen) + " looked at, " + wrong + " wrong";
+</script>

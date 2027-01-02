@@ -68,11 +68,21 @@ uint64_t sheet_id(const struct sheet *s);	/* no two have the same */
 /* Host: of the shadow tree that it's for, or NULL. Way: 0 for what's in that
  * tree and the host itself, '/' for what's in its slots, or '|' for parts of
  * shadow trees in there */
+struct told;
 int finder_find(const struct finder *f, const struct doc *d,
     bool (*visited)(const char *), const struct crowd *around,
     const struct node *n, const struct node *host, char way,
-    bool starting, struct found *out, int room);
+    bool starting, struct told *told, struct found *out, int room);
 bool finder_starts(const struct finder *f);
+
+/* Of the elements in one, whether some are the first or the last, or what's
+ * before or after them; and of itself, whether it's empty */
+enum { ASKED_FIRST = 1, ASKED_LAST = 2, ASKED_BEFORE = 4, ASKED_AFTER = 8,
+	ASKED_EMPTY = 16 };
+
+/* What :has() answered when styles were made */
+struct told *told_new(void);
+void told_free(struct told *t);
 
 /* How far others can look different if an element gets or loses a class,
  * an id or an attribute (or its tag, for :has()): only that one, what's in it,
@@ -83,8 +93,12 @@ int reach_more(int a, int b);		/* the farther one */
 /* A set of (interned) names: it may say that it has more than it does. */
 struct names { uint64_t bits[256]; };
 void names_put(struct names *c, const char *key);
-bool reach_up(const struct reach *r, struct node *n, const struct names *who,
+bool reach_up(struct reach *r, struct node *n, const struct names *who,
     bool new);
+/* After reach_up(), before styles are made: marks those for which it has another
+ * answer now. False if it can be all */
+bool reach_had_now(struct reach *r, struct doc *d,
+    bool (*visited)(const char *), struct told *told);
 struct reach *reach_new(struct sheet *const *sheets, int n);
 void reach_free(struct reach *r);
 int reach_of(const struct reach *r, const char *key);	/* interned */

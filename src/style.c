@@ -5212,6 +5212,7 @@ struct kept {
 	struct { const struct node *n, *root; struct crowd c; } *above;
 	int room;
 	struct reach *reach;
+	struct told *told;
 	int turn;			/* of the fonts */
 	bool dark_said;			/* what <meta> says */
 	int news;			/* NEWS_... */
@@ -5240,6 +5241,7 @@ css_kept_free(struct kept *k)
 	free(k->base);
 	free(k->above);
 	reach_free(k->reach);
+	told_free(k->told);
 	free(k->new);
 	free(k->placed);
 	free(k->light);
@@ -5314,6 +5316,16 @@ css_arena(struct kept *k)
 	return &k->a;
 }
 
+/* All elements are looked at after this, so all answers are noted again. */
+static void
+reach_make(struct kept *k, struct sheet *const *sheets, int n)
+{
+	reach_free(k->reach);
+	k->reach = reach_new(sheets, n);
+	told_free(k->told);
+	k->told = told_new();
+}
+
 /* Is there anything that all styles depend on, and that's different now? */
 static bool
 all_new(struct kept *k, const struct doc *d, struct sheet *const *sheets,
@@ -5342,7 +5354,7 @@ all_new(struct kept *k, const struct doc *d, struct sheet *const *sheets,
 	all = all || at < k->nids;
 	if (!other && !all) {
 		if (k->reach == NULL)
-			k->reach = reach_new(sheets, n);
+			reach_make(k, sheets, n);
 		return false;
 	}
 	k->nids = n;
@@ -5355,8 +5367,7 @@ all_new(struct kept *k, const struct doc *d, struct sheet *const *sheets,
 		k->usual = finder_new(&usual_sheet, 1, around);
 	}
 	finders_make(k, sheets, roots, n, around, all);
-	reach_free(k->reach);
-	k->reach = reach_new(sheets, n);
+	reach_make(k, sheets, n);
 	return all;
 }
 
@@ -5374,8 +5385,8 @@ rules_find(struct kept *k, const struct job *j, const struct crowd *around,
 	const struct node *at = (r); \
 	if (at != NULL && at->index > 0) \
 		count += finder_find(k->scopes[at->index - 1].f, j->d, \
-		    j->visited, around, n, at->host, way, starting, out + \
-		    count, FOUND_MOST - count); \
+		    j->visited, around, n, at->host, way, starting, k->told, \
+		    out + count, FOUND_MOST - count); \
 } while (0)
 	for (s = n->slot; s != NULL; s = s->slot) {
 		const struct node *r = s;
@@ -5389,7 +5400,7 @@ rules_find(struct kept *k, const struct job *j, const struct crowd *around,
 		SCOPE(root, 0);
 	else
 		count += finder_find(k->own, j->d, j->visited, around, n, NULL,
-		    0, starting, out + count, FOUND_MOST - count);
+		    0, starting, k->told, out + count, FOUND_MOST - count);
 	if (root != NULL && node_attr(n, "part") != NULL) {
 		for (s = root->host; s->parent != NULL; s = s->parent)
 			;
@@ -5397,8 +5408,8 @@ rules_find(struct kept *k, const struct job *j, const struct crowd *around,
 			SCOPE(s, '|');
 		else
 			count += finder_find(k->own, j->d, j->visited, around,
-			    n, NULL, '|', starting, out + count, FOUND_MOST -
-			    count);
+			    n, NULL, '|', starting, k->told, out + count,
+			    FOUND_MOST - count);
 	}
 #undef SCOPE
 	return count;
@@ -5770,6 +5781,34 @@ css_mark_kind(const struct kept *k, struct node *n, char what)
 	    NULL);
 }
 
+/* One came into n, or went: mark those whose rules asked where they are. */
+static void
+mark_beside(struct node *n, const struct node *came)
+{
+	struct node *k;
+	bool all = n->asked & ASKED_AFTER || (n->asked & ASKED_BEFORE &&
+	    came->parent != n);
+	int i;
+
+	for (k = all ? n->first : n->asked & ASKED_BEFORE ? came->next : NULL;
+	    k != NULL; k = k->next)
+		if (k->type == NODE_ELEMENT)
+			css_mark(k, REACH_INSIDE);
+	/* And the one that was the first or the last until now */
+	for (i = 0, k = n->asked & ASKED_FIRST && !all ? n->first : NULL; k !=
+	    NULL && i < 2; k = k->next)
+		if (k->type == NODE_ELEMENT) {
+			css_mark(k, REACH_INSIDE);
+			i++;
+		}
+	for (i = 0, k = n->asked & ASKED_LAST && !all ? n->last : NULL; k !=
+	    NULL && i < 2; k = k->prev)
+		if (k->type == NODE_ELEMENT) {
+			css_mark(k, REACH_INSIDE);
+			i++;
+		}
+}
+
 bool
 css_mark_inside(const struct kept *k, struct node *n, const struct node *came)
 {
@@ -5782,11 +5821,13 @@ css_mark_inside(const struct kept *k, struct node *n, const struct node *came)
 			return false;
 		n = n->host;
 	}
-	far = reach_kind(k->reach, 'e');
+	far = n->asked & ASKED_EMPTY ? reach_kind(k->reach, 'e') :
+	    REACH_NOTHING;
 	if (came != NULL && came->type == NODE_ELEMENT) {
 		if (reach_had(k->reach, came))
 			far |= REACH_HAD;
-		far = reach_more(far, REACH_INSIDE);
+		css_mark((struct node *)(uintptr_t)came, REACH_INSIDE);
+		mark_beside(n, came);
 	}
 	return mark(k, n, n->shadow != NULL ? reach_more(far, REACH_INSIDE) :
 	    far, NULL, NULL, came);
@@ -5872,10 +5913,14 @@ css_style(struct doc *d, struct sheet *const *sheets,
 		kept->known = known;
 	} else
 		known = kept->known;
-	last = kept->run;
-	kept->run = runs = runs == UINT32_MAX ? 1 : runs + 1;
 	if (all || !d->slots_full)
 		slots_fill(d);
+	if (!all && !reach_had_now(kept->reach, d, visited, kept->told)) {
+		free(j);
+		return false;
+	}
+	last = kept->run;
+	kept->run = runs = runs == UINT32_MAX ? 1 : runs + 1;
 	for (n = d->root; n != NULL; n = flat_next(n, NULL)) {
 		const struct style *parent;
 		const struct node *over, *root;
@@ -5947,8 +5992,8 @@ css_style(struct doc *d, struct sheet *const *sheets,
 				    kept->above[crowded - 1].n);
 		}
 		nusual = finder_find(kept->usual, d, visited,
-		    &kept->above[up].c, n, NULL, 0, false, j->usual_found,
-		    COUNT(j->usual_found));
+		    &kept->above[up].c, n, NULL, 0, false, kept->told,
+		    j->usual_found, COUNT(j->usual_found));
 		nfound = rules_find(kept, j, &kept->above[up].c, n, root,
 		    false, j->found);
 		up++;
