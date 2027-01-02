@@ -2211,6 +2211,8 @@ paint_shut(const struct layout *l, int i)
 {
 	int group = l->items[i].group;
 
+	if (l->nfar >= 0)
+		return l->groups[group - 1].end;
 	while (++i < l->nitems && !(l->items[i].kind == ITEM_SHUT &&
 	    l->items[i].group == group))
 		;
@@ -2260,6 +2262,62 @@ paint_space(const struct layout *l, int from, int to, float *r)
 		    t->clip[1]), fminf(t->x + t->w + more, t->clip[2]),
 		    fminf(t->y + t->h + more, t->clip[3]));
 	}
+}
+
+static void
+far_make(struct layout *l)
+{
+	int i, k, n = (l->nitems + FAR_ITEMS - 1) / FAR_ITEMS;
+
+	l->nfar = -1;
+	for (i = 0; i < l->nitems; i++)
+		if (l->items[i].kind == ITEM_SHUT)
+			l->groups[l->items[i].group - 1].end = i;
+	if (l->far_room < n) {
+		l->far_room = n + n / 4;
+		l->far = xrealloc(l->far, sizeof(*l->far) * (size_t)
+		    l->far_room);
+	}
+	l->nfar = n;
+	for (i = 0; i < n; i++) {
+		struct far *f = &l->far[i];
+		int to = (i + 1) * FAR_ITEMS;
+		float more = 48;
+
+		*f = (struct far){ .plain = true, .r = { 1e9f, 1e9f, -1e9f,
+		    -1e9f } };
+		if (to > l->nitems)
+			to = l->nitems;
+		for (k = i * FAR_ITEMS; k < to && f->plain; k++) {
+			const struct item *t = &l->items[k];
+
+			f->round |= t->round != 0;
+			f->plain = !t->fixed && t->group == 0 && t->kind !=
+			    ITEM_OPEN && t->kind != ITEM_SHUT;
+			if (f->plain && t->box->style->outline_said)
+				more = fmaxf(more, 48 + t->box->style->
+				    outline_width + t->box->style->outline_off);
+		}
+		if (!f->plain)
+			continue;
+		paint_space(l, i * FAR_ITEMS, to, f->r);
+		f->r[0] -= more;
+		f->r[1] -= more;
+		f->r[2] += more;
+		f->r[3] += more;
+	}
+}
+
+bool
+paint_far(struct layout *l, int i, const float *r)
+{
+	const struct far *f;
+
+	if (l->nfar < 0)
+		far_make(l);
+	f = &l->far[i / FAR_ITEMS];
+	return i % FAR_ITEMS == 0 && f->plain && (f->r[0] > r[2] || f->r[2] <
+	    r[0] || f->r[1] > r[3] || f->r[3] < r[1]);
 }
 
 /* filter: 9 numbers that mix the colors, and one to add */
@@ -3151,15 +3209,37 @@ round_shut(struct image *im, struct opened *o)
 	}
 }
 
+/* Is something cut off by this one, or by one in it? */
+static bool
+round_has(const struct layout *l, int id, int round)
+{
+	while (round != 0 && round != id)
+		round = l->rounds[round - 1].outer;
+	return round != 0;
+}
+
 static void
 items_draw(struct image *im, struct sight *s, int from, int to)
 {
 	struct opened open[ROUNDS];
 	int i, k, n = 0;
+	float here[4] = { s->x, s->y, s->x + (float)im->w, s->y + (float)
+	    im->h };
 
 	for (i = from; i < to; i++) {
 		const struct item *t = &s->l->items[i];
 		int want[ROUNDS], many = 0, id;
+
+		if (i % FAR_ITEMS == 0 && from == 0 && to == s->l->nitems &&
+		    paint_far(s->l, i, here)) {
+			/* What isn't for all of these ends here. */
+			for (k = i; k < i + FAR_ITEMS && k < to && n > 0; k++)
+				while (n > 0 && !round_has(s->l, open[n - 1].id,
+				    s->l->items[k].round))
+					round_shut(im, &open[--n]);
+			i += FAR_ITEMS - 1;
+			continue;
+		}
 
 		if (t->round != (n > 0 ? open[n - 1].id : 0)) {
 			for (id = t->round; id != 0 && many < ROUNDS; id =
@@ -3332,7 +3412,8 @@ struct item *
 paint_at(const struct sight *s, float x, float y)
 {
 	int i, group = 0;
-	float gx = 0, gy = 0;
+	float gx = 0, gy = 0, here[4] = { x + s->x, y + s->y, x + s->x, y +
+	    s->y };
 	bool in = false;
 
 	for (i = s->l != NULL ? s->l->nitems - 1 : -1; i >= 0; i--) {
@@ -3340,6 +3421,12 @@ paint_at(const struct sight *s, float x, float y)
 		float px = t->fixed ? x : x + s->x, py = t->fixed ? y : y +
 		    s->y;
 
+		/* Beginning at the last one of them */
+		if (i % FAR_ITEMS == FAR_ITEMS - 1 && paint_far(s->l, i -
+		    FAR_ITEMS + 1, here)) {
+			i -= FAR_ITEMS - 1;
+			continue;
+		}
 		if (t->kind >= ITEM_OPEN || t->box->style->pointer == W_none)
 			continue;
 		if (t->group != 0) {

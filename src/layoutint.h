@@ -27,6 +27,7 @@ struct place {				/* where layout is at */
 	size_fn size;
 	float window_w, window_h, zoom;
 	bool tight;			/* as the page's kind wants it */
+	bool tied;			/* one goes by where another is */
 	struct box **late;		/* placed when all else is done */
 	int nlate, late_room;
 	struct box **anchor;		/* those with a name, in order */
@@ -36,6 +37,9 @@ struct place {				/* where layout is at */
 };
 
 struct box *boxes_make(struct doc *d, struct arena *a, size_fn size);
+/* Make only the one of n anew, and what's in it: it's placed by itself. False
+ * if what's around it has to do with that; then all have to be made. */
+bool boxes_again(struct doc *d, struct node *n, struct arena *a, size_fn size);
 
 /* Lay out a box whose margins are known by the one around it. The width is
  * that of the space for it with its margins; the height is -1 if it isn't known.

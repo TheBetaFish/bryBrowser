@@ -1,0 +1,100 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: 0BSD -->
+<!-- What's placed by itself is laid out alone when only something in it is
+     different. It has to come to the same as if all of it were. -->
+<style>
+body { margin: 8px; font: 16px/20px sans-serif; width: 600px }
+.out { position: absolute }
+.fix { position: fixed; right: 10px; bottom: 10px }
+.row { display: flex; gap: 4px; align-items: center }
+.hold { position: relative; height: 90px; margin: 6px; padding: 3px }
+.count { counter-increment: c } .count::before { content: counter(c) ' ' }
+.hot .deep { padding: 9px }
+</style>
+<div id=all></div>
+<pre id=out></pre>
+<script>
+let seed = 7, made = 0;
+const rnd = n => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) >> 8 & 65535
+	? (seed >> 8) % n : 0;
+const all = document.getElementById('all'), lines = [];
+
+function box(depth) {
+	const e = document.createElement(['div', 'div', 'span', 'p', 'ul',
+		'ol', 'li'][rnd(7)]);
+
+	e.className = ['', '', 'out', 'fix', 'row', 'hold', 'deep'][rnd(7)];
+	e.style.cssText = ['', 'left:5px', 'top:3px;width:50%', 'width:70px',
+		'overflow:hidden', 'float:left', 'inset:0', 'right:0',
+		'text-align:center', 'bottom:2px;height:40%'][rnd(10)];
+	for (let i = rnd(4); i >= 0; i--)
+		e.append(depth > 0 && rnd(3) ? box(depth - 1) : 'text ' +
+			made++ + ' ');
+	return e;
+}
+
+function where() {
+	return [...all.querySelectorAll('*')].map(e => {
+		const r = e.getBoundingClientRect();
+
+		return [r.x, r.y, r.width, r.height, e.scrollHeight].map(v =>
+			Math.round(v * 8) / 8).join();
+	});
+}
+
+function change(e) {
+	const t = document.createTreeWalker(e, NodeFilter.SHOW_TEXT).nextNode();
+
+	switch (rnd(9)) {
+	case 0: if (t) t.data = 'other ' + made++; break;
+	case 1: e.append(box(1)); break;
+	case 2: if (e.firstChild) e.firstChild.remove(); break;
+	case 3: e.style.width = ['', '30px', '80%'][rnd(3)]; break;
+	case 4: e.style.left = rnd(40) + 'px'; break;
+	case 5: e.style.display = ['none', '', 'inline', 'flex'][rnd(4)]; break;
+	case 6: e.classList.toggle('hot'); break;
+	case 7: e.classList.toggle('out'); break;
+	case 8: e.classList.toggle('count'); break;
+	}
+}
+
+function same(name, pick) {
+	let bad = 0;
+
+	for (let i = 0; i < 12; i++) {
+		all.textContent = '';
+		for (let k = 0; k < 4; k++)
+			all.append(box(4));
+		where();
+		for (let k = 0; k < 12; k++) {
+			const e = pick(), before = e && (change(e), where());
+
+			/* Now all of it, as it's about something outside. */
+			document.body.style.paddingTop = '1px';
+			document.body.offsetTop;
+			document.body.style.paddingTop = '';
+			if (e && where().join('|') !== before.join('|'))
+				bad++;
+		}
+	}
+	lines.push(lines.length + 1 + ' ' + name + ': ' + (bad ? bad +
+		' different' : 'the same'));
+}
+
+const any = list => list[rnd(list.length)];
+
+same('in those that are placed by themselves', () => any(
+	all.querySelectorAll('.out *, .fix *')));
+same('those themselves', () => any(all.querySelectorAll('.out, .fix')));
+same('anything', () => any(all.querySelectorAll('*')));
+
+/* Numbers of a list that goes on outside */
+all.innerHTML = '<ol><li>a<li class=out id=b><b>b</b><li id=c>c</ol>';
+document.body.offsetTop;
+b.innerHTML = '<i>x</i>';
+lines.push('4 in a list: ' + (b.offsetHeight === 20 && c.offsetTop ===
+	b.offsetTop ? 'there' : 'elsewhere ' + [b.offsetHeight, c.offsetTop,
+	b.offsetTop]));
+all.textContent = '';
+out.textContent = lines.join('\n');
+</script>

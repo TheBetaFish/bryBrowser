@@ -273,6 +273,13 @@ bool css_style(struct doc *d, struct sheet *const *sheets,
 /* What the styles are made in */
 struct arena *css_arena(struct kept *k);
 int css_news(const struct kept *k, struct node *const **nodes, int *n);
+/* Those of them that made it NEWS_PLACE. Same: if it was placed by itself, it
+ * still is, and in the same way. */
+struct placed {
+	struct node *n;
+	bool same;
+};
+int css_placed(const struct kept *k, const struct placed **all);
 /* Marking: what can be different after something changed. The attribute has its
  * new value; what it was can be NULL. What: see css_cares(), and 'v' for what
  * fields are like. True if it did. What came into or out of an element, or NULL

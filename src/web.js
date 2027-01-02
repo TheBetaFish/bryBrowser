@@ -370,7 +370,10 @@ for (const k of ['x', 'y', 'pageX', 'pageY', 'offsetX', 'offsetY', 'layerX',
 const PointerEvent = kind('PointerEvent', MouseEvent, { pointerId: 0, width: 1,
 	height: 1, pressure: 0, tangentialPressure: 0, tiltX: 0, tiltY: 0,
 	twist: 0, pointerType: '', isPrimary: false }, {
-	getCoalescedEvents() { return []; }, getPredictedEvents() { return []; }
+	getCoalescedEvents() {
+		return this.isTrusted && this.type === 'pointermove' ? [this] :
+			[];
+	}, getPredictedEvents() { return []; }
 });
 const WheelEvent = kind('WheelEvent', MouseEvent, { deltaX: 0, deltaY: 0,
 	deltaZ: 0, deltaMode: 0 }, {

@@ -258,7 +258,7 @@ media_end(struct media *m)
 	if (m->node->pic == &m->pic) {
 		m->node->pic = NULL;
 		m->node->pic_failed = false;
-		m->w->p->need_layout = true;
+		page_layout(m->w->p, m->node, false);
 	}
 	player_free(m->player);
 	free(m->pic.scaled);
@@ -315,7 +315,7 @@ picture_set(struct media *m)
 	m->pic.fit_w = s->fit_w;
 	m->pic.fit_h = s->fit_h;
 	if (m->node->pic != &m->pic || m->pic.w != s->w || m->pic.h != s->h)
-		p->need_layout = true;
+		page_layout(p, m->node, false);
 	m->pic.w = s->w;
 	m->pic.h = s->h;
 	m->pic.px = s->px;
@@ -328,18 +328,28 @@ picture_set(struct media *m)
 	p->need_draw = true;
 }
 
+/* Whoever asks first sees that it begins, and then there has to be sound. */
+static bool
+goes_on(struct media *m, int64_t *next)
+{
+	bool ran = m->now.runs, changed = player_work(m->player, &m->now, next);
+
+	if (m->now.runs && !ran && m->voice >= 0)
+		voices_wake();
+	return changed;
+}
+
 int64_t
 media_work(struct world *w)
 {
 	struct media *m, *next;
 	int64_t when, first = audio_work(w);
-	bool changed, ran;
+	bool changed;
 
 	for (m = all; m != NULL; m = next) {
 		next = m->next;
 		if (m->w != w || w->dead)
 			continue;
-		ran = m->now.runs;
 		/* Sound tells the time, so it should be there first. */
 		if (m->play && m->now.sound && m->voice < 0 && m->ear == NULL) {
 			if (voices != NULL)
@@ -353,13 +363,11 @@ media_work(struct world *w)
 		    (!m->now.sound || m->voice >= 0 || m->ear != NULL ||
 		    (m->asked > 0 && now_ms() - m->asked > 1000) || voices != NULL);
 		player_play(m->player, m->plays);
-		changed = player_work(m->player, &m->now, &when) || m->tell;
+		changed = goes_on(m, &when) || m->tell;
 		m->tell = false;
 		if (m->play && !m->plays && m->now.sound)
 			when = now_ms() + 100;
 		picture_set(m);
-		if (m->now.runs && !ran && m->voice >= 0)
-			voices_wake();
 		if (when > 0 && (first == 0 || when < first))
 			first = when;
 		if (m->bar && fabs(m->now.time - m->shown_time) > (
@@ -774,7 +782,7 @@ FN(fn_do)
 		return JS_UNDEF;
 	}
 	/* So that it's true at once, and not only the next time */
-	m->tell |= player_work(p, &m->now, &next);
+	m->tell |= goes_on(m, &next);
 	picture_set(m);
 	w->p->soon = true;
 	return JS_UNDEF;

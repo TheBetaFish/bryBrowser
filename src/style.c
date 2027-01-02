@@ -5054,6 +5054,8 @@ struct kept {
 	int news;			/* NEWS_... */
 	struct node **new;		/* these have other styles */
 	int nnew, new_room;
+	struct placed *placed;		/* some of them */
+	int nplaced, placed_room;
 };
 
 void
@@ -5073,6 +5075,7 @@ css_kept_free(struct kept *k)
 	free(k->above);
 	reach_free(k->reach);
 	free(k->new);
+	free(k->placed);
 	free(k);
 }
 
@@ -5339,10 +5342,27 @@ node_add(struct node ***all, int *n, int *room, struct node *new)
 	(*all)[(*n)++] = new;
 }
 
+static void
+news_place(struct kept *k, struct node *n, bool same)
+{
+	k->news = NEWS_PLACE;
+	if (k->nplaced > 0 && k->placed[k->nplaced - 1].n == n) {
+		k->placed[k->nplaced - 1].same &= same;
+		return;
+	}
+	if (k->nplaced == k->placed_room) {
+		k->placed_room = k->placed_room * 2 + 64;
+		k->placed = xrealloc(k->placed, sizeof(*k->placed) * (size_t)
+		    k->placed_room);
+	}
+	k->placed[k->nplaced++] = (struct placed){ n, same };
+}
+
 /* The new one, in the old one's place if only the look is different: then the
  * boxes still have the right one. */
 static struct style *
-news_add(struct kept *k, const struct style *was, struct style *is)
+news_add(struct kept *k, struct node *n, const struct style *was,
+    struct style *is)
 {
 	struct style *old = (struct style *)(uintptr_t)was;
 	int news;
@@ -5350,7 +5370,13 @@ news_add(struct kept *k, const struct style *was, struct style *is)
 	if (was != NULL && is != NULL && still(is, was))
 		return old;
 	news = news_of(was, is);
-	if (news > k->news)
+	if (news == NEWS_PLACE)
+		/* What's before or after it is in it. */
+		news_place(k, n, is != n->style || (was != NULL &&
+		    was->position == is->position && was->display ==
+		    is->display && was->inline_level == is->inline_level &&
+		    was->floating == is->floating && was->order == is->order));
+	else if (news > k->news)
 		k->news = news;
 	if (news == NEWS_PLACE || was == NULL)
 		return is;
@@ -5366,6 +5392,13 @@ css_news(const struct kept *k, struct node *const **nodes, int *n)
 	*nodes = k->new;
 	*n = k->nnew;
 	return k->news;
+}
+
+int
+css_placed(const struct kept *k, const struct placed **all)
+{
+	*all = k->placed;
+	return k->nplaced;
 }
 
 /* ---- What can be different ---- */
@@ -5597,7 +5630,7 @@ css_style(struct doc *d, struct sheet *const *sheets,
 	asks = reach_kind(kept->reach, 's');
 	kept->turn = typecase_turn();
 	kept->news = all ? NEWS_PLACE : NEWS_NONE;
-	kept->nnew = 0;
+	kept->nnew = kept->nplaced = 0;
 	if (fresh) {
 		old = kept->a;		/* to see what's different */
 		memset(&kept->a, 0, sizeof(kept->a));
@@ -5758,7 +5791,7 @@ css_style(struct doc *d, struct sheet *const *sheets,
 			if (was == NULL || was->holder != n->style->holder ||
 			    was->holder_name != n->style->holder_name)
 				n->marked = REACH_INSIDE;
-			n->style = news_add(kept, was, n->style);
+			n->style = news_add(kept, n, was, n->style);
 		}
 		if (!all) {
 			node_add(&kept->new, &kept->nnew, &kept->new_room, n);
@@ -5771,7 +5804,7 @@ css_style(struct doc *d, struct sheet *const *sheets,
 		if (n->style->display == W_none) {
 			if (!all && (was_before != NULL || was_after != NULL) &&
 			    was->display != W_none)
-				kept->news = NEWS_PLACE;
+				news_place(kept, n, true);
 			continue;
 		}
 		if (n->over != 0)
@@ -5808,12 +5841,13 @@ css_style(struct doc *d, struct sheet *const *sheets,
 		}
 		if (all)
 			continue;
-		n->before = news_add(kept, was_before, n->before);
-		n->after = news_add(kept, was_after, n->after);
-		n->backdrop = news_add(kept, was_backdrop, n->backdrop);
+		n->before = news_add(kept, n, was_before, n->before);
+		n->after = news_add(kept, n, was_after, n->after);
+		n->backdrop = news_add(kept, n, was_backdrop,
+		    n->backdrop);
 		for (k = 0; k < LOOKS; k++)
 			if (k != LOOK_CHOSEN)
-				n->looks[k] = news_add(kept, was_looks[k],
+				n->looks[k] = news_add(kept, n, was_looks[k],
 				    n->looks[k]);
 			else if (n->looks[k] != was_looks[k] && kept->news ==
 			    NEWS_NONE)

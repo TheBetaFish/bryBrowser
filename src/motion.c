@@ -68,6 +68,9 @@ struct motions {
 	struct arena made;
 	struct moved *events;
 	int nevents, events_room;
+	int faint;		/* so many got another opacity last time */
+	struct node **placed;	/* and these another size or place */
+	int nplaced, placed_room;
 	share_fn share;
 	int64_t last;
 };
@@ -116,6 +119,7 @@ motions_free(struct motions *all)
 		motion_free(m);
 	}
 	arena_free(&all->made);
+	free(all->placed);
 	free(all->events);
 	free(all);
 }
@@ -903,6 +907,49 @@ weight_of(const struct motion *m)
 	return most;
 }
 
+static bool
+is_faint(const struct motion *m)
+{
+	int i, n = css_count(), faint = css_property(intern("opacity", 7));
+	bool any = false;
+
+	if (m->pseudo != 0)
+		return false;
+	if (m->kind == 't')
+		return m->prop == faint;
+	for (i = 0; i < n; i++)
+		if (m->props != NULL && m->props[i]) {
+			if (i != faint)
+				return false;
+			any = true;
+		}
+	return any;
+}
+
+int
+motions_placed(const struct motions *all, struct node *const **nodes)
+{
+	*nodes = all->placed;
+	return all->nplaced;
+}
+
+static void
+place_add(struct motions *all, struct node *n)
+{
+	if (all->nplaced == all->placed_room) {
+		all->placed_room = all->placed_room * 2 + 16;
+		all->placed = xrealloc(all->placed, sizeof(*all->placed) *
+		    (size_t)all->placed_room);
+	}
+	all->placed[all->nplaced++] = n;
+}
+
+int
+motions_faint(const struct motions *all)
+{
+	return all->faint;
+}
+
 /* Nobody sees whether it moves. Once it's shown, its styles are new anyway. */
 static bool
 is_hidden(const struct node *n)
@@ -931,6 +978,7 @@ motions_tick(struct motions *all, int64_t now, const struct surround *around,
 	for (m = all->first; m != NULL; m = m->next) {
 		float at;
 
+		all->faint = all->nplaced = 0;
 		if (m->line != NULL)
 			m->share = all->share(p, m->node, (struct span){
 			    m->line, strlen(m->line) }, (struct span){ m->from,
@@ -947,8 +995,10 @@ motions_tick(struct motions *all, int64_t now, const struct surround *around,
 		struct ctx c = { .around = around, .a = &all->made, .base = "",
 		    .root_size = 16 * around->zoom };
 		uint32_t color;
+		enum moves is;
 		uint8_t seen;
-		int w;
+		float opacity;
+		int w, place, order;
 
 		if (st == NULL || st->base == NULL)
 			continue;
@@ -966,18 +1016,27 @@ motions_tick(struct motions *all, int64_t now, const struct surround *around,
 				w = weight_of(k);
 				if (w > 1)
 					css_mark(m->node, REACH_ITSELF);
-				if ((enum moves)(w + 1) > r)
-					r = (enum moves)(w + 1);
+				is = w > 0 ? (enum moves)(w + MOVES_LOOK) :
+				    is_faint(k) ? MOVES_FAINT : MOVES_LOOK;
+				r = is > r ? is : r;
+				if (is == MOVES_PLACE)
+					place_add(all, m->node);
 			}
 		/* The text that it had is gone in a moment: always do it. */
 		base = st->base;
 		color = st->color;
 		seen = st->visibility;
+		opacity = st->opacity;
+		place = st->position;
+		order = st->order;
 		*st = *base;
 		st->base = base;
 		c.st = st;
 		c.parent = base;
 		put_all(all, &c, stays, m->node, m->pseudo, base);
+		all->faint += st->opacity != opacity;
+		if (st->position != place || st->order != order)
+			r = MOVES_STYLE;
 		if (m->pseudo == 0 && (st->color != color || st->visibility !=
 		    seen))
 			color_down(m->node, color, st->color, st->visibility !=

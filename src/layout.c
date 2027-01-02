@@ -663,6 +663,7 @@ box_late(struct place *p, struct box *b, struct box *from, float x, float y)
 	b->from = from;
 	b->x = x;
 	b->y = y;
+	b->waits = true;
 	if (p->nlate == p->late_room) {
 		p->late_room = p->late_room > 0 ? p->late_room * 2 : 32;
 		p->late = xrealloc(p->late, sizeof(struct box *) *
@@ -1289,6 +1290,13 @@ late_layout(struct place *p, struct box *b, struct box *root)
 	int i;
 	bool tied = area.n > 0;
 
+	/* What's around it may have been laid out more than once. */
+	if (!b->waits)
+		return;
+	b->waits = false;
+	b->late_from = b->from;
+	b->late_x = b->x;
+	b->late_y = b->y;
 	for (i = 0; i < 4; i++)
 		tied = tied || st->by_anchor[i] != NULL;
 	tied = tied || st->size_anchor[0] != NULL || st->size_anchor[1] !=
@@ -1296,6 +1304,7 @@ late_layout(struct place *p, struct box *b, struct box *root)
 	tied_layout(p, b, root, tied ? &t : NULL, area);
 	if (!tied)
 		return;
+	p->tied = true;
 	b->tied = t.fixed;
 	if (st->anchor_tries == NULL || tied_fits(b, &t))
 		return;
@@ -2019,6 +2028,7 @@ group_open(struct walk *w, struct box *b, struct view *v, double *all)
 	g->outer = in->group;
 	g->fixed = in->fixed;
 	g->opacity = v->opacity * (in != v ? in->opacity : 1);
+	g->own = st->opacity;
 	g->mix = st->mix;
 	g->apart = b->mixes || st->mix != 0;
 	memcpy(g->clip, in->clip, sizeof(g->clip));
@@ -2429,6 +2439,7 @@ layout_items(struct layout *l, float window_w, float window_h)
 	const struct box *html = l->root->first, *body;
 
 	l->nitems = l->ngroups = l->nrounds = 0;
+	l->nfar = -1;
 	l->sticks = false;
 	l->texts = 0;
 	l->w = 0;
@@ -2458,6 +2469,37 @@ layout_items(struct layout *l, float window_w, float window_h)
 	pile_end(&w, &pile, 0);
 }
 
+bool
+layout_faint(struct layout *l, int many)
+{
+	struct bundle *g;
+	int i, n = 0;
+
+	if (l->stale)
+		return true;
+	for (i = 0; i < l->ngroups; i++) {
+		g = &l->groups[i];
+		if (g->own == g->box->style->opacity)
+			continue;
+		/* It wouldn't be a group, or nothing of it would be there. */
+		if (g->own <= 0.002f || g->own >= 1 || g->space != 0 ||
+		    g->box->style->opacity <= 0.002f ||
+		    g->box->style->opacity >= 1)
+			return false;
+		n++;
+	}
+	if (n != many)
+		return false;
+	for (i = 0; i < l->ngroups; i++) {
+		g = &l->groups[i];
+		if (g->own != g->box->style->opacity) {
+			g->opacity *= g->box->style->opacity / g->own;
+			g->own = g->box->style->opacity;
+		}
+	}
+	return true;
+}
+
 struct layout *
 layout_make(struct doc *d, float window_w, float window_h, float zoom,
     size_fn size, float scroll_x, float scroll_y)
@@ -2477,9 +2519,69 @@ layout_make(struct doc *d, float window_w, float window_h, float zoom,
 		late_layout(&p, p.late[i], l->root);
 	free(p.late);
 	free(p.anchor);
+	l->anchors = p.tied;
 	l->w = 0;
 	l->h = l->root->h;
 	return l;
+}
+
+bool
+layout_apart(const struct node *n)
+{
+	const struct box *b = n->box;
+
+	return n->type == NODE_ELEMENT && n->style != NULL && b != NULL &&
+	    (n->style->position == W_absolute || n->style->position ==
+	    W_fixed) && b->node == n && b->out && b->late_from != NULL &&
+	    b->parent != NULL && b->kind != BOX_THING && !b->made_up &&
+	    n->over == 0 && n->tag != TAG_html && n->tag != TAG_body;
+}
+
+bool
+layout_again(struct layout *l, struct doc *d, struct node *n, float window_w,
+    float window_h, float zoom, size_fn size, float scroll_x, float scroll_y)
+{
+	struct arena a = { 0 };
+	struct place p = { .a = &a, .size = size, .window_w = window_w,
+	    .window_h = window_h, .zoom = zoom, .tight = d->tight, .nanchors =
+	    -1, .scroll_x = scroll_x, .scroll_y = scroll_y, .root = l->root };
+	struct box *b = n->box;
+	const struct box *up;
+	int i, k;
+	bool good;
+
+	if (l->anchors)
+		return false;
+	/* What was made for what's in it, or for itself the last time, is of no
+	 * use any more, as soon as nobody looks at it. */
+	for (i = k = 0; i < l->nagain; i++) {
+		for (up = l->again[i].b; up != NULL && up != b; up = up->parent)
+			;
+		if (up == NULL) {
+			struct relaid t = l->again[k];
+
+			l->again[k++] = l->again[i];
+			l->again[i] = t;
+		}
+	}
+	good = boxes_again(d, n, &a, size);
+	while (l->nagain > k)
+		arena_free(&l->again[--l->nagain].arena);
+	if (good) {
+		box_late(&p, b, b->late_from, b->late_x, b->late_y);
+		for (i = 0; i < p.nlate; i++)
+			late_layout(&p, p.late[i], l->root);
+		free(p.late);
+		free(p.anchor);
+		good = !p.tied;
+	}
+	if (l->nagain == l->again_room) {
+		l->again_room = l->again_room * 2 + 4;
+		l->again = xrealloc(l->again, sizeof(*l->again) * (size_t)
+		    l->again_room);
+	}
+	l->again[l->nagain++] = (struct relaid){ b, a };
+	return good;
 }
 
 bool
@@ -2651,8 +2753,12 @@ layout_free(struct layout *l)
 	if (l == NULL)
 		return;
 	arena_free(&l->arena);
+	while (l->nagain > 0)
+		arena_free(&l->again[--l->nagain].arena);
+	free(l->again);
 	free(l->items);
 	free(l->groups);
 	free(l->rounds);
+	free(l->far);
 	free(l);
 }

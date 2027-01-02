@@ -72,6 +72,9 @@ struct sight {
 void paint(struct image *im, struct sight *s);
 /* What's at a point of the window, or NULL */
 struct box *paint_bar(const struct sight *s, float x, float y, bool *aside);
+/* None of the items from i to i + FAR_ITEMS is in r, which is a part of the
+ * page, and none of them is fixed or begins or ends a group. */
+bool paint_far(struct layout *l, int i, const float *r);
 struct item *paint_at(const struct sight *s, float x, float y);
 /* The place in the text that's nearest to a point */
 bool paint_spot(const struct sight *s, float x, float y, struct spot *spot);

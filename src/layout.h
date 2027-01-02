@@ -45,11 +45,16 @@ struct box {
 	bool marked;		/* a list item, with a bullet or number */
 	bool out;		/* a float, or placed by itself */
 	bool on_top;		/* over all of the page */
+	bool odd;		/* something counts in it, or is in it and shown
+				 * elsewhere */
+	bool waits;		/* it's to be placed by itself */
 	const struct style *style;
 	struct node *node;
 	struct box *parent, *first, *last, *next;
 	struct box *from;	/* whose top left x and y are measured from */
 	float x, y, w, h;	/* with border and padding, but no margin */
+	struct box *late_from;	/* for one that's placed by itself: where it */
+	float late_x, late_y;	/* would have been, or NULL */
 	float margin[4], border[4], padding[4];
 	float least, most;	/* how narrow or wide it wants to be, or -1 */
 	float base;		/* of its last line, from the top; or -1 */
@@ -115,12 +120,23 @@ struct bundle {
 	double m[9], back[9];	/* from inside to outside, and back */
 	float corner[4][3];	/* outside, with how near they are */
 	int space;		/* + 1: the group it shares its depth with */
+	int end;		/* its ITEM_SHUT, as soon as there's far */
 	float clip[4];		/* outside */
 	float x, y, w, h;	/* the box, inside */
-	float opacity;
+	float opacity, own;	/* own: the part of it that's the box's */
 	uint8_t mix;		/* with what's below, from blend.h */
 	bool apart;		/* what's in it only mixes with the rest that's
 				 * in it */
+};
+
+/* Where a few items in a row are drawn. Most of a long page isn't seen, and so
+ * there's no need to look at each of them. */
+enum { FAR_ITEMS = 16 };
+
+struct far {
+	bool plain;		/* none of them is fixed or in a group */
+	bool round;		/* something round cuts off one of them */
+	float r[4];		/* on the page, with some space around it */
 };
 
 struct layout {
@@ -131,8 +147,17 @@ struct layout {
 	struct bundle *groups;
 	struct rounded *rounds;
 	int nrounds, rounds_room;
+	struct far *far;	/* paint_far() makes them */
+	int nfar, far_room;	/* nfar: -1 if they aren't made */
 	float x, y;		/* how far the page is scrolled */
 	float tied_x, tied_y;	/* the same when it was laid out */
+	bool anchors;		/* something goes by where another thing is */
+	/* What was laid out again since then */
+	struct relaid {
+		struct box *b;
+		struct arena arena;
+	} *again;
+	int nagain, again_room;
 	bool sticks;		/* something moves along with that */
 	bool stale;		/* the items aren't made yet: page_items() */
 	int ngroups, groups_room;
@@ -151,8 +176,18 @@ typedef bool (*size_fn)(struct node *n, const struct style *st, float *w,
 bool layout_bar(const struct box *b, bool aside, float *r);
 struct layout *layout_make(struct doc *d, float window_w, float window_h,
     float zoom, size_fn size, float scroll_x, float scroll_y);
+/* Lay out only n again, and what's in it. False if all of it has to be made
+ * anew: then this one is of no use any more. */
+bool layout_again(struct layout *l, struct doc *d, struct node *n,
+    float window_w, float window_h, float zoom, size_fn size, float scroll_x,
+    float scroll_y);
+/* Nothing in n can change where something else is, or how large. */
+bool layout_apart(const struct node *n);
 /* Collect the items again, after something was scrolled. */
 void layout_items(struct layout *l, float window_w, float window_h);
+/* So many elements have another opacity, and nothing else is new. False if the
+ * items have to be collected again. */
+bool layout_faint(struct layout *l, int many);
 /* Where an element is on the page. False if it isn't shown */
 /* iv, d, 12 and so on: up to 40 bytes */
 void number_text(enum word type, int v, char *out, size_t room);

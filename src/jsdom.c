@@ -176,15 +176,18 @@ is_shown(const struct node *n)
 }
 
 /* The same if it was marked what can be different. Moved: things can have other
- * sizes, whatever their styles are. */
+ * sizes, whatever their styles are; inside: only what's in n. */
 static void
-marked(struct world *w, const struct node *n, bool some, bool moved)
+marked(struct world *w, const struct node *n, bool some, bool moved,
+    bool inside)
 {
 	struct page *p = w->p;
 
 	p->need_style = p->soon = true;
 	p->need_all = p->need_all || !some;
-	p->need_layout = p->need_layout || (moved && is_shown(n));
+	/* If it waits already, n has to be there until then. */
+	if (moved && (p->need_layout || is_shown(n)))
+		page_layout(p, n, inside);
 }
 
 /* What an element looks like can't depend on these, unless a rule says so. */
@@ -419,7 +422,8 @@ has_slot(const struct node *top)
 static void
 marked_inside(struct world *w, struct node *n, const struct node *came)
 {
-	marked(w, n, css_mark_inside(w->p->styles, n, came), true);
+	marked(w, n, css_mark_inside(w->p->styles, n, came), true,
+	    true);
 	if (came != NULL && has_slot(came))
 		slots_moved(n);
 }
@@ -1434,7 +1438,8 @@ dom_attr(struct world *w, struct node *n, const char *name, const char *value)
 	if (n->tag == TAG_canvas && (strcmp(name, "width") == 0 ||
 	    strcmp(name, "height") == 0)) {
 		canvas_attr(w, n);
-		w->p->need_layout = w->p->soon = true;
+		page_layout(w->p, n, true);
+		w->p->soon = true;
 	}
 	if (n->tag == TAG_script && strcmp(name, "src") == 0 && !n->ran &&
 	    value != NULL && dom_connected(w, n))
@@ -1451,7 +1456,7 @@ dom_attr(struct world *w, struct node *n, const char *name, const char *value)
 		inside_changed(w, n->parent, n);
 	if (dom_connected(w, n))
 		marked(w, n, css_mark_attr(w->p->styles, n, name, was),
-		    !only_styles(n, name));
+		    !only_styles(n, name), false);
 }
 
 FN(el_tag)

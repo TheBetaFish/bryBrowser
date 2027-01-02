@@ -1153,7 +1153,8 @@ doc_set(struct page *p, char *text, size_t len, bool plain)
 	if (!plain)
 		policy_set(p);
 	p->since = now_ms();
-	p->need_style = p->need_all = p->need_layout = true;
+	page_layout(p, NULL, false);
+	p->need_style = p->need_all = true;
 	p->later = 0;
 	p->x = p->y = 0;
 	if ((t = p->doc->title) != NULL && *t != '\0')
@@ -1505,7 +1506,7 @@ got_entry(struct entry *e, struct request *r, struct page *p)
 		if (e->what == WHAT_FONT) {
 			typecase_came(p->letters, e, e->font);
 			seen_free(&p->seen);
-			p->need_layout = true;
+			page_layout(p, NULL, false);
 			return;
 		}
 		if (e->what == WHAT_CSS) {
@@ -1547,7 +1548,7 @@ got_entry(struct entry *e, struct request *r, struct page *p)
 			    len_has_pct(st->width) || len_has_pct(st->height) ||
 			    (!len_is(st->height) && (st->ratio == 0 ||
 			    (alt != NULL && *alt != '\0'))) || e->failed)
-				p->need_layout = true;
+				page_layout(p, d, false);
 		}
 	}
 }
@@ -1741,11 +1742,47 @@ uses_one(const struct node *svg, const char *const *ids, int n)
 	return false;
 }
 
+static struct node *
+apart_from(const struct node *n)
+{
+	for (n = n != NULL ? flat_up(n) : NULL; n != NULL && !layout_apart(n);
+	    n = flat_up(n))
+		;
+	return (struct node *)(uintptr_t)n;
+}
+
+static bool
+is_within(const struct node *n, const struct node *in)
+{
+	while (n != NULL && n != in)
+		n = flat_up(n);
+	return n != NULL;
+}
+
+/* Things can have other sizes and places, because of something about n. If it's
+ * in something that's placed by itself, then only there. Inside: n can be that
+ * itself, as it's about what's in it, or it's still placed like that. NULL for
+ * n: anywhere */
+void
+page_layout(struct page *p, const struct node *n, bool inside)
+{
+	struct node *a = p->layout == NULL || n == NULL ? NULL : inside &&
+	    layout_apart(n) ? (struct node *)(uintptr_t)n : apart_from(n);
+
+	if (p->need_layout && p->apart == NULL)
+		a = NULL;
+	while (p->need_layout && a != NULL && !is_within(p->apart, a))
+		a = apart_from(a);
+	p->apart = a;
+	p->need_layout = true;
+}
+
 /* Only what was marked. False if it takes more than that */
 static bool
 style_some(struct page *p)
 {
 	struct node *const *all, *n, *top;
+	const struct placed *placed;
 	const char *ids[32];
 	int i, k, news, nids = 0;
 
@@ -1784,8 +1821,11 @@ style_some(struct page *p)
 		    uses_one(n, ids, nids))))
 			looked(p, n);
 	p->need_svg = false;
-	if (news == NEWS_PLACE || p->layout == NULL)
-		p->need_layout = true;
+	if (p->layout == NULL)
+		page_layout(p, NULL, false);
+	else if (news == NEWS_PLACE)
+		for (k = css_placed(p->styles, &placed), i = 0; i < k; i++)
+			page_layout(p, placed[i].n, placed[i].same);
 	else if (news == NEWS_LOOK && !p->need_layout)
 		items_make(p);
 	if (news != NEWS_NONE)
@@ -1832,7 +1872,7 @@ style(struct page *p)
 	for (n = p->doc->root; n != NULL; n = flat_next(n, NULL))
 		looked(p, n);
 	p->need_svg = p->need_all = false;
-	p->need_layout = true;
+	page_layout(p, NULL, false);
 }
 
 /* Get the fonts that some text turned out to need. True if one was here. */
@@ -2063,6 +2103,7 @@ void
 page_flush(struct page *p, bool layout)
 {
 	int tries = 0, rooms = 0;
+	struct node *n;
 	bool again;
 
 	if (p->doc == NULL || (!p->need_style && !p->need_layout && p->layout !=
@@ -2072,20 +2113,31 @@ page_flush(struct page *p, bool layout)
 		if (!style_some(p))
 			style(p);
 		p->need_style = false;
-		if (p->need_layout) {
+		if (p->need_layout && p->apart != NULL)
+			p->stale = true;
+		else if (p->need_layout) {
 			layout_free(p->layout);
 			p->layout = NULL;
 			p->stale = true;
 		}
 	}
+	if (p->layout != NULL)
+		p->layout->nfar = -1;	/* A shadow can reach farther now. */
 	if (!layout || !p->need_layout)
 		return;
 	thing_zoom = p->zoom;
 	layout_all = p->world != NULL;
 	do {
-		layout_free(p->layout);
-		p->layout = layout_make(p->doc, p->w, p->h, p->zoom,
-		    thing_size, p->x, p->y);
+		n = p->apart;
+		p->apart = NULL;
+		p->need_layout = false;
+		if (n == NULL || p->layout == NULL || about.print ||
+		    !layout_apart(n) || !layout_again(p->layout, p->doc, n,
+		    p->w, p->h, p->zoom, thing_size, p->x, p->y)) {
+			layout_free(p->layout);
+			p->layout = layout_make(p->doc, p->w, p->h, p->zoom,
+			    thing_size, p->x, p->y);
+		}
 		items_make(p);
 		p->lines = true;
 		again = letters_want(p) || (tries++ < 2 && bar_change(p));
@@ -2095,7 +2147,7 @@ page_flush(struct page *p, bool layout)
 			if (!style_some(p))
 				style(p);
 			motions_calm(p->moves, false);
-			again = true;
+			again = p->need_layout;
 		}
 	} while (again);
 	keep_up(p);
@@ -2111,6 +2163,9 @@ page_flush(struct page *p, bool layout)
 void
 page_moves(struct page *p, int64_t now)
 {
+	struct node *const *all;
+	int i, k;
+
 	if (p->moves == NULL || p->styles == NULL || p->need_style)
 		return;
 	p->moved = now;
@@ -2118,16 +2173,25 @@ page_moves(struct page *p, int64_t now)
 	    p->styles), svg_colors, p)) {
 	case MOVES_NOTHING:
 		break;
+	case MOVES_FAINT:
+		if (!p->need_layout && p->layout != NULL && !layout_faint(
+		    p->layout, motions_faint(p->moves)))
+			items_make(p);
+		p->need_draw = p->laid = true;
+		break;
 	case MOVES_LOOK:
 		if (!p->need_layout && p->layout != NULL)
 			items_make(p);
 		p->need_draw = p->laid = true;
 		break;
 	case MOVES_PLACE:
-		p->need_layout = p->soon = true;
+		for (i = 0, k = motions_placed(p->moves, &all); i < k; i++)
+			page_layout(p, all[i], true);
+		p->soon = true;
 		break;
 	case MOVES_STYLE:
-		p->need_style = p->need_layout = p->soon = true;
+		page_layout(p, NULL, false);
+		p->need_style = p->soon = true;
 		break;
 	}
 }
@@ -2812,7 +2876,7 @@ page_source(struct page *p, struct node *n)
 			k->pic_url = NULL;
 			k->pic_failed = false;
 			picture_want(p, k);
-			p->need_layout = true;
+			page_layout(p, k, false);
 		}
 		free(url);
 	}
@@ -2849,7 +2913,7 @@ page_attr(struct page *p, struct node *n, const char *name, const char *was)
 			n->pic_failed = false;
 			if (v != NULL)
 				picture_want(p, n);
-			p->need_layout = true;
+			page_layout(p, n, false);
 		}
 		break;
 	case TAG_link:
@@ -2940,7 +3004,7 @@ page_came(struct page *p, bool *failed)
 		if (w.entry->what == WHAT_PICTURE && (w.node->tag != TAG_video
 		    || w.node->pic == NULL || !w.node->pic->film)) {
 			if (w.node->pic == NULL && w.entry->pic != NULL)
-				p->need_layout = true;
+				page_layout(p, w.node, false);
 			w.node->pic = w.entry->pic;
 			w.node->pic_failed = w.entry->failed;
 		}

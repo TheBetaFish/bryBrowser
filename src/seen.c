@@ -478,7 +478,9 @@ static void
 marks_make(struct seen *s, const struct sight *q, int from, int to, float x,
     float y, struct rect cut, uint64_t with)
 {
-	const struct layout *l = q->l;
+	struct layout *l = q->l;
+	float here[4] = { q->x, q->y, q->x + (float)cut.x1, q->y + (float)
+	    cut.y1 };
 	int i, k;
 
 	for (i = from; i < to; i++) {
@@ -487,6 +489,18 @@ marks_make(struct seen *s, const struct sight *q, int from, int to, float x,
 		float r[4] = { 1e9f, 1e9f, -1e9f, -1e9f }, ox, oy, mx, my;
 		struct rect c, in;
 
+		if (i % FAR_ITEMS == 0 && from == 0 && paint_far(l, i, here)) {
+			/* They still have their places in the row. */
+			for (k = i + FAR_ITEMS; i < k && i < to; i++) {
+				if (l->far[i / FAR_ITEMS].round &&
+				    l->items[i].round != 0)
+					marks_round(s, q, l->items[i].round, x,
+					    y, cut, with);
+				mark_add(s);
+			}
+			i--;
+			continue;
+		}
 		if (t->kind == ITEM_SHUT)
 			continue;
 		marks_round(s, q, t->round, x, y, cut, with);

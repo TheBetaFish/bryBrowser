@@ -36,7 +36,12 @@ struct style *motion_style(struct motions *m, struct ctx *c, struct node *n,
 
 /* What's different: nothing, only how it looks, where things are, or all of
  * the styles have to be made again */
-enum moves { MOVES_NOTHING, MOVES_LOOK, MOVES_PLACE, MOVES_STYLE };
+/* MOVES_FAINT: it's only the opacity of motions_faint() elements. */
+enum moves { MOVES_NOTHING, MOVES_FAINT, MOVES_LOOK, MOVES_PLACE, MOVES_STYLE };
+int motions_faint(const struct motions *all);
+/* Of which elements MOVES_PLACE was. They still are
+ * placed in the same way. */
+int motions_placed(const struct motions *all, struct node *const **nodes);
 enum moves motions_tick(struct motions *m, int64_t now,
     const struct surround *around, struct arena *stays,
     void (*colored)(struct page *p, struct node *svg), struct page *p);

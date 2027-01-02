@@ -22,6 +22,8 @@ struct maker {
 	struct node **over;	/* what goes over all of the page */
 	int nover;
 	bool on_top;
+	int odd, low;		/* so many that counted; the highest of the
+				 * lists that did */
 };
 
 static struct box *
@@ -296,6 +298,8 @@ counters(struct maker *m, const struct style *st, int from)
 	const char *list[3] = { st->count_reset, st->count_set, st->count_add };
 	int i, k;
 
+	m->odd += list[0] != NULL || list[1] != NULL || list[2] != NULL;
+
 	for (i = 0; i < 3; i++) {
 		struct span all, one;
 		const char *name = NULL;
@@ -348,6 +352,7 @@ count_text(struct maker *m, struct span in, bool all, struct buf *out)
 	int type = W_decimal, i, last = -1;
 	bool any = false;
 
+	m->odd++;
 	if (!span_next(&in, &one, ','))
 		return;
 	name = intern(one.s, one.n);
@@ -569,6 +574,7 @@ make(struct maker *m, struct node *n, struct box *in)
 	enum box_kind kind;
 	struct box *b, *k;
 	float w = 0, h = 0, ratio = 0;
+	int odd = m->odd, low = m->low, depth = m->depth;
 
 	if (st == NULL || st->display == W_none)
 		return;
@@ -576,6 +582,7 @@ make(struct maker *m, struct node *n, struct box *in)
 		m->over = xrealloc(m->over, sizeof(*m->over) * (size_t)(
 		    m->nover + 1));
 		m->over[m->nover++] = n;
+		m->odd++;
 		return;
 	}
 	m->on_top = false;
@@ -652,7 +659,10 @@ make(struct maker *m, struct node *n, struct box *in)
 			m->depth++;
 		m->counter[m->depth] = number_of(n, "start", 1) - 1;
 	}
+	m->low = COUNT(m->counter);
 	if (st->display == W_list_item) {
+		if (n->tag == TAG_li && m->depth < m->low)
+			m->low = m->depth;
 		if (n->tag == TAG_li) {
 			m->counter[m->depth] = number_of(n, "value",
 			    m->counter[m->depth] + 1);
@@ -676,6 +686,7 @@ make(struct maker *m, struct node *n, struct box *in)
 				b->own_flow = b->lines;
 			}
 		}
+		m->low = low;
 		add(in, b);
 		return;
 	}
@@ -691,6 +702,9 @@ make(struct maker *m, struct node *n, struct box *in)
 	}
 	if (kind != BOX_BREAK)
 		children(m, n, b);
+	/* A number in there is of a list that's outside. */
+	b->odd = m->odd != odd || m->low <= depth;
+	m->low = m->low < low ? m->low : low;
 	if (n->tag == TAG_ol || n->tag == TAG_ul || n->tag == TAG_menu)
 		m->depth -= m->depth > 0;
 	switch (kind) {
@@ -775,7 +789,7 @@ overs(struct maker *m, struct box *root)
 struct box *
 boxes_make(struct doc *d, struct arena *a, size_fn size)
 {
-	struct maker m = { .a = a, .size = size };
+	struct maker m = { .a = a, .size = size, .low = COUNT(m.counter) };
 	struct box *root;
 	struct node *n;
 
@@ -797,4 +811,39 @@ boxes_make(struct doc *d, struct arena *a, size_fn size)
 	}
 	free(m.count);
 	return root;
+}
+
+bool
+boxes_again(struct doc *d, struct node *n, struct arena *a, size_fn size)
+{
+	struct maker m = { .a = a, .size = size, .low = COUNT(m.counter) };
+	struct box *old = n->box, was = *old, around = *old->parent, *b, *k;
+	struct node *in;
+	bool good;
+
+	scripts = d->scripts;
+	for (in = n; in != NULL; in = node_next_all(in, n))
+		in->box = NULL;
+	for (in = n; in != NULL; in = flat_next(in, n))
+		in->box = NULL;
+	around.first = around.last = NULL;
+	make(&m, n, &around);
+	free(m.count);
+	free(m.over);
+	b = around.first;
+	good = b != NULL && b == around.last && b->node == n && b->out &&
+	    !b->odd && !was.odd;
+	if (!good)
+		return false;
+	/* It's at the same place in memory: others know it by that. */
+	*old = *b;
+	old->parent = was.parent;
+	old->next = was.next;
+	old->late_from = was.late_from;
+	old->late_x = was.late_x;
+	old->late_y = was.late_y;
+	for (k = old->first; k != NULL; k = k->next)
+		k->parent = old;
+	n->box = old;
+	return true;
 }

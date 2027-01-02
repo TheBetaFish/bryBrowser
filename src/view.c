@@ -29,6 +29,12 @@ static struct {
 	struct page *p;
 	int w, h;
 	float zoom;
+	struct {
+		bool waits;		/* it's still to be done */
+		int what;
+		struct bde_event e;
+		int64_t next;		/* not before that */
+	} mouse;
 
 	uint32_t *px;			/* two pictures, one after the other */
 	size_t room;			/* bytes in each of them */
@@ -2097,17 +2103,10 @@ bar_mouse(int what, const struct bde_event *e)
 }
 
 static void
-mouse(struct reader *r)
+mouse_do(int what, const struct bde_event *at)
 {
-	struct bde_event e = { 0 };
-	int what = get_num(r, MOUSE_MOVE, MOUSE_LEAVE);
+	struct bde_event e = *at;
 
-	e.x = get_num(r, -100000, 100000);
-	e.y = get_num(r, -100000, 100000);
-	e.button = get_num(r, 0, 3);
-	e.clicks = get_num(r, 0, 1000);
-	e.mods = (unsigned)get_num(r, 0, 255);
-	e.wheel = (float)get_real(r);
 	if (bar_mouse(what, &e))
 		return;
 	switch (what) {
@@ -2137,6 +2136,54 @@ mouse(struct reader *r)
 		over_tell(NULL, false);
 		break;
 	}
+}
+
+/* A mouse says where it is up to a thousand times in a second, and a page can
+ * take long for each of them. So only the last one of them counts, once for
+ * each picture, or else there's no time left for the pictures. The same goes
+ * for the wheel. */
+static void
+mouse_now(void)
+{
+	int64_t since = now_ms();
+	struct page *p = me.p;
+
+	if (!me.mouse.waits)
+		return;
+	me.mouse.waits = false;
+	if (p->doc == NULL)
+		return;
+	mouse_do(me.mouse.what, &me.mouse.e);
+	/* As long again for the rest, and some for what it led to */
+	me.mouse.next = now_ms() + (now_ms() - since) + (me.p != p ? 0 :
+	    p->cost < 30 ? p->cost : 30);
+	if (me.mouse.next < since + 12)
+		me.mouse.next = since + 12;
+}
+
+static void
+mouse(struct reader *r)
+{
+	struct bde_event e = { 0 }, *was = &me.mouse.e;
+	int what = get_num(r, MOUSE_MOVE, MOUSE_LEAVE);
+
+	e.x = get_num(r, -100000, 100000);
+	e.y = get_num(r, -100000, 100000);
+	e.button = get_num(r, 0, 3);
+	e.clicks = get_num(r, 0, 1000);
+	e.mods = (unsigned)get_num(r, 0, 255);
+	e.wheel = (float)get_real(r);
+	if (me.mouse.waits && (what != me.mouse.what || e.mods != was->mods))
+		mouse_now();
+	if (what != MOUSE_MOVE && what != MOUSE_WHEEL) {
+		mouse_do(what, &e);
+		return;
+	}
+	if (me.mouse.waits && what == MOUSE_WHEEL)
+		e.wheel += was->wheel;
+	*was = e;
+	me.mouse.what = what;
+	me.mouse.waits = true;
 }
 
 /* ---- What scripts asked for ---- */
@@ -2364,6 +2411,7 @@ hear(struct msg *m)
 		me.shown = i == SHOW_IT;
 		me.awake = i == SHOW_AWAKE;
 		me.dirty = me.dirty || !me.sent;
+		me.mouse.waits = me.mouse.waits && me.shown;
 		if (!me.shown && p->doc != NULL)
 			mouse_over(NULL, NULL);
 		break;
@@ -2401,6 +2449,7 @@ hear(struct msg *m)
 		me.quiet = now_ms();
 		break;
 	case TO_KEY:
+		mouse_now();
 		on = get_int(r) != 0;
 		e.type = on ? BDE_KEY_UP : BDE_KEY;
 		e.key = (uint32_t)get_int(r);
@@ -2814,6 +2863,12 @@ work(void)
 	}
 	if (p->doc == NULL)
 		return 0;
+	if (now >= me.mouse.next) {
+		mouse_now();
+		now = now_ms();
+		if (me.p != p || p->doc == NULL)
+			return 1;
+	}
 	glide_on(now);
 	page_goes(p, now);
 	if (me.shown) {
@@ -2919,6 +2974,8 @@ work(void)
 		when = sooner(when, me.glide.then + 10);
 	if (p->going.on)
 		when = sooner(when, p->going.then + 10);
+	if (me.mouse.waits)
+		when = sooner(when, me.mouse.next);
 	if (me.focus_doc != p->doc_id)
 		autofocus();
 	when = sooner(when, login_look(now_ms()));
