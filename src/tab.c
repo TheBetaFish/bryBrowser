@@ -405,6 +405,7 @@ look_tell(struct tab *t)
 	put_int(b, compat_for(tab_top(t)->url));
 	put_int(b, ads_off(tab_top(t)->url));
 	put_int(b, settings.jumps);
+	put_int(b, settings.still);
 	wire_end(&t->to);
 }
 

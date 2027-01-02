@@ -212,20 +212,30 @@ label(struct image *im, int x, int y, int w, const char *s,
 }
 
 void
-icon(struct image *im, int x, int y, int size, const char *path,
-    uint32_t color)
+icon_turned(struct image *im, int x, int y, int size, const char *path,
+    uint32_t color, float by, float turn)
 {
 	struct shape s = { 0 }, t = { 0 };
 	struct fill f = { .color = color };
-	float by = (float)size / 24, m[6] = { by, 0, 0, by, (float)x,
-	    (float)y };
+	float half = (float)size / 2, c = cosf(turn) * by * (float)size / 24,
+	    d = sinf(turn) * by * (float)size / 24, m[6] = { c, d, -d, c,
+	    (float)x + half - 12 * (c - d), (float)y + half - 12 * (c + d) };
 
+	if (color >> 24 == 0 || by <= 0)
+		return;
 	shape_path(&s, path, strlen(path));
 	shape_stroke(&s, &t, 2, true, false, true);
 	shape_turn(&t, m);
 	shape_fill(im, &t, false, &f, 1);
 	shape_free(&s);
 	shape_free(&t);
+}
+
+void
+icon(struct image *im, int x, int y, int size, const char *path,
+    uint32_t color)
+{
+	icon_turned(im, x, y, size, path, color, 1, 0);
 }
 
 /* A radius, but no rounder than what's on the desktop */
@@ -239,12 +249,31 @@ static void
 tool(struct image *im, int x, enum hot id, const char *path, bool on)
 {
 	const struct bde_look *l = &ui.look;
+	uint32_t back = fade(l->hover, ease(id, ui.hot == (int)id && on, 90));
 
-	if (ui.hot == (int)id && on)
-		bde_round(bde(im), x, TABS_H + 5, 30, 30, corner(6), l->hover,
-		    l->hover);
-	icon(im, x + 6, TABS_H + 11, 18, path, on ? l->ink : (l->soft &
-	    0xffffff) | 0x60000000);
+	if (back >> 24 != 0)
+		bde_round(bde(im), x, TABS_H + 5, 30, 30, corner(6), back,
+		    back);
+	/* It gives way when it's pressed. */
+	if (path != NULL)
+		icon_turned(im, x + 6, TABS_H + 11, 18, path, on ? l->ink :
+		    fade(l->soft, 0.38f), 1 - 0.2f * ease_wave(EASE_PRESS +
+		    (int)id), 0);
+}
+
+/* The arrow that goes around turns into an X while the page comes. */
+static void
+tool_reload(struct image *im, bool busy)
+{
+	const struct bde_look *l = &ui.look;
+	float x = ease(EASE_BUSY, busy, 150), press = 1 - 0.2f * ease_wave(
+	    EASE_PRESS + HOT_RELOAD);
+
+	tool(im, 74, HOT_RELOAD, NULL, true);
+	icon_turned(im, 80, TABS_H + 11, 18, "M20 5V10H15M19.5 10A8 8 0 1 0 20 "
+	    "13.5", fade(l->ink, 1 - x), press, x * 2);
+	icon_turned(im, 80, TABS_H + 11, 18, "M6 6L18 18M18 6L6 18", fade(
+	    l->ink, x), press * (0.6f + 0.4f * x), x - 1);
 }
 
 /* The button in the address field that tells about the site */
@@ -286,7 +315,7 @@ box(struct image *im, struct area a)
 /* How much of the page is there, as the line under the address says it */
 static struct {
 	int id;				/* of the tab */
-	float at;
+	float at, out;			/* out: it goes when it's full */
 	int64_t then;
 } ahead;
 
@@ -298,8 +327,9 @@ ahead_work(int64_t now)
 	float to = !busy ? 1 : t->loading != NULL ? 0.25f : 0.3f + 0.65f *
 	    (float)(t->done < t->all ? t->done : t->all) / (float)(t->all + 1);
 
-	if (ahead.id != t->id || (t->loading != NULL && ahead.at > 0.3f))
-		ahead.at = 0;
+	if (ahead.id != t->id || (t->loading != NULL && ahead.at > 0.3f) ||
+	    (busy && ahead.out > 0))
+		ahead.at = ahead.out = 0;
 	ahead.id = t->id;
 	if (!busy && ahead.at == 0) {
 		ahead.then = now;
@@ -308,9 +338,13 @@ ahead_work(int64_t now)
 	if (to > ahead.at)
 		ahead.at += (to - ahead.at) * (1 - expf(-(float)(now -
 		    ahead.then) / (busy ? 250 : 60)));
+	if (!busy && ahead.at > 0.99f) {
+		ahead.at = 1;
+		ahead.out += (float)(now - ahead.then) / 180;
+		if (ahead.out >= 1 || settings.still)
+			ahead.at = ahead.out = 0;
+	}
 	ahead.then = now;
-	if (!busy && ahead.at > 0.99f)
-		ahead.at = 0;
 	ui.top = true;
 	return now + 16;
 }
@@ -358,12 +392,17 @@ static void
 draw_downs(struct image *im)
 {
 	const struct bde_look *l = &ui.look;
-	int x = ui.w - 72;
+	int x = ui.w - 72, i;
 	float part;
 
 	if (ndowns == 0)
 		return;
-	tool(im, x, HOT_DOWNS, "M12 4V15M7 10L12 15 17 10M5 20H19", true);
+	tool(im, x, HOT_DOWNS, NULL, true);
+	/* The arrow falls into it once more for each one that begins. */
+	i = (int)lroundf(ease_wave(EASE_DOWNS) * 4);
+	icon(im, x + 6, TABS_H + 11, 18, "M5 20H19", l->ink);
+	icon(im, x + 6, TABS_H + 11 - i, 18, "M12 4V15M7 10L12 15 17 10",
+	    l->ink);
 	if (downs_coming(&part) > 0) {
 		bde_round(bde(im), x + 5, TABS_H + 32, 20, 3, 1, l->line,
 		    l->line);
@@ -381,6 +420,8 @@ draw_bar(struct image *im)
 	bool marked = mark_find(p->url) >= 0, web = starts(p->url, "http"),
 	    own = starts(p->url, "about:");
 	int left = f.x + 12, right = f.x + f.w - (own ? 10 : 34);
+	float in = ease(EASE_FIELD, ui.in_bar, 110), over = ease(HOT_FIELD,
+	    ui.hot == HOT_FIELD, 90);
 
 	bde_shade(bde(im), 0, TABS_H, ui.w, BAR_H, l->panel_top,
 	    l->panel_bottom);
@@ -388,12 +429,14 @@ draw_bar(struct image *im)
 	tool(im, 6, HOT_BACK, "M20 12H4M11 5L4 12 11 19", p->at > 0);
 	tool(im, 40, HOT_NEXT, "M4 12H20M13 5L20 12 13 19", p->at + 1 <
 	    p->npast);
-	tool(im, 74, HOT_RELOAD, tab_busy(p) ? "M6 6L18 18M18 6L6 18" :
-	    "M20 5V10H15M19.5 10A8 8 0 1 0 20 13.5", true);
+	tool_reload(im, tab_busy(p));
 	tool(im, 108, HOT_HOME, "M4 11L12 4 20 11M6 10V20H18V10", true);
 	bde_round(bde(im), f.x, f.y, f.w, f.h, corner(8), l->field, l->field);
-	bde_outline(bde(im), f.x, f.y, f.w, f.h, corner(8), ui.in_bar ? 2 : 1,
-	    ui.in_bar ? l->accent : ui.hot == HOT_FIELD ? l->soft : l->line);
+	bde_outline(bde(im), f.x, f.y, f.w, f.h, corner(8), 1, mix(l->line,
+	    l->soft, over));
+	if (in > 0)
+		bde_outline(bde(im), f.x, f.y, f.w, f.h, corner(8), 2, fade(
+		    l->accent, in));
 	if (zoomed() && !ui.in_bar) {
 		char text[20];
 		int w = 46, x = right - w;
@@ -437,17 +480,20 @@ draw_bar(struct image *im)
 	if (!own) {
 		static const char star[] = "M12 3L14.6 9.2 21 9.7 16.1 14 "
 		    "17.7 20.5 12 17 6.3 20.5 7.9 14 3 9.7 9.4 9.2Z";
+		uint32_t back = fade(l->hover, ease(HOT_STAR, ui.hot ==
+		    HOT_STAR, 90));
+		float by = 1 + 0.35f * ease_wave(EASE_STAR);
 
-		if (ui.hot == HOT_STAR)
+		if (back >> 24 != 0)
 			bde_round(bde(im), f.x + f.w - 28, f.y + 3, 24, 24,
-			    corner(6), l->hover, l->hover);
-		icon(im, f.x + f.w - 25, f.y + 6, 18, star, marked ?
-		    0xffe8a917 : l->soft);
+			    corner(6), back, back);
+		icon_turned(im, f.x + f.w - 25, f.y + 6, 18, star, marked ?
+		    0xffe8a917 : l->soft, by, 0);
 		if (marked) {
 			struct shape s = { 0 };
 			struct fill c = { .color = 0xffe8a917 };
-			float m[6] = { 0.75f, 0, 0, 0.75f, (float)(f.x + f.w -
-			    25), (float)(f.y + 6) };
+			float k = 0.75f * by, m[6] = { k, 0, 0, k, (float)(f.x +
+			    f.w - 16) - 12 * k, (float)(f.y + 15) - 12 * k };
 
 			shape_path(&s, star, strlen(star));
 			shape_turn(&s, m);
@@ -459,18 +505,21 @@ draw_bar(struct image *im)
 	tool(im, ui.w - 38, HOT_MENU, "M4 7H20M4 12H20M4 17H20", true);
 	if (ahead.at > 0)
 		bde_fill(bde(im), 0, TABS_H + BAR_H - 2, (int)((float)ui.w *
-		    ahead.at), 2, l->accent);
+		    ahead.at), 2, fade(l->accent, 1 - ahead.out));
 }
 
 static void
 draw_find(struct image *im)
 {
 	const struct bde_look *l = &ui.look;
-	int y = ui.h - FIND_H, i;
+	int y = ui.h - (int)lroundf(FIND_H * ease(EASE_FIND, ui.find_open,
+	    140)), i;
 	char text[64];
 	static const char *const path[] = { "M5 15L12 8 19 15",
 	    "M5 9L12 16 19 9", "M6 6L18 18M18 6L6 18" };
 
+	if (y >= ui.h)
+		return;
 	bde_shade(bde(im), 0, y, ui.w, FIND_H, l->panel_top, l->panel_bottom);
 	bde_fill(bde(im), 0, y, ui.w, 1, l->line);
 	bde_round(bde(im), 8, y + 5, 280, 28, corner(6), l->field, l->field);
@@ -483,9 +532,12 @@ draw_find(struct image *im)
 	for (i = 0; i < 3; i++) {
 		int x = i == 2 ? ui.w - 36 : 296 + i * 32;
 
-		if (ui.hot == HOT_FIND_UP + i)
-			bde_round(bde(im), x, y + 5, 28, 28, corner(6), l->hover,
-			    l->hover);
+		uint32_t back = fade(l->hover, ease(HOT_FIND_UP + i, ui.hot ==
+		    HOT_FIND_UP + i, 90));
+
+		if (back >> 24 != 0)
+			bde_round(bde(im), x, y + 5, 28, 28, corner(6), back,
+			    back);
 		icon(im, x + 6, y + 11, 16, path[i], l->ink);
 	}
 	if (ui.find.text.n == 0)
@@ -536,8 +588,8 @@ static void
 draw_side(struct image *im, struct area v)
 {
 	const struct bde_look *l = &ui.look;
-	uint32_t c = ui.hot == HOT_SCROLL || ui.scrolling ? l->soft :
-	    (l->soft & 0xffffff) | 0x90000000;
+	uint32_t c = fade(l->soft, 0.56f + 0.44f * ease(HOT_SCROLL, ui.hot ==
+	    HOT_SCROLL || ui.scrolling, 90));
 	int at, high;
 
 	if (tab()->high <= (float)v.h + 1)
@@ -548,18 +600,48 @@ draw_side(struct image *im, struct area v)
 	    corner(3), c, c);
 }
 
+/* Where the link leads that the mouse is over */
+static const char *over_text;
+
+static struct area
+over_place(void)
+{
+	struct area v = view();
+	int w = (int)font_width(over_text, (int)strlen(over_text),
+	    &small_style) + 18;
+
+	/* Its lower corners can't be seen. */
+	return (struct area){ -6, v.y + v.h - 24 + ui.rise, (w > v.w * 3 / 4 ?
+	    v.w * 3 / 4 : w) + 6, 30 };
+}
+
+static void
+draw_over(struct image *im)
+{
+	const struct bde_look *l = &ui.look;
+	struct area a = over_place();
+
+	bde_round(bde(im), a.x, a.y, a.w, a.h, corner(6), l->paper, l->paper);
+	bde_outline(bde(im), a.x, a.y, a.w, a.h, corner(6), 1, l->line);
+	label(im, 8, a.y + 17, a.w - 22, over_text, &small_style, l->ink);
+}
+
 static void
 draw_page(struct image *im)
 {
 	const struct bde_look *l = &ui.look;
 	struct area v = view();
 	struct tab *t = tab();
-	const char *text = note(), *over = tab_under(t)->over;
+	const char *text = note();
+	struct area all = v;
 
 	v.w = v.w < im->w ? v.w : im->w;
 	v.h = v.y + v.h < im->h ? v.h : im->h - v.y;
-	if (v.h > 0)
-		draw_picture(im, v);
+	/* It can still be seen behind what comes up from below. */
+	all.w = v.w;
+	all.h = ui.find_open && ease_goes(EASE_FIND) ? im->h - v.y : v.h;
+	if (all.h > 0)
+		draw_picture(im, all);
 	draw_side(im, v);
 	if (text != NULL) {
 		uint32_t ink = l->dark ? 0xffffe9a8 : 0xff5c4a00;
@@ -570,17 +652,9 @@ draw_page(struct image *im)
 		icon(im, ui.w - 26, v.y - NOTE_H + 7, 14, "M6 6L18 18M18 6L6 "
 		    "18", ink);
 	}
-	if (over != NULL && ui.hot == HOT_PAGE) {
-		int w = (int)font_width(over, (int)strlen(over),
-		    &small_style) + 18, at;
-
-		if (w > v.w * 3 / 4)
-			w = v.w * 3 / 4;
-		at = v.y + v.h - 24;	/* its lower corners can't be seen */
-		bde_round(bde(im), -6, at, w + 6, 30, corner(6), l->paper, l->paper);
-		bde_outline(bde(im), -6, at, w + 6, 30, corner(6), 1, l->line);
-		label(im, 8, at + 17, w - 16, over, &small_style, l->ink);
-	}
+	over_text = ui.hot == HOT_PAGE ? tab_under(t)->over : NULL;
+	lay(im, LAY_OVER, over_text != NULL, over_text != NULL ? over_place() :
+	    v, 0, draw_over);
 }
 
 /* ---- The card about signing in ---- */
@@ -603,7 +677,7 @@ card_place(void)
 	struct area v = view();
 	int w = CARD_W < v.w - 40 ? CARD_W : v.w - 40;
 
-	return (struct area){ v.w - w - 22, v.y + 10, w, card.kind ==
+	return (struct area){ v.w - w - 22, v.y + 10 + ui.rise, w, card.kind ==
 	    CARD_FILL ? 40 + card.n * CARD_ROW + 6 : card.kind == CARD_PRINT ?
 	    40 + 4 * CARD_ROW + 10 : 100 };
 }
@@ -737,12 +811,10 @@ draw(struct image *im)
 	ui.w = im->w;
 	ui.h = im->h;
 	draw_page(im);
-	if (card_seen())
-		draw_card(im);
+	lay(im, LAY_CARD, card_seen(), card_place(), -8, draw_card);
 	strip_draw(im);
 	draw_bar(im);
-	if (ui.find_open)
-		draw_find(im);
+	draw_find(im);
 	offer_draw(im);
 	panel_draw(im);
 }
@@ -758,6 +830,7 @@ draw_some(struct image *im)
 	    tabs.part[3], i;
 
 	if (front == NULL || panel_over() || offer_open() || card_seen() ||
+	    ease_goes(EASE_FIND) ||
 	    note() != NULL || tab_under(t)->over != NULL || t->front_w > v.w
 	    || t->front_h > v.h || v.x + v.w > im->w || v.y + v.h > im->h ||
 	    ui.w != im->w || ui.h != im->h)
@@ -1214,6 +1287,7 @@ mark(void)
 		notice(why);
 		free(why);
 	}
+	ease_start(EASE_STAR, 260);
 	ui.draw = true;
 }
 
@@ -1262,6 +1336,8 @@ down_news(const struct down *d)
 	    d->is == DOWN_THERE ? xprintf("Saved in Downloads: %s", d->name) :
 	    d->is == DOWN_FAILED ? xprintf("%s: %s", d->name, d->why) : NULL;
 
+	if (d->is == DOWN_COMES)
+		ease_start(EASE_DOWNS, 400);
 	if (text != NULL && !ui.focused && d->is != DOWN_COMES)
 		bde_notice(ui.b, text);
 	if (text != NULL && panel_shown() != PANEL_DOWNS)
@@ -2058,6 +2134,8 @@ press(const struct bde_event *e)
 			card_use(hot - HOT_CARD - 1);
 		return;
 	}
+	if (hot > HOT_NONE && hot < HOT_FIELD)
+		ease_start(EASE_PRESS + hot, 170);
 	if (hot != HOT_FIELD && ui.in_bar)
 		bar_focus(false);
 	if (hot != HOT_FIND_FIELD && ui.in_find) {
@@ -2098,6 +2176,7 @@ press(const struct bde_event *e)
 		main_menu();
 		break;
 	case HOT_PLUS:
+		ease_start(EASE_PRESS + hot, 170);
 		command(CMD_NEW_TAB);
 		break;
 	case HOT_NOTE:
@@ -2432,6 +2511,7 @@ run(const char *url)
 		when = sooner(when, strip_work(now));
 		when = sooner(when, ahead_work(now));
 		when = sooner(when, panel_work(now));
+		when = sooner(when, ease_work(now));
 		if (typing(&w) != NULL && ui.focused)
 			when = sooner(when, ui.blink + ((now - ui.blink) /
 			    BLINK + 1) * BLINK);

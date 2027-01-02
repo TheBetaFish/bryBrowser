@@ -47,7 +47,8 @@ static const char own_css[] = "<!doctype html><meta name=color-scheme "
     "content='light dark'><style>"
     ":root{--line:light-dark(#d8dbe0,#3c3c42);--soft:light-dark(#666,#aaa);"
     "--card:light-dark(#fff,#2a2a2e)}"
-    "body{max-width:760px;margin:0 auto;padding:40px 24px;line-height:1.5;"
+    "body{font-family:system-ui,sans-serif;max-width:760px;margin:0 auto;"
+    "padding:40px 24px;line-height:1.5;"
     "background:light-dark(#f3f5f8,#1c1c1e)}"
     "h1{font-size:28px;margin:0 0 20px}h2{font-size:16px;margin:28px 0 10px;"
     "color:var(--soft)}"
@@ -75,6 +76,11 @@ static const char own_css[] = "<!doctype html><meta name=color-scheme "
     ".tools{display:flex;gap:18px;align-items:center;margin:0 0 20px}"
     "label{display:block;margin:10px 0}label input{margin-right:8px}"
     ".plain{display:block}time{font-variant-numeric:tabular-nums}"
+    ".grid a:first-child{transition:transform .15s,border-color .15s}"
+    ".grid a:first-child:hover{transform:translateY(-2px);border-color:"
+    "light-dark(#a9b4c6,#64646c)}button{transition:filter .15s}button:hover{"
+    "filter:brightness(1.06)}"
+    "@media(prefers-reduced-motion:reduce){*{transition:none!important}}"
     "kbd{border:1px solid var(--line);border-radius:4px;padding:1px 6px;"
     "background:var(--card)}</style>";
 
@@ -531,6 +537,7 @@ settings_page(struct buf *b, const char *url)
 		{ "tabs", &settings.fresh, true },
 		{ "glide", &settings.jumps, true },
 		{ "letters", &settings.own_letters, true },
+		{ "motion", &settings.still, true },
 	};
 	bool done = false;
 	char *v;
@@ -582,6 +589,9 @@ settings_page(struct buf *b, const char *url)
 	    "the browser is closed.");
 	put_switch(b, "glide", !settings.jumps, "Scroll smoothly",
 	    "Pages glide instead of jumping.");
+	put_switch(b, "motion", !settings.still, "Small animations",
+	    "Menus, tabs and buttons come and go softly. Pages are told when "
+	    "you don't want that.");
 	put_switch(b, "letters", !settings.own_letters, "Use installed fonts",
 	    "Else all text is in the desktop's letters, unless a page brings "
 	    "its own.");

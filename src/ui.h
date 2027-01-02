@@ -71,6 +71,8 @@ extern struct ui {
 	char *last_name, *last_origin;	/* typed on a page before the one for
 					 * the password */
 	bool paste_go;			/* what's pasted is where to go */
+	int rise;			/* what's being drawn is still so much
+					 * lower than where it will be */
 	bool quit;
 } ui;
 
@@ -88,6 +90,9 @@ void label(struct image *im, int x, int y, int w, const char *s,
     const struct style *st, uint32_t color);
 void icon(struct image *im, int x, int y, int size, const char *path,
     uint32_t color);
+/* The same, larger and turned around its middle */
+void icon_turned(struct image *im, int x, int y, int size, const char *path,
+    uint32_t color, float by, float turn);
 int corner(int r);		/* no rounder than what's on the desktop */
 struct area view(void);		/* where the page is */
 struct area field(void);	/* where the address field is */
@@ -100,6 +105,35 @@ const char *strip_scheme(const char *url);
 /* A box that lies over the page */
 void box(struct image *im, struct area a);
 void tab_visit(const char *url);	/* in the tab that's shown */
+
+/* ---- ease.c: what comes and goes ---- */
+/* These are for the places that the mouse can be over (enum hot), and: */
+enum {
+	EASE_TOP = 10000,		/* in the bar */
+	EASE_BUSY = EASE_TOP, EASE_FIELD, EASE_STAR, EASE_DOWNS, EASE_TURN,
+	EASE_PRESS = EASE_TOP + 100,	/* and the button */
+	EASE_OVER = 20000,
+	EASE_FIND = EASE_OVER, EASE_SWITCH,
+	EASE_LAY = EASE_OVER + 100,
+	EASE_TAB = 1 << 20,		/* four for each tab */
+};
+/* How much of it is there, from 0 to 1, and it goes on to be on or off. The
+ * way there takes so many milliseconds. */
+float ease(int id, bool on, int ms);
+void ease_set(int id, bool on);		/* at once */
+void ease_start(int id, int ms);	/* up and down again, once: */
+float ease_wave(int id);
+bool ease_goes(int id);			/* it isn't there yet */
+int64_t ease_work(int64_t now);		/* like strip_work() */
+uint32_t fade(uint32_t color, float part);	/* less of it */
+uint32_t mix(uint32_t a, uint32_t b, float part);
+
+enum lay_id { LAY_OVER, LAY_CARD, LAY_OFFER, LAY_PANEL, LAY_TIP, LAYS };
+/* Draw something that lies over the page, as far as it's there. It comes from
+ * so far below. What paints it adds ui.rise to where it is. */
+void lay(struct image *im, enum lay_id id, bool shown, struct area a, int rise,
+    void (*paint)(struct image *im));
+bool lay_any(void);
 
 /* ---- strip.c: the tabs ---- */
 void strip_draw(struct image *im);

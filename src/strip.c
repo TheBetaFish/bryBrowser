@@ -10,7 +10,11 @@
 #include "recall.h"
 #include "speaker.h"
 
-enum { WIDE = 230, NARROW = 44, START = 6, END = 40, WORD = 66 };
+enum {
+	WIDE = 230, NARROW = 44, START = 6, END = 40, WORD = 66,
+	SEEN = 64, GHOSTS = 6, GHOST_MS = 140,
+};
+enum { TAB_HOT, TAB_ON, TAB_SHUT, TAB_PARTS = 4 };
 
 static struct {
 	int keep_w;		/* while the mouse closes one after the other */
@@ -22,6 +26,11 @@ static struct {
 	int64_t then;
 	int was_w;		/* the window's width */
 	bool spins;
+	float end;		/* where the button for a new one is */
+	/* Where they were. One that's gone stays as a ghost for a moment. */
+	struct seen { int id; float x, w; int64_t gone; } seen[SEEN],
+	    ghost[GHOSTS];
+	int nseen, nghosts;
 } s;
 
 static int
@@ -67,14 +76,39 @@ index_of(int id)
 	return -1;
 }
 
+static bool
+ghosts_work(int64_t now, bool none)
+{
+	int i, n = 0;
+
+	for (i = 0; i < s.nghosts; i++)
+		if (now - s.ghost[i].gone < GHOST_MS && !none)
+			s.ghost[n++] = s.ghost[i];
+	if (n != s.nghosts)
+		ui.top = true;
+	s.nghosts = n;
+	for (i = 0; i < s.nseen; i++)
+		if (index_of(s.seen[i].id) < 0 && s.nghosts < GHOSTS && !none) {
+			s.ghost[s.nghosts] = s.seen[i];
+			s.ghost[s.nghosts++].gone = now;
+		}
+	s.nseen = tabs.n < SEEN ? tabs.n : SEEN;
+	for (i = 0; i < s.nseen; i++)
+		s.seen[i] = (struct seen){ tabs.tab[i]->id, tabs.tab[i]->sx,
+		    tabs.tab[i]->sw, 0 };
+	return s.nghosts > 0;
+}
+
 int64_t
 strip_work(int64_t now)
 {
 	float by = 1 - expf(-(float)(now - s.then) / 45);
 	int w = wide(), i, all = tabs.n * w, left;
-	bool snap = s.was_w != ui.w || s.then == 0, moves = false, spins =
-	    false, ears = false;
+	bool snap = s.was_w != ui.w || s.then == 0 || settings.still, moves,
+	    spins = false, ears = false;
+	float end;
 
+	moves = ghosts_work(now, snap);
 	s.then = now;
 	s.was_w = ui.w;
 	/* The one that's shown has to be seen. */
@@ -119,6 +153,14 @@ strip_work(int64_t now)
 		ears = ears || t->loud;
 		if (was != t->loud)
 			ui.top = true;
+	}
+	end = (float)(START + tabs.n * w - s.from);
+	if (snap || fabsf(s.end - end) < 0.6f) {
+		ui.top = ui.top || s.end != end;
+		s.end = end;
+	} else {
+		s.end += (end - s.end) * by;
+		moves = true;
 	}
 	if (spins || s.spins || moves)
 		ui.top = true;
@@ -183,21 +225,27 @@ draw_one(struct image *im, int i, const struct bde_look *l)
 	    (on && w > 60), small = w < 60;
 	const char *title = tab_title(t);
 	struct image part = *im;
+	int id = EASE_TAB + t->id * TAB_PARTS;
+	float is = ease(id + TAB_ON, on, 110), over = ease(id + TAB_HOT, hot,
+	    90);
+	uint32_t back = fade(l->panel_top, is), ink = mix(l->soft, l->ink, is);
 
 	if (x + w <= 0 || x >= im->w || w < 12)
 		return;
 	if (x + w < part.w)
 		part.w = x + w;
-	if (on) {
-		bde_round(bde(&part), x, 5, w - 2, TABS_H + 6, corner(8),
-		    l->panel_top, l->panel_top);
+	if (is < 1 && over > 0)
+		bde_round(bde(&part), x + 1, 6, w - 4, TABS_H - 10, corner(7),
+		    fade(l->hover, over * (1 - is)), fade(l->hover, over * (1 -
+		    is)));
+	if (is > 0) {
+		bde_round(bde(&part), x, 5, w - 2, TABS_H + 6, corner(8), back,
+		    back);
 		/* Each tab of a lot of them still has a line at its side. */
 		bde_outline(bde(&part), x, 5, w - 2, TABS_H + 6, corner(8), 1,
-		    l->line);
-	} else if (hot)
-		bde_round(bde(&part), x + 1, 6, w - 4, TABS_H - 10, corner(7),
-		    l->hover, l->hover);
-	else if (i + 1 != tabs.cur && ui.hot != HOT_TAB + i + 1)
+		    fade(l->line, is));
+	}
+	if (!on && !hot && i + 1 != tabs.cur && ui.hot != HOT_TAB + i + 1)
 		bde_fill(bde(&part), x + w - 2, 12, 1, 14, l->line);
 	if (small)
 		at = x + (w - 2 - 16) / 2;
@@ -218,7 +266,7 @@ draw_one(struct image *im, int i, const struct bde_look *l)
 		    "about:") || starts(u, "view-source:") ?
 		    "M6 3H14L19 8V21H6ZM14 3V8H19" : "M12 3A9 9 0 1 0 12 21"
 		    "A9 9 0 1 0 12 3M3 12H21M12 3C7 8 7 16 12 21C17 16 17 8 12 "
-		    "3", on ? l->ink : l->soft);
+		    "3", ink);
 	}
 	right = x + w - 12 - (shut ? 18 : 0);
 	if ((t->loud || t->muted) && !small) {
@@ -239,14 +287,18 @@ draw_one(struct image *im, int i, const struct bde_look *l)
 		title = "New tab";
 	if (!small)
 		label(&part, at + 23, 24, right - at - 23, title, &small_style,
-		    on ? l->ink : l->soft);
+		    ink);
 	if (shut) {
 		int sx = small ? x + (w - 2 - 18) / 2 : x + w - 27;
 
-		if (ui.hot == HOT_SHUT + i)
+		over = ease(id + TAB_SHUT, ui.hot == HOT_SHUT + i, 80);
+		back = fade(l->line, over);
+		if (over > 0)
 			bde_round(bde(&part), sx, y - 1, 18, 18, corner(5),
-			    l->line, l->line);
-		icon(&part, sx + 3, y + 2, 12, "M5 5L19 19M19 5L5 19", l->ink);
+			    back, back);
+		icon_turned(&part, sx + 3, y + 2, 12, "M5 5L19 19M19 5L5 19",
+		    fade(l->ink, fmaxf(is, ease(id + TAB_HOT, hot, 90))), 1 +
+		    0.12f * over, 0);
 	}
 }
 
@@ -256,6 +308,7 @@ strip_draw(struct image *im)
 	struct bde_look mine = ui.look;
 	const struct bde_look *l = &mine;
 	int held = s.pulled ? index_of(s.id) : -1, i, end;
+	float over;
 	struct image part = *im;
 
 	/* A private window can't be mistaken for another. */
@@ -271,6 +324,16 @@ strip_draw(struct image *im)
 	    l->panel_bottom);
 	if (START + room() < part.w)
 		part.w = START + room();
+	for (i = 0; i < s.nghosts; i++) {
+		const struct seen *g = &s.ghost[i];
+		float left = 1 - (float)(now_ms() - g->gone) / GHOST_MS;
+		uint32_t c = fade(l->panel_top, fmaxf(left, 0) * 0.8f);
+		int in = (int)((1 - fmaxf(left, 0)) * 5);
+
+		if (left > 0 && g->w > 20)
+			bde_round(bde(&part), (int)g->x + in, 5 + in, (int)g->w
+			    - 2 - 2 * in, TABS_H + 6, corner(8), c, c);
+	}
 	for (i = 0; i < tabs.n; i++)
 		if (i != tabs.cur && i != held)
 			draw_one(&part, i, l);
@@ -278,16 +341,15 @@ strip_draw(struct image *im)
 		draw_one(&part, tabs.cur, l);
 	if (held >= 0)
 		draw_one(&part, held, l);
-	end = tabs.n > 0 ? (int)lroundf(tabs.tab[tabs.n - 1]->sx +
-	    tabs.tab[tabs.n - 1]->sw) : START;
-	if (held == tabs.n - 1 && tabs.n > 1)
-		end = START + tabs.n * wide() - s.from;
+	end = (int)lroundf(s.end);
 	if (end > START + room())
 		end = START + room();
-	if (ui.hot == HOT_PLUS)
-		bde_round(bde(im), end + 3, 6, 26, 26, corner(6), l->hover,
-		    l->hover);
-	icon(im, end + 8, 11, 16, "M12 4V20M4 12H20", l->ink);
+	over = ease(HOT_PLUS, ui.hot == HOT_PLUS, 90);
+	if (over > 0)
+		bde_round(bde(im), end + 3, 6, 26, 26, corner(6), fade(l->hover,
+		    over), fade(l->hover, over));
+	icon_turned(im, end + 8, 11, 16, "M12 4V20M4 12H20", l->ink, 1 - 0.2f *
+	    ease_wave(EASE_PRESS + HOT_PLUS), 0);
 	if (settings.private)
 		label(im, ui.w - 62, 24, 60, "Private", &small_style, l->soft);
 }

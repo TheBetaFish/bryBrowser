@@ -20,6 +20,7 @@ extern struct settings {
 	bool fresh;			/* don't open the last tabs again */
 	bool jumps;			/* pages don't glide when scrolled */
 	bool own_letters;		/* not those that are installed */
+	bool still;			/* nothing in the window moves softly */
 	int search;			/* which of searches */
 	float zoom;
 	bool private;			/* nothing stays: it's all forgotten

@@ -31,13 +31,6 @@ toast(const char *text)
 	ui.draw = true;
 }
 
-void
-panel_show(enum panel which)
-{
-	shown = which;
-	ui.draw = true;
-}
-
 enum panel
 panel_shown(void)
 {
@@ -47,7 +40,7 @@ panel_shown(void)
 bool
 panel_over(void)
 {
-	return shown != PANEL_NONE || news != NULL || tip_there;
+	return shown != PANEL_NONE || news != NULL || tip_there || lay_any();
 }
 
 /* ---- Downloads ---- */
@@ -86,6 +79,17 @@ site_lines(void)
 	return 3;
 }
 
+void
+panel_show(enum panel which)
+{
+	int i;
+
+	shown = which;
+	for (i = 0; i < COUNT(site_line) && which == PANEL_SITE; i++)
+		ease_set(EASE_SWITCH + i, i < site_lines() && site_line[i].on);
+	ui.draw = true;
+}
+
 static struct area
 place(void)
 {
@@ -94,10 +98,22 @@ place(void)
 
 	w = w < v.w - 16 ? w : v.w - 16;
 	if (shown == PANEL_SITE)
-		return (struct area){ f.x, f.y + f.h + 4, w, 86 + (site_lines()
-		    > 0 ? site_lines() * LINE_H + 10 : 0) };
-	return (struct area){ v.w - w - 8, f.y + f.h + 4, w, 44 + (ndowns > 0 ?
-	    downs_seen() * DOWN_H + 6 : 40) };
+		return (struct area){ f.x, f.y + f.h + 4 + ui.rise, w, 86 +
+		    (site_lines() > 0 ? site_lines() * LINE_H + 10 : 0) };
+	return (struct area){ v.w - w - 8, f.y + f.h + 4 + ui.rise, w, 44 +
+	    (ndowns > 0 ? downs_seen() * DOWN_H + 6 : 40) };
+}
+
+/* The row that the mouse is over */
+static void
+row_glow(struct image *im, struct area a, int y, int h, int i)
+{
+	uint32_t back = fade(ui.look.hover, ease(HOT_PANEL + 1 + i, ui.hot ==
+	    HOT_PANEL + 1 + i, 80));
+
+	if (back >> 24 != 0)
+		bde_round(bde(im), a.x + 5, y, a.w - 10, h, corner(6), back,
+		    back);
 }
 
 static void
@@ -132,17 +148,17 @@ site_draw(struct image *im, struct area a)
 	    "here.", &small_style, l->soft);
 	for (i = 0; i < site_lines(); i++) {
 		int y = a.y + 86 + i * LINE_H, x = a.x + a.w - 52;
+		float on;
 
-		if (ui.hot == HOT_PANEL + 1 + i)
-			bde_round(bde(im), a.x + 5, y, a.w - 10, LINE_H,
-			    corner(6), l->hover, l->hover);
+		row_glow(im, a, y, LINE_H, i);
 		label(im, a.x + 16, y + 22, a.w - 80, site_line[i].text,
 		    &bar_style, l->ink);
 		if (!site_line[i].turns)
 			continue;
-		bde_round(bde(im), x, y + 8, 34, 18, 9, site_line[i].on ?
-		    l->accent : l->line, site_line[i].on ? l->accent : l->line);
-		bde_round(bde(im), x + (site_line[i].on ? 18 : 2), y + 10, 14,
+		on = ease(EASE_SWITCH + i, site_line[i].on, 140);
+		bde_round(bde(im), x, y + 8, 34, 18, 9, mix(l->line, l->accent,
+		    on), mix(l->line, l->accent, on));
+		bde_round(bde(im), x + 2 + (int)lroundf(16 * on), y + 10, 14,
 		    14, 7, 0xffffffff, 0xffffffff);
 	}
 }
@@ -168,9 +184,7 @@ downs_draw(struct image *im, struct area a)
 		int y = a.y + 40 + i * DOWN_H, x = a.x + a.w - 38;
 		char say[200];
 
-		if (ui.hot == HOT_PANEL + 1 + i)
-			bde_round(bde(im), a.x + 5, y, a.w - 10, DOWN_H,
-			    corner(6), l->hover, l->hover);
+		row_glow(im, a, y, DOWN_H, i);
 		icon(im, a.x + 15, y + 15, 20, d->is == DOWN_FAILED || d->is ==
 		    DOWN_STOPPED ? "M12 3A9 9 0 1 0 12 21A9 9 0 1 0 12 3M12 "
 		    "7V13M12 16V17" : "M6 3H14L19 8V21H6ZM14 3V8H19", d->is ==
@@ -326,38 +340,54 @@ tip(int *x, int *y)
 	return tips[i].text;
 }
 
-static void
-tip_draw(struct image *im)
+static const char *
+tip_place(struct area *a)
 {
-	const struct bde_look *l = &ui.look;
 	int x, y, w;
 	const char *text = tip(&x, &y);
 
 	if (text == NULL)
-		return;
+		return NULL;
 	w = (int)font_width(text, (int)strlen(text), &small_style) + 20;
 	w = w > 420 ? 420 : w;
 	x = x + w > ui.w - 6 ? ui.w - 6 - w : x;
 	x = x < 6 ? 6 : x;
-	box(im, (struct area){ x, y, w, 27 });
-	label(im, x + 10, y + 18, w - 18, text, &small_style, l->ink);
+	*a = (struct area){ x, y + ui.rise, w, 27 };
+	return text;
+}
+
+static void
+tip_draw(struct image *im)
+{
+	struct area a;
+	const char *text = tip_place(&a);
+
+	box(im, a);
+	label(im, a.x + 10, a.y + 18, a.w - 18, text, &small_style,
+	    ui.look.ink);
 }
 
 /* ---- All of it ---- */
 
+static void
+shown_draw(struct image *im)
+{
+	struct area a = place();
+
+	box(im, a);
+	if (shown == PANEL_SITE)
+		site_draw(im, a);
+	else
+		downs_draw(im, a);
+}
+
 void
 panel_draw(struct image *im)
 {
-	struct area a = place(), v = view();
+	struct area a = { 0 }, v = view();
 	int w, y;
 
-	if (shown != PANEL_NONE) {
-		box(im, a);
-		if (shown == PANEL_SITE)
-			site_draw(im, a);
-		else
-			downs_draw(im, a);
-	}
+	lay(im, LAY_PANEL, shown != PANEL_NONE, place(), -8, shown_draw);
 	if (news != NULL) {
 		int64_t age = now_ms() - news_since, left = TOAST_MS - age;
 		float up = fminf((float)(age < left ? age : left) / FADE, 1);
@@ -370,8 +400,7 @@ panel_draw(struct image *im)
 		label(im, (v.w - w) / 2 + 16, y + 24, w - 32, news, &bar_style,
 		    0xffffffff);
 	}
-	if (tip_there)
-		tip_draw(im);
+	lay(im, LAY_TIP, tip_there && tip_place(&a) != NULL, a, -3, tip_draw);
 }
 
 int64_t

@@ -307,6 +307,7 @@ bool css_holders(struct doc *d);
 struct style *css_plain(const struct style *parent, struct arena *a,
     enum word display);
 extern bool css_scripts;		/* they run: for style sheets that ask */
+extern bool css_still;		/* the user doesn't want things to move */
 bool css_media(const char *query, const struct surround *around);
 /* The page wants light text on dark, and the user, too */
 bool css_dark(const struct doc *d);

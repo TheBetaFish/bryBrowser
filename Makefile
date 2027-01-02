@@ -42,7 +42,7 @@ HDRS	= src/base.h src/blend.h src/cert.h src/colors.h src/crypto.h src/css.h src
 all: bryBrowser
 
 # The window
-UI	= src/main.o src/strip.o src/offer.o src/panel.o
+UI	= src/main.o src/strip.o src/offer.o src/panel.o src/ease.o
 
 bryBrowser: src/bde.ok $(OBJS) $(UI) $(BDELIB)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $(UI) $(OBJS) $(LIBS)

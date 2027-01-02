@@ -1263,7 +1263,7 @@ ratio_of(const char *p, const char *end)
 }
 
 /* What's in one pair of brackets */
-bool css_scripts;
+bool css_scripts, css_still;
 static bool deep_in;
 
 /* The element that @container is about just now */
@@ -1416,7 +1416,8 @@ feature(const char *p, const char *end, const struct surround *a)
 	if (IS("pointer") || IS("any-pointer"))
 		return v == end || VALUE("fine");
 	if (IS("prefers-reduced-motion"))
-		return VALUE("no-preference");
+		return css_still ? v == end || VALUE("reduce") :
+		    VALUE("no-preference");
 	if (IS("scripting"))
 		return css_scripts ? v == end || VALUE("enabled") :
 		    VALUE("none");

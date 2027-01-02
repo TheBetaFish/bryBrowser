@@ -2493,6 +2493,7 @@ hear(struct msg *m)
 		about.compat = get_int(r) != 0;
 		about.no_ads = get_int(r) != 0;
 		about.jumps = get_int(r) != 0;
+		css_still = get_int(r) != 0;
 		p->need_style = p->need_all = p->lit = p->doc !=
 		    NULL;
 		break;

@@ -924,6 +924,7 @@ settings_load(void)
 		settings.zoom = i >= 30 && i <= 400 ? (float)i / 100 : 1;
 		settings.jumps = strstr(all, "scrolling jumps\n") != NULL;
 		settings.own_letters = strstr(all, "letters own\n") != NULL;
+		settings.still = strstr(all, "motion off\n") != NULL;
 		settings.no_scripts = strstr(all, "scripts off\n") != NULL;
 		settings.backs = strstr(all, "backgrounds on\n") != NULL;
 		if (strstr(all, "paper ") != NULL)
@@ -948,7 +949,8 @@ settings_save(void)
 	    "letter" : "a4", settings.backs ? "on" : "off");
 	buf_printf(&b, "scripts %s\ntabs %s\n", settings.no_scripts ? "off" :
 	    "on", settings.fresh ? "new" : "last");
-	buf_printf(&b, "letters %s\n", settings.own_letters ? "own" : "all");
+	buf_printf(&b, "letters %s\nmotion %s\n", settings.own_letters ? "own" :
+	    "all", settings.still ? "off" : "on");
 	buf_printf(&b, "search %s\nscrolling %s\nzoom %d\n",
 	    searches[settings.search].name, settings.jumps ? "jumps" :
 	    "glides", (int)(settings.zoom * 100 + 0.5f));

@@ -216,11 +216,12 @@ place(void)
 {
 	struct area f = field();
 
-	return (struct area){ f.x, f.y + f.h + 4, f.w, nrows * ROW_H + 10 };
+	return (struct area){ f.x, f.y + f.h + 4 + ui.rise, f.w, nrows * ROW_H +
+	    10 };
 }
 
-void
-offer_draw(struct image *im)
+static void
+rows_draw(struct image *im)
 {
 	static const char *const sign[] = {
 		"M12 3A9 9 0 1 0 12 21A9 9 0 1 0 12 3M3 12H21M12 3C7 8 7 16 12 "
@@ -236,8 +237,6 @@ offer_draw(struct image *im)
 	char ask[60];
 	int i;
 
-	if (nrows == 0)
-		return;
 	snprintf(ask, sizeof(ask), "Search with %s", searches[
 	    settings.search].name);
 	box(im, a);
@@ -272,6 +271,12 @@ offer_draw(struct image *im)
 			label(im, x + k + 12, y + 22, w - k - 12, more,
 			    &small_style, l->soft);
 	}
+}
+
+void
+offer_draw(struct image *im)
+{
+	lay(im, LAY_OFFER, nrows > 0, place(), -6, rows_draw);
 }
 
 int
