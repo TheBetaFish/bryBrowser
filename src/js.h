@@ -419,7 +419,7 @@ struct js {
 	bool collecting;
 	void (*mark)(js *J);		/* what the page keeps */
 
-	uint64_t *atoms;		/* see ATOM_IS(); 0: none, 1: it's gone */
+	uint64_t *atoms;		/* see ATOM_IS(); 0: none, 1: gone */
 	uint32_t natoms, atoms_size;
 	jsv names[N_COUNT], syms[S_COUNT];
 	jsv letters[256];		/* strings of one unit */
@@ -434,13 +434,14 @@ struct js {
 	uint32_t age;			/* goes up when a prototype changes */
 	/* Ways that were found for any place in the scripts: some see objects
 	 * of many shapes. Holder: see struct js_cache. None: it isn't there */
+#define JS_WAYS 14
 	struct js_way {
 		struct js_shape *shape;
 		jsv key;
 		struct js_obj *holder;
 		uint32_t slot, age;
-		bool none;
-	} ways[8192];
+		bool none, getter;
+	} ways[1 << JS_WAYS];
 
 	struct js_obj *global;
 	struct js_obj *lexical;		/* let and const outside functions */

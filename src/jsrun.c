@@ -1620,8 +1620,8 @@ js_def(js *J, struct js_obj *o, jsv key, jsv v, uint32_t flags)
 static inline struct js_way *
 way_of(js *J, const struct js_obj *o, jsv key)
 {
-	return &J->ways[((uintptr_t)o->shape / 32 ^ key / 16 ^ key / 8192) %
-	    COUNT(J->ways)];
+	return &J->ways[(((uintptr_t)o->shape >> 4) * 0x9e3779b97f4a7c15u +
+	    (key >> 4)) * 0xff51afd7ed558ccdu >> (64 - JS_WAYS)];
 }
 
 static inline bool
@@ -2726,10 +2726,12 @@ get_slow(js *J, struct js_obj *o, jsv key, jsv self, struct js_cache *c)
 		c->holder = w->holder;
 		c->slot = w->slot;
 		c->age = J->age;
-		c->flags = 0;
-		c->own = w->holder == NULL ? o->shape : NULL;
-		c->from = w->holder != NULL ? o->shape : NULL;
-		return (w->holder != NULL ? w->holder : o)->slot[w->slot];
+		c->flags = w->getter ? PG : 0;
+		c->own = w->holder == NULL && !w->getter ? o->shape : NULL;
+		c->from = w->holder != NULL && !w->getter ? o->shape : NULL;
+		if (!w->getter)
+			return (w->holder != NULL ? w->holder : o)->slot[w->
+			    slot];
 	}
 	if (c->shape == o->shape && c->flags == PG && (c->holder == NULL ||
 	    c->age == J->age)) {
@@ -2763,9 +2765,8 @@ get_slow(js *J, struct js_obj *o, jsv key, jsv self, struct js_cache *c)
 			c->from = p != o && c->flags == 0 ? o->shape : NULL;
 			if (p != o)
 				p->c.flags |= OBJ_IS_PROTO;
-			if (c->flags == 0)
-				*w = (struct js_way){ o->shape, key, c->holder,
-				    c->slot, c->age, false };
+			*w = (struct js_way){ o->shape, key, c->holder, c->
+			    slot, c->age, false, c->flags != 0 };
 		}
 		if (js_flags(p, slot) & PG) {
 			jsv f = ((struct js_pair *)js_ptr(p->slot[slot]))->
@@ -2779,7 +2780,8 @@ get_slow(js *J, struct js_obj *o, jsv key, jsv self, struct js_cache *c)
 	if (!o->shape->c.more) {
 		for (p = o->shape->proto; p != NULL; p = p->shape->proto)
 			p->c.flags |= OBJ_IS_PROTO;
-		*w = (struct js_way){ o->shape, key, NULL, 0, J->age, true };
+		*w = (struct js_way){ o->shape, key, NULL, 0, J->age, true,
+		    false };
 	}
 	return JS_UNDEF;
 }

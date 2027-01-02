@@ -613,7 +613,8 @@ kids_sweep(struct js_shape *s)
 }
 
 /* Atoms are found by their hash, and a part of that is in the table, too: most
- * of those that are in the way needn't even be looked at. Pointers have only 48 bits. */
+ * of those that are in the way needn't even be looked at. Pointers have only 48
+ * bits. */
 #define ATOM_AT(a) ((struct js_str *)(uintptr_t)((a) & 0xffffffffffffu))
 #define ATOM_IS(a, hash) ((a) >> 48 == (hash) >> 16)
 

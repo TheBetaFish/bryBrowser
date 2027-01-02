@@ -213,6 +213,21 @@ unit(struct units *u, uint32_t c)
 	u->p[u->n++] = (uint16_t)c;
 }
 
+/* All that's simple up to q. */
+static void
+units_run(struct units *u, const char *p, const char *q)
+{
+	size_t n = (size_t)(q - p), i;
+
+	if (u->n + n + 2 > u->room) {
+		u->room = (u->n + n) * 2 + 64;
+		u->p = xrealloc(u->p, u->room * 2);
+	}
+	for (i = 0; i < n; i++)
+		u->p[u->n + i] = (uint8_t)p[i];
+	u->n += n;
+}
+
 /* One character of text, maybe with a \. False if that's broken. */
 static bool
 text_char(struct parse *p, struct units *u, bool template)
@@ -308,6 +323,11 @@ string(struct parse *p, char quote)
 		return;
 	}
 	for (;;) {
+		for (q = p->p; q < p->end && *q != quote && *q != '\\' &&
+		    *q != '\n' && *q != '\r' && !(*q & 0x80); q++)
+			;
+		units_run(&u, p->p, q);
+		p->p = q;
 		if (p->p >= p->end || *p->p == '\n' || *p->p == '\r') {
 			free(u.p);
 			fail(p, p->tok.from, "Invalid or unexpected token");
@@ -335,8 +355,14 @@ template(struct parse *p)
 	p->tok.type = T_TEMPL;
 	p->tok.from = (uint32_t)(p->p - p->text) - 1;
 	for (;;) {
-		const char *from = p->p;
+		const char *from;
 
+		for (q = p->p; q < p->end && *q != '`' && *q != '$' && *q !=
+		    '\\' && *q != '\r' && !(*q & 0x80); q++)
+			;
+		units_run(&u, p->p, q);
+		units_run(&raw, p->p, q);
+		from = p->p = q;
 		if (p->p >= p->end) {
 			free(u.p);
 			free(raw.p);

@@ -5326,6 +5326,13 @@ reach_make(struct kept *k, struct sheet *const *sheets, int n)
 	k->told = told_new();
 }
 
+/* Is most of it from before, so that it's time to start again? */
+static bool
+mostly_old(const struct kept *k)
+{
+	return k->a.total > k->size * 4 + (8 << 20);
+}
+
 /* Is there anything that all styles depend on, and that's different now? */
 static bool
 all_new(struct kept *k, const struct doc *d, struct sheet *const *sheets,
@@ -5340,8 +5347,8 @@ all_new(struct kept *k, const struct doc *d, struct sheet *const *sheets,
 	    k->around.height != around->height || k->around.zoom !=
 	    around->zoom || k->around.dark != around->dark ||
 	    k->around.print != around->print || k->d != d ||
-	    k->dark != dark || strcmp(k->base, d->base) != 0 || k->a.total >
-	    k->size * 3 + (1 << 20);
+	    k->dark != dark || strcmp(k->base, d->base) != 0 ||
+	    mostly_old(k);
 	/* There may be new ones between the others, as long as those are still
 	 * there: styles have parts of them. */
 	for (i = 0; i < n; i++)
@@ -5853,8 +5860,8 @@ css_style(struct doc *d, struct sheet *const *sheets,
 	struct node **marks = NULL;
 
 	if (!all && (*keep == NULL || (*keep)->reach == NULL || (*keep)->d !=
-	    d || (*keep)->turn != typecase_turn() || (*keep)->a.total >
-	    (*keep)->size * 3 + (1 << 20)))
+	    d || (*keep)->turn != typecase_turn() || mostly_old(
+	    *keep)))
 		return false;
 	first_make();
 	first_style.font_size = 16 * around->zoom;
