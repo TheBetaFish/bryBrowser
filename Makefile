@@ -99,8 +99,9 @@ tests/try: tests/crypto.c src/hash.o src/cipher.o src/public.o
 	$(CC) $(FLAGS) -o $@ tests/crypto.c src/hash.o src/cipher.o \
 	    src/public.o
 
-tests/js: tests/js.c $(JS) src/base.o
-	$(CC) $(FLAGS) -Isrc -o $@ tests/js.c $(JS) src/base.o -lm
+tests/js: tests/js.c $(JS) src/base.o src/crew.o
+	$(CC) $(FLAGS) -Isrc -o $@ tests/js.c $(JS) src/base.o src/crew.o -lm \
+	    -lpthread
 
 tests/lock: tests/lock.c src/crew.o src/cell.o src/trace.o src/wire.o src/keeper.o src/hands.o src/fence.o src/base.o src/url.o
 	$(CC) $(FLAGS) -o $@ tests/lock.c src/crew.o src/cell.o src/trace.o src/wire.o src/keeper.o src/hands.o src/fence.o \

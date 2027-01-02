@@ -9,6 +9,7 @@
 #include <stdlib.h>
 #include <unistd.h>
 
+#include "crew.h"
 #include "jsint.h"
 
 static bool bad, quiet;
@@ -187,11 +188,13 @@ finish(js *J)
 int
 main(int argc, char **argv)
 {
-	js *J = js_new((size_t)1 << 30);
+	js *J;
 	bool module = false, strict = false;
 	int c, seconds = 0, when = JS_FAST_WHEN;
 	struct js_obj *o;
 
+	crew_look();
+	J = js_new((size_t)1 << 30);
 	while ((c = getopt(argc, argv, "msut:f:")) != -1)
 		switch (c) {
 		case 'm': module = true; break;

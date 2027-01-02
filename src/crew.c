@@ -113,6 +113,12 @@ crew_free(struct crew *c)
 	free(c);
 }
 
+int
+crew_size(const struct crew *c)
+{
+	return c != NULL ? c->workers + 1 : 1;
+}
+
 void
 crew_do(struct crew *c, void (*f)(void *arg, int i, int who), void *arg, int n)
 {

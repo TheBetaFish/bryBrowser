@@ -400,6 +400,10 @@ enum proto {
 struct js {
 	/* Memory */
 	struct heap_block *blocks[17];
+	struct heap_block *unswept[17];	/* see js_collect() */
+	size_t nunswept, nfull;		/* so many: nfull are in both */
+	struct js_shape **parents;	/* of others, while it collects */
+	size_t nparents, parents_room;
 	struct cell *fresh[17], *fresh_end[17];	/* never used yet */
 	struct heap_block *empty;	/* for any size */
 	char *region, *region_end;	/* of what becomes blocks */
@@ -413,6 +417,7 @@ struct js {
 	size_t used, limit, most;	/* bytes; when to collect; the end */
 	struct cell **gray;
 	size_t ngray, gray_room;
+	struct markers *markers;	/* threads that help with that */
 	const char *c_stack;		/* where C's stack begins */
 	size_t c_most;
 	struct js_map *weak;

@@ -3,11 +3,14 @@
  * uses it, text, and objects whose properties are described by shapes that
  * similar objects share. */
 #include <errno.h>
+#include <limits.h>
+#include <pthread.h>
 #include <stdlib.h>
 #include <sys/mman.h>
 #include <sys/resource.h>
 #include <unistd.h>
 
+#include "crew.h"
 #include "jsint.h"
 
 #define KNUTH 2654435769u
@@ -126,8 +129,33 @@ block_add(js *J, int which)
 	b->count = (uint32_t)((BLOCK - sizeof(*b)) / b->size);
 	b->next = J->blocks[which];
 	J->blocks[which] = b;
+	J->nfull++;
 	J->fresh[which] = block_cell(b, 0);
 	J->fresh_end[which] = block_cell(b, b->count);
+}
+
+static void collect(js *J);
+static bool sweep_one(js *J, int k);
+static void sweep_all(js *J);
+
+/* There's none of this size left. */
+static void
+cells_more(js *J, int i)
+{
+	int k;
+
+	if (J->nunswept > 0) {
+		/* One of others, too, so that they don't stay forever */
+		for (k = 0; k < COUNT(sizes); k++)
+			if (k != i && sweep_one(J, k))
+				break;
+		/* There can be many without any that's dead. */
+		for (k = 0; k < 12 && J->free[i] == NULL; k++)
+			if (!sweep_one(J, i))
+				break;
+	}
+	if (J->free[i] == NULL)
+		block_add(J, i);
 }
 
 void *
@@ -140,14 +168,21 @@ js_cell(js *J, enum cell_kind kind, size_t size)
 
 #ifdef JS_STRESS		/* for tests: find what isn't held */
 	static unsigned stress;
-	if (++stress % JS_STRESS == 0)
-		js_collect(J);
+	if (++stress % JS_STRESS == 0) {
+		J->limit = J->nunswept > 0 ? J->limit : 0;
+		if (stress % 3 == 0)
+			js_collect(J);
+		else
+			collect(J);
+	}
 #endif
 	if (J->used > J->limit)
-		js_collect(J);
+		collect(J);
 	for (i = size <= 128 ? (int)((size + 15) / 16) - 1 : 8;
 	    sizes[i] < size; i++)
 		;
+	if (J->free[i] == NULL && J->fresh[i] == J->fresh_end[i])
+		cells_more(J, i);
 	c = J->free[i];
 	if (c != NULL) {
 		J->free[i] = *(struct cell **)(void *)(c + 1);
@@ -156,8 +191,6 @@ js_cell(js *J, enum cell_kind kind, size_t size)
 		    p += 2)
 			p[0] = p[1] = 0;
 	} else {
-		if (J->fresh[i] == J->fresh_end[i])
-			block_add(J, i);
 		c = J->fresh[i];
 		J->fresh[i] = (struct cell *)(void *)((char *)c + sizes[i]);
 	}
@@ -172,6 +205,8 @@ void *
 js_memory(js *J, void *p, size_t was, size_t size)
 {
 	if (size > was) {
+		if (J->used + (size - was) > J->most)
+			sweep_all(J);
 		if (J->used + (size - was) > J->most || size > (size_t)1 << 32)
 			js_out_of_memory(J);
 		p = realloc(p, size);
@@ -243,6 +278,22 @@ mark_values(js *J, const jsv *v, size_t n)
 		js_mark(J, v[i]);
 }
 
+/* The last one on the list of weak maps: next_weak of all that are on it isn't
+ * NULL, so nobody else adds them again. */
+static struct js_map weak_end;
+
+static void
+weak_add(js *J, struct js_map *m)
+{
+	struct js_map *none = NULL;
+
+	if (!__atomic_compare_exchange_n(&m->next_weak, &none, &weak_end,
+	    false, __ATOMIC_RELAXED, __ATOMIC_RELAXED))
+		return;
+	m->next_weak = J->weak;
+	J->weak = m;
+}
+
 static void
 mark_object(js *J, struct js_obj *o)
 {
@@ -284,8 +335,7 @@ mark_object(js *J, struct js_obj *o)
 		break;
 	}
 	case OBJ_WEAKMAP: case OBJ_WEAKSET: case OBJ_WEAKREF:
-		((struct js_map *)o)->next_weak = J->weak;
-		J->weak = (struct js_map *)o;
+		weak_add(J, (struct js_map *)o);
 		break;
 	case OBJ_ITER:
 		js_mark(J, ((struct js_iter *)o)->of);
@@ -359,6 +409,14 @@ mark_inside(js *J, struct cell *c)
 		js_mark_cell(J, s->t);
 		js_mark(J, s->kid_key);
 		/* Not those with one more: they go if nobody uses them. */
+		if (s->nkids == 0)
+			break;
+		if (J->nparents == J->parents_room) {
+			J->parents_room = J->parents_room * 2 + 256;
+			J->parents = xrealloc(J->parents, J->parents_room *
+			    sizeof(*J->parents));
+		}
+		J->parents[J->nparents++] = s;
 		break;
 	}
 	case CELL_TABLE: {
@@ -399,8 +457,20 @@ mark_inside(js *J, struct cell *c)
 	}
 }
 
-static void
-mark_all(js *J)
+/* Several threads can come to the same cell. It does no harm if two of them
+ * look into it. */
+static bool
+mark_it(struct cell *c)
+{
+	if (__atomic_load_n(&c->mark, __ATOMIC_RELAXED))
+		return false;
+	__atomic_store_n(&c->mark, 1, __ATOMIC_RELAXED);
+	return true;
+}
+
+/* Up to so many. False once there's nothing left. */
+static bool
+mark_some(js *J, size_t most)
 {
 	/* Those next in turn: their memory is on its way while others are
 	 * looked at. It's over once there have been none all around. */
@@ -409,21 +479,159 @@ mark_all(js *J)
 
 	/* The last one looked at may have brought more. */
 	while (none < COUNT(soon) || J->ngray > 0) {
+		if (most-- == 0) {
+			for (at = 0; at < COUNT(soon); at++)
+				js_mark_cell(J, soon[at]);
+			return true;
+		}
 		c = soon[at];
 		soon[at] = J->ngray > 0 ? J->gray[--J->ngray] : NULL;
 		if (soon[at] != NULL)
 			__builtin_prefetch(soon[at]);
 		none = soon[at] == NULL ? none + 1 : 0;
 		at = (at + 1) % COUNT(soon);
-		if (c == NULL || c->mark)
+		if (c == NULL || !mark_it(c))
 			continue;
-		c->mark = 1;
 		/* Short text has nothing inside. */
 		if (c->kind == CELL_BYTES || (c->kind == CELL_STR &&
 		    (c->flags & STR_ROPE) == 0))
 			continue;
 		mark_inside(J, c);
 	}
+	return false;
+}
+
+/* Many of them are for several threads, each of which has its own list, and
+ * gives half of it to those that have none. */
+enum { MARK_ALONE = 60000, MARK_TURN = 2000, MARK_FEW = 64 };
+
+struct markers {
+	struct crew *crew;
+	js *of[CREW_MOST];	/* only what js_mark() and so on look at */
+	pthread_mutex_t lock;
+	pthread_cond_t more;
+	struct cell **gray;
+	size_t ngray, room;
+	int n;
+	_Atomic int hungry;
+};
+
+static void
+gray_move(struct cell ***to, size_t *n, size_t *room, struct cell **from,
+    size_t more)
+{
+	if (*n + more > *room) {
+		*room = (*n + more) * 2;
+		*to = xrealloc(*to, *room * sizeof(**to));
+	}
+	if (more > 0)
+		memcpy(*to + *n, from, more * sizeof(**to));
+	*n += more;
+}
+
+static void
+marker(void *arg, int i, int who)
+{
+	struct markers *m = arg;
+	js *J = m->of[i];
+	size_t half;
+
+	(void)who;
+	for (;;) {
+		while (mark_some(J, MARK_TURN)) {
+			if (atomic_load(&m->hungry) == 0 || J->ngray <
+			    MARK_FEW)
+				continue;
+			/* The oldest: there's most behind them. */
+			half = J->ngray / 2;
+			pthread_mutex_lock(&m->lock);
+			gray_move(&m->gray, &m->ngray, &m->room, J->gray,
+			    half);
+			pthread_cond_broadcast(&m->more);
+			pthread_mutex_unlock(&m->lock);
+			J->ngray -= half;
+			memmove(J->gray, J->gray + half, J->ngray *
+			    sizeof(*J->gray));
+		}
+		pthread_mutex_lock(&m->lock);
+		atomic_fetch_add(&m->hungry, 1);
+		while (m->ngray == 0 && atomic_load(&m->hungry) < m->n)
+			pthread_cond_wait(&m->more, &m->lock);
+		if (m->ngray == 0) {	/* None of them has any. */
+			pthread_cond_broadcast(&m->more);
+			pthread_mutex_unlock(&m->lock);
+			return;
+		}
+		atomic_fetch_sub(&m->hungry, 1);
+		half = m->ngray / 2 + 1;
+		m->ngray -= half;
+		gray_move(&J->gray, &J->ngray, &J->gray_room, m->gray +
+		    m->ngray, half);
+		pthread_mutex_unlock(&m->lock);
+	}
+}
+
+static void
+mark_all(js *J)
+{
+	struct markers *m = J->markers;
+	int i;
+
+	if (!mark_some(J, MARK_ALONE))
+		return;
+	if (m == NULL) {
+		m = J->markers = xcalloc(1, sizeof(*m));
+		pthread_mutex_init(&m->lock, NULL);
+		pthread_cond_init(&m->more, NULL);
+		m->crew = crew_new();
+		m->n = crew_size(m->crew);
+		for (i = 1; i < m->n; i++)
+			m->of[i] = xcalloc(1, sizeof(*J));
+	}
+	if (m->n < 2) {
+		mark_some(J, SIZE_MAX);
+		return;
+	}
+	m->of[0] = J;
+	for (i = 1; i < m->n; i++) {
+		m->of[i]->block_set = J->block_set;
+		m->of[i]->block_set_size = J->block_set_size;
+		m->of[i]->weak = &weak_end;
+	}
+	m->hungry = 0;
+	crew_do(m->crew, marker, m, m->n);
+	for (i = 1; i < m->n; i++) {
+		gray_move((struct cell ***)(void *)&J->parents, &J->nparents,
+		    &J->parents_room, (struct cell **)(void *)
+		    m->of[i]->parents, m->of[i]->nparents);
+		m->of[i]->nparents = 0;
+		while (m->of[i]->weak != &weak_end) {
+			struct js_map *w = m->of[i]->weak;
+
+			m->of[i]->weak = w->next_weak;
+			w->next_weak = J->weak;
+			J->weak = w;
+		}
+	}
+}
+
+static void
+markers_free(struct markers *m)
+{
+	int i;
+
+	if (m == NULL)
+		return;
+	crew_free(m->crew);
+	for (i = 1; i < m->n; i++) {
+		free(m->of[i]->gray);
+		free(m->of[i]->parents);
+		free(m->of[i]);
+	}
+	pthread_mutex_destroy(&m->lock);
+	pthread_cond_destroy(&m->more);
+	free(m->gray);
+	free(m);
 }
 
 static bool
@@ -442,7 +650,7 @@ mark_weak(js *J)
 
 	while (more) {
 		more = false;
-		for (m = J->weak; m != NULL; m = m->next_weak)
+		for (m = J->weak; m != &weak_end; m = m->next_weak)
 			for (i = 0; js_class(m) == OBJ_WEAKMAP && i < m->n; i++)
 				if (m->e[i].key != JS_HOLE && marked(
 				    m->e[i].key) && !marked(m->e[i].value)) {
@@ -451,14 +659,16 @@ mark_weak(js *J)
 				}
 		mark_all(J);
 	}
-	for (m = J->weak; m != NULL; m = m->next_weak)
+	while ((m = J->weak) != &weak_end) {
+		J->weak = m->next_weak;
+		m->next_weak = NULL;
 		for (i = 0; i < m->n; i++)
 			if (m->e[i].key != JS_HOLE && !marked(m->e[i].key)) {
 				m->e[i].key = JS_HOLE;
 				m->e[i].value = JS_UNDEF;
 				m->live--;
 			}
-	J->weak = NULL;
+	}
 }
 
 size_t
@@ -618,72 +828,113 @@ kids_sweep(struct js_shape *s)
 #define ATOM_AT(a) ((struct js_str *)(uintptr_t)((a) & 0xffffffffffffu))
 #define ATOM_IS(a, hash) ((a) >> 48 == (hash) >> 16)
 
+/* What can't be found any more must not be found by others, either. The cells
+ * themselves can wait: nobody looks at them. */
 static void
 sweep(js *J)
 {
 	uint32_t i;
+	size_t p;
 	int k;
 
-	for (k = 0; sizes[k] < sizeof(struct js_shape); k++)
-		;
-	for (struct heap_block *b = J->blocks[k]; b != NULL; b = b->next)
-		for (i = 0; i < b->count; i++) {
-			struct js_shape *s = (struct js_shape *)block_cell(b,
-			    i);
-			uint32_t n = 0, m;
+	for (p = 0; p < J->nparents; p++) {
+		struct js_shape *s = J->parents[p];
+		uint32_t n = 0, m;
 
-			if (s->c.kind != CELL_SHAPE || !s->c.mark)
-				continue;
-			if (s->kids_room > KIDS_LIST) {
-				kids_sweep(s);
-				continue;
-			}
-			for (m = 0; m < s->nkids; m++)
-				if (s->kids[m]->c.mark)
-					s->kids[n++] = s->kids[m];
-			s->nkids = n;
+		if (s->kids_room > KIDS_LIST) {
+			kids_sweep(s);
+			continue;
 		}
-	/* First the names, which look at their text. */
+		for (m = 0; m < s->nkids; m++)
+			if (s->kids[m]->c.mark)
+				s->kids[n++] = s->kids[m];
+		s->nkids = n;
+	}
+	J->nparents = 0;
 	memset(J->pairs, 0, sizeof(J->pairs));
-	for (i = 0; i < J->atoms_size; i++)
+	for (i = 0; i < J->atoms_size; i++) {
+		__builtin_prefetch(ATOM_AT(J->atoms[(i + 24) & (J->atoms_size -
+		    1)]));
 		if (J->atoms[i] > 1 && !ATOM_AT(J->atoms[i])->c.mark)
 			J->atoms[i] = 1;
-	for (k = 0; k < COUNT(sizes); k++) {
-		struct heap_block *b, **at = &J->blocks[k];
-
-		J->free[k] = J->fresh[k] = J->fresh_end[k] = NULL;
-		while ((b = *at) != NULL) {
-			struct cell *was = J->free[k];
-			bool any = false;
-
-			for (i = b->count; i-- > 0;) {
-				struct cell *c = block_cell(b, i);
-
-				if (c->mark) {
-					c->mark = 0;
-					any = true;
-					continue;
-				}
-				if (c->kind != CELL_FREE) {
-					cell_drop(J, c);
-					J->used -= b->size;
-					c->kind = CELL_FREE;
-				}
-				*(struct cell **)(void *)(c + 1) = J->free[k];
-				J->free[k] = c;
-			}
-			if (any) {
-				at = &b->next;
-				continue;
-			}
-			/* Others can have this one. */
-			J->free[k] = was;
-			*at = b->next;
-			b->count = 0;
-			b->next = J->empty;
-			J->empty = b;
-		}
 	}
+	for (k = 0; k < COUNT(sizes); k++) {
+		J->free[k] = J->fresh[k] = J->fresh_end[k] = NULL;
+		J->unswept[k] = J->blocks[k];
+		J->blocks[k] = NULL;
+	}
+	J->nunswept = J->nfull;
+}
+
+static void
+limit_set(js *J)
+{
+	J->left = J->used;
+	J->limit = J->used * 2 + J->step;
+	if (J->limit > J->most)
+		J->limit = J->used + (J->most - J->used) / 2;
+}
+
+/* What's dead in one more block can be used again. False if there's none */
+static bool
+sweep_one(js *J, int k)
+{
+	struct heap_block *b = J->unswept[k];
+	struct cell *was = J->free[k];
+	bool any = false;
+	uint32_t i;
+
+	if (b == NULL)
+		return false;
+	J->unswept[k] = b->next;
+	for (i = b->count; i-- > 0;) {
+		struct cell *c = block_cell(b, i);
+
+		if (c->mark) {
+			c->mark = 0;
+			any = true;
+			continue;
+		}
+		if (c->kind != CELL_FREE) {
+			cell_drop(J, c);
+			J->used -= b->size;
+			c->kind = CELL_FREE;
+		}
+		*(struct cell **)(void *)(c + 1) = J->free[k];
+		J->free[k] = c;
+	}
+	if (any) {
+		b->next = J->blocks[k];
+		J->blocks[k] = b;
+	} else {
+		/* Others can have this one. */
+		J->free[k] = was;
+		b->count = 0;
+		b->next = J->empty;
+		J->empty = b;
+		J->nfull--;
+	}
+	if (--J->nunswept == 0)
+		limit_set(J);
+	return true;
+}
+
+static bool
+sweep_any(js *J)
+{
+	int k;
+
+	for (k = 0; k < COUNT(sizes) && J->nunswept > 0; k++)
+		if (sweep_one(J, k))
+			return true;
+	return false;
+}
+
+static void
+sweep_all(js *J)
+{
+	while (sweep_any(J))
+		;
 }
 
 #if defined(__clang__) || defined(__GNUC__)
@@ -702,8 +953,10 @@ mark_c_stack(js *J)
 		js_mark_maybe(J, *(const uint64_t *)(const void *)p);
 }
 
-void
-js_collect(js *J)
+/* Marks what's still used. The rest goes bit by bit, whenever there's need for
+ * new cells or time for that, as it would take even longer than this. */
+static void
+collect(js *J)
 {
 	struct js_frame *f;
 	jsv *v;
@@ -711,6 +964,16 @@ js_collect(js *J)
 
 	if (J->collecting)
 		return;
+	if (J->nunswept > 0) {		/* from the last time */
+		for (i = 0; i < (J->used > J->most / 8 * 7 ? INT_MAX :
+		    200); i++)
+			if (!sweep_any(J))
+				break;
+		if (J->nunswept > 0)
+			J->limit = J->used + ((size_t)2 << 20);
+		if (J->used <= J->limit)
+			return;
+	}
 	J->collecting = true;
 	for (i = 0; i < N_COUNT; i++)
 		js_mark(J, J->names[i]);
@@ -767,13 +1030,24 @@ js_collect(js *J)
 	mark_weak(J);
 	sweep(J);
 	memset(J->ways, 0, sizeof(J->ways));
-	J->left = J->used;
-	J->limit = J->used * 2 + J->step;
+	J->limit = J->used + J->step;
 	if (J->limit > J->most)
 		J->limit = J->used + (J->most - J->used) / 2;
 	J->collecting = false;
+	if (J->used > J->most / 8 * 7)
+		sweep_all(J);
 	if (J->used > J->most)
 		js_out_of_memory(J);
+}
+
+/* All at once */
+void
+js_collect(js *J)
+{
+	sweep_all(J);
+	J->limit = 0;
+	collect(J);
+	sweep_all(J);
 }
 
 /* There's time now: nobody waits for anything. */
@@ -781,15 +1055,26 @@ bool
 js_rest(js *J, bool ask)
 {
 	struct heap_block *b;
+	int i;
 
+	if (J->nunswept > 0) {
+		for (i = 0; i < 100 && !ask && sweep_any(J); i++)
+			;
+		if (ask || J->nunswept > 0)
+			return true;
+		/* The system can have what isn't needed, but for the
+		 * beginning. */
+		for (b = J->empty; b != NULL; b = b->next)
+			madvise((char *)b + 4096 * 4, BLOCK - 4096 * 4,
+			    MADV_DONTNEED);
+		return true;
+	}
 	if (J->used < J->left + J->left / 2 + ((size_t)48 << 20))
 		return false;
 	if (ask)
 		return true;
-	js_collect(J);
-	/* The system can have what isn't needed, but for the beginning. */
-	for (b = J->empty; b != NULL; b = b->next)
-		madvise((char *)b + 4096 * 4, BLOCK - 4096 * 4, MADV_DONTNEED);
+	J->limit = 0;
+	collect(J);
 	return true;
 }
 
@@ -1794,6 +2079,7 @@ js_new_at(const void *base, size_t most)
 	J->stack_most = J->stack_end - 1024;
 	J->sp = J->stack;
 	J->pool = xmalloc(sizeof(*J->pool) * JS_DEEPEST);
+	J->weak = &weak_end;
 	J->collecting = true;		/* not before it's set up */
 	for (i = 0; i < 256; i++) {
 		struct js_str *s = js_str_make(J, 1, false);
@@ -1825,6 +2111,7 @@ js_free(js *J)
 	if (J == NULL)
 		return;
 	J->collecting = true;
+	sweep_all(J);
 	for (k = 0; k < COUNT(sizes); k++) {
 		struct heap_block *b;
 
@@ -1843,7 +2130,9 @@ js_free(js *J)
 	if (J->wasm_gone != NULL)
 		J->wasm_gone(J);
 	free(J->block_set);
+	markers_free(J->markers);
 	free(J->gray);
+	free(J->parents);
 	free(J->atoms);
 	free(J->stack);
 	free(J->pool);

@@ -17,6 +17,7 @@ struct crew;
  * that's fine for the others, too. */
 struct crew *crew_new(void);
 void crew_free(struct crew *c);
+int crew_size(const struct crew *c);	/* with the one that asks */
 /* Calls it for each from 0 to n - 1, in any order, and is back when all are
  * done. who: 0 to CREW_MOST - 1, never the same at the same time. */
 void crew_do(struct crew *c, void (*f)(void *arg, int i, int who), void *arg,
