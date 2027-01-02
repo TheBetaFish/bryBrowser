@@ -419,7 +419,7 @@ struct js {
 	bool collecting;
 	void (*mark)(js *J);		/* what the page keeps */
 
-	struct js_str **atoms;
+	uint64_t *atoms;		/* see ATOM_IS(); 0: none, 1: it's gone */
 	uint32_t natoms, atoms_size;
 	jsv names[N_COUNT], syms[S_COUNT];
 	jsv letters[256];		/* strings of one unit */
@@ -440,7 +440,7 @@ struct js {
 		struct js_obj *holder;
 		uint32_t slot, age;
 		bool none;
-	} ways[1024];
+	} ways[8192];
 
 	struct js_obj *global;
 	struct js_obj *lexical;		/* let and const outside functions */
@@ -589,6 +589,11 @@ jsv js_part(js *J, jsv s, uint32_t from, uint32_t to);
 struct js_str *js_flat(js *J, jsv s);
 jsv js_atom(js *J, jsv s);
 jsv js_atom_text(js *J, const char *utf8, size_t n);
+/* For one without other letters than ASCII, and more than two of them. Hash:
+ * JS_HASH_START, and then JS_HASH_NEXT() for each */
+jsv js_atom_hashed(js *J, const char *s, size_t n, uint32_t hash);
+#define JS_HASH_START 2166136261u
+#define JS_HASH_NEXT(h, c) (((h) ^ (uint8_t)(c)) * 16777619u)
 bool js_same_text(js *J, jsv a, jsv b);
 int js_compare_text(js *J, jsv a, jsv b);
 static inline unsigned

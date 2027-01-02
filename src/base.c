@@ -306,8 +306,10 @@ starts(const char *s, const char *with)
 const char *
 find_in(const char *s, const char *what)
 {
+	int low = what[0] | 0x20;	/* only to skip most of them */
+
 	for (; *s != '\0'; s++)
-		if (starts(s, what))
+		if ((*s | 0x20) == low && starts(s, what))
 			return s;
 	return *what == '\0' ? s : NULL;
 }

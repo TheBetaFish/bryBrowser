@@ -1616,11 +1616,29 @@ js_def(js *J, struct js_obj *o, jsv key, jsv v, uint32_t flags)
 	js_define(J, o, key, &d, true);
 }
 
+/* Where a look-up with this key, from something like o, is remembered */
+static inline struct js_way *
+way_of(js *J, const struct js_obj *o, jsv key)
+{
+	return &J->ways[((uintptr_t)o->shape / 32 ^ key / 16 ^ key / 8192) %
+	    COUNT(J->ways)];
+}
+
+static inline bool
+way_known(const js *J, const struct js_way *w, const struct js_obj *o, jsv key)
+{
+	return w->shape == o->shape && w->key == key && !(o->c.flags &
+	    OBJ_LAZY) && (w->age == J->age || (w->holder == NULL && !w->none));
+}
+
 bool
 js_has(js *J, struct js_obj *o, jsv key)
 {
 	struct js_desc d;
+	const struct js_way *w = way_of(J, o, key);
 
+	if (way_known(J, w, o, key))
+		return !w->none;
 	for (; o != NULL; o = o->shape->proto) {
 		if (js_class(o) == OBJ_PROXY) {
 			struct js_proxy *p = (struct js_proxy *)o;
@@ -2698,13 +2716,10 @@ static jsv
 get_slow(js *J, struct js_obj *o, jsv key, jsv self, struct js_cache *c)
 {
 	struct js_obj *p;
-	struct js_way *w = &J->ways[((uintptr_t)o->shape / 32 ^ key / 16 ^
-	    key / 8192) % COUNT(J->ways)];
+	struct js_way *w = way_of(J, o, key);
 	int slot;
 
-	if (w->shape == o->shape && w->key == key && !(o->c.flags &
-	    OBJ_LAZY) && (w->age == J->age ||
-	    (w->holder == NULL && !w->none))) {
+	if (way_known(J, w, o, key)) {
 		if (w->none)
 			return JS_UNDEF;
 		c->shape = o->shape;
@@ -3352,7 +3367,10 @@ get_index(js *J, jsv of, jsv k)
 {
 	if (js_is_none(of))
 		base_of(J, of, js_is_obj(k) ? NAME(object) : js_key(J, k));
-	return js_get(J, of, js_key(J, k));
+	k = js_key(J, k);
+	if (js_is_obj(of) && !js_is_num(k))
+		return get_slow(J, js_obj(of), k, of, &(struct js_cache){ 0 });
+	return js_get(J, of, k);
 }
 
 static void
@@ -3363,7 +3381,9 @@ set_index(js *J, jsv of, jsv k, jsv v, bool strict)
 	if (js_is_none(of))
 		js_put(J, of, js_is_obj(k) ? NAME(object) : js_key(J, k), v);
 	key = js_key(J, k);
-	if (js_is_obj(of)) {
+	if (js_is_obj(of) && !js_is_num(key))
+		set_cached(J, of, key, v, &(struct js_cache){ 0 }, strict);
+	else if (js_is_obj(of)) {
 		if (!js_set(J, js_obj(of), key, v, of) && strict)
 			js_put(J, of, key, v);
 	} else if (!js_set(J, base_of(J, of, key), key, v, of) && strict)

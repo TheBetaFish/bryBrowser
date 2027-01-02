@@ -612,6 +612,11 @@ kids_sweep(struct js_shape *s)
 	free(old);
 }
 
+/* Atoms are found by their hash, and a part of that is in the table, too: most
+ * of those that are in the way needn't even be looked at. Pointers have only 48 bits. */
+#define ATOM_AT(a) ((struct js_str *)(uintptr_t)((a) & 0xffffffffffffu))
+#define ATOM_IS(a, hash) ((a) >> 48 == (hash) >> 16)
+
 static void
 sweep(js *J)
 {
@@ -640,9 +645,8 @@ sweep(js *J)
 	/* First the names, which look at their text. */
 	memset(J->pairs, 0, sizeof(J->pairs));
 	for (i = 0; i < J->atoms_size; i++)
-		if (J->atoms[i] != NULL && J->atoms[i] != (struct js_str *)1 &&
-		    !J->atoms[i]->c.mark)
-			J->atoms[i] = (struct js_str *)1;
+		if (J->atoms[i] > 1 && !ATOM_AT(J->atoms[i])->c.mark)
+			J->atoms[i] = 1;
 	for (k = 0; k < COUNT(sizes); k++) {
 		struct heap_block *b, **at = &J->blocks[k];
 
@@ -1131,39 +1135,39 @@ js_atom(js *J, jsv v)
 	if (s->hash == 0)
 		s->hash = hash_units(s);
 	if (J->natoms * 2 >= J->atoms_size) {
-		struct js_str **old = J->atoms;
+		uint64_t *old = J->atoms;
 		uint32_t was = J->atoms_size, k;
 
 		/* Those that are gone counted too. */
 		for (J->natoms = 0, i = 0; i < was; i++)
-			J->natoms += old[i] != NULL && old[i] != (struct
-			    js_str *)1;
+			J->natoms += old[i] > 1;
 		J->atoms_size = was > 0 ? was : 4096;
 		while (J->natoms * 3 >= J->atoms_size)
 			J->atoms_size *= 2;
 		J->atoms = xcalloc(J->atoms_size, sizeof(*old));
 		for (i = 0; i < was; i++) {
-			if (old[i] == NULL || old[i] == (struct js_str *)1)
+			if (old[i] <= 1)
 				continue;
-			for (k = old[i]->hash & (J->atoms_size - 1);
-			    J->atoms[k] != NULL; k = (k + 1) &
-			    (J->atoms_size - 1))
+			for (k = ATOM_AT(old[i])->hash & (J->atoms_size - 1);
+			    J->atoms[k] != 0; k = (k + 1) & (J->atoms_size -
+			    1))
 				;
 			J->atoms[k] = old[i];
 		}
 		free(old);
 	}
 	dead = UINT32_MAX;
-	for (i = s->hash & (J->atoms_size - 1); J->atoms[i] != NULL;
+	for (i = s->hash & (J->atoms_size - 1); J->atoms[i] != 0;
 	    i = (i + 1) & (J->atoms_size - 1)) {
-		if (J->atoms[i] == (struct js_str *)1) {
+		if (J->atoms[i] == 1) {
 			if (dead == UINT32_MAX)
 				dead = i;
-		} else if (J->atoms[i]->hash == s->hash && same_units(
-		    J->atoms[i], s))
-			return js_from_str(J->atoms[i]);
+		} else if (ATOM_IS(J->atoms[i], s->hash) && same_units(
+		    ATOM_AT(J->atoms[i]), s))
+			return js_from_str(ATOM_AT(J->atoms[i]));
 	}
-	J->atoms[dead != UINT32_MAX ? dead : i] = s;
+	J->atoms[dead != UINT32_MAX ? dead : i] = (uintptr_t)s |
+	    (uint64_t)(s->hash >> 16) << 48;
 	/* Those that are gone still make the way longer. */
 	J->natoms += dead == UINT32_MAX;
 	s->c.flags |= STR_ATOM;
@@ -1173,7 +1177,7 @@ js_atom(js *J, jsv v)
 jsv
 js_atom_text(js *J, const char *s, size_t n)
 {
-	uint32_t h = 2166136261u, i;
+	uint32_t h = JS_HASH_START, i;
 	jsv *few = NULL, v;
 
 	/* Most names in scripts have been made short. */
@@ -1184,28 +1188,34 @@ js_atom_text(js *J, const char *s, size_t n)
 		if (*few != 0)
 			return *few;
 	}
-	/* Most of the others are there already. */
 	for (i = 0; i < n && (s[i] & 0x80) == 0; i++)
-		h = (h ^ (uint8_t)s[i]) * 16777619u;
-	h ^= h >> 15;
-	h = h != 0 ? h : 1;
-	if (i == n && J->atoms_size > 0)
-		for (i = h & (J->atoms_size - 1); J->atoms[i] != NULL;
-		    i = (i + 1) & (J->atoms_size - 1)) {
-			struct js_str *t = J->atoms[i];
-
-			if (t != (struct js_str *)1 && t->hash == h &&
-			    t->c.len == n && !t->c.more && memcmp(t->p8, s,
-			    n) == 0) {
-				if (few != NULL)
-					*few = js_from_str(t);
-				return js_from_str(t);
-			}
-		}
-	v = js_atom(J, js_text_n(J, s, n));
+		h = JS_HASH_NEXT(h, s[i]);
+	v = i == n ? js_atom_hashed(J, s, n, h) : js_atom(J, js_text_n(J, s,
+	    n));
 	if (few != NULL)
 		*few = v;
 	return v;
+}
+
+jsv
+js_atom_hashed(js *J, const char *s, size_t n, uint32_t h)
+{
+	uint32_t i;
+
+	/* Most of them are there already. */
+	h ^= h >> 15;
+	h = h != 0 ? h : 1;
+	if (J->atoms_size > 0)
+		for (i = h & (J->atoms_size - 1); J->atoms[i] != 0;
+		    i = (i + 1) & (J->atoms_size - 1)) {
+			struct js_str *t = ATOM_AT(J->atoms[i]);
+
+			if (ATOM_IS(J->atoms[i], h) && J->atoms[i] != 1 &&
+			    t->hash == h && t->c.len == n && !t->c.more &&
+			    memcmp(t->p8, s, n) == 0)
+				return js_from_str(t);
+		}
+	return js_atom(J, js_text_n(J, s, n));
 }
 
 void *
@@ -1531,7 +1541,7 @@ js_add(js *J, struct js_obj *o, jsv key, jsv v, uint32_t flags)
 	}
 	if (js_is_num(key))
 		o->c.flags |= OBJ_NUMBERED;
-	if (o->shape->c.more || n >= 200 || js_is_num(key)) {
+	if (o->shape->c.more || n >= 400 || js_is_num(key)) {
 		struct js_shape *s = shape_own(J, o, false);
 
 		table_add(J, s->t, key, flags);
@@ -1607,16 +1617,21 @@ js_reflag(js *J, struct js_obj *o, int slot, uint32_t flags)
 void
 js_set_proto(js *J, struct js_obj *o, struct js_obj *proto)
 {
-	struct js_shape *s;
+	struct js_shape *was = o->shape, *s;
+	uint32_t i;
 
-	if (o->shape->proto == proto)
+	if (was->proto == proto)
 		return;
 	if (proto != NULL)
 		proto->c.flags |= OBJ_IS_PROTO;
 	js_epoch(J, o);
-	J->age++;
-	if (o->shape->n == 0 && !o->shape->c.more) {
-		o->shape = js_shape_of(J, proto);
+	/* The one that others with the same things in them have, too: all
+	 * elements that a page has made its own get here. */
+	if (!was->c.more && was->n <= 64) {
+		for (s = js_shape_of(J, proto), i = 0; i < was->n; i++)
+			s = shape_with(J, s, was->t->p[i].key,
+			    was->t->p[i].flags);
+		o->shape = s;
 		return;
 	}
 	s = shape_own(J, o, true);

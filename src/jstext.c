@@ -127,16 +127,17 @@ js_script_nth(int i, int *n)
 
 /* The text that a method of strings is called on */
 static jsv
-text_of(js *J, jsv self, const char *what)
+text_of(js *J, jsv self)
 {
 	if (js_is_str(self))
 		return self;
 	if (js_is_none(self))
 		js_type_error(J, "String.prototype.%s called on null or "
-		    "undefined", what);
+		    "undefined", js_utf8(J, js_key_str(J, J->callee->name),
+		    NULL));
 	return js_to_str(J, self);
 }
-#define THIS text_of(J, self, js_utf8(J, js_key_str(J, J->callee->name), NULL))
+#define THIS text_of(J, self)
 
 double
 js_text_find(js *J, jsv in, jsv what, double from)
@@ -911,7 +912,7 @@ FN(text_replace)
 	double at, from = 0;
 
 	if (js_is_none(self))
-		text_of(J, self, all ? "replaceAll" : "replace");
+		text_of(J, self);
 	if (js_is_obj(ARG(0))) {
 		if (all && is_regexp(J, a[0]) && js_text_find(J, js_to_str(J,
 		    js_get(J, a[0], NAME(flags))), js_unit(J, 'g'), 0) < 0)
@@ -959,7 +960,7 @@ FN(text_split)
 	double at, from = 0, most;
 
 	if (js_is_none(self))
-		text_of(J, self, "split");
+		THIS;
 	if (js_is_obj(ARG(0))) {
 		v = js_get(J, a[0], SYM(split));
 		if (!js_is_none(v)) {
@@ -1004,8 +1005,7 @@ FN(text_match)
 	    SYM(matchAll), v, rx, s;
 
 	if (js_is_none(self))
-		text_of(J, self, what == 0 ? "match" : what == 1 ? "search" :
-		    "matchAll");
+		text_of(J, self);
 	if (js_is_obj(ARG(0))) {
 		if (what == 2 && is_regexp(J, a[0]) && js_text_find(J,
 		    js_to_str(J, js_get(J, a[0], NAME(flags))), js_unit(J,
@@ -1024,7 +1024,7 @@ FN(text_match)
 
 FN(text_iter)
 {
-	jsv s = text_of(J, self, "[Symbol.iterator]");
+	jsv s = THIS;
 
 	(void)n, (void)a;
 	return js_iter_new(J, P_STRING_ITER, s, 1);
@@ -1039,7 +1039,7 @@ static const char *const tags[][3] = { { "anchor", "a", "name" }, { "big",
 FN(text_tag)
 {
 	const char *const *t = tags[J->callee->magic];
-	jsv s = text_of(J, self, t[0]);
+	jsv s = THIS;
 	struct buf b = { 0 };
 	jsv v = t[2] != NULL ? js_to_str(J, ARG(0)) : JS_UNDEF, head;
 

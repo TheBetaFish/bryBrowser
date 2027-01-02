@@ -1652,7 +1652,8 @@ decl_read(struct sheet *s, const char *p, const char *end, struct decl **list,
 		}
 	}
 	d.value = arena_text(&s->arena, v, (size_t)(end - v));
-	d.has_var = find_in(d.value, "var(") != NULL;
+	d.has_var = memchr(v, '(', (size_t)(end - v)) != NULL &&
+	    find_in(d.value, "var(") != NULL;
 	if (*n == *room) {
 		*room = *room > 0 ? *room * 2 : 8;
 		*list = xrealloc(*list, sizeof(**list) * (size_t)*room);

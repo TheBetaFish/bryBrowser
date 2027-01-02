@@ -134,6 +134,9 @@ unicode_escape(const char **at, const char *end, uint32_t *out)
 	return true;
 }
 
+/* What's simply a part of a name */
+static bool in_name[256];
+
 /* Letters may be written as \u0061, too. */
 static jsv
 name_slow(struct parse *p, const char *from)
@@ -176,18 +179,21 @@ static jsv
 name(struct parse *p, bool *escaped)
 {
 	const char *q = p->p, *from = q;
+	uint32_t h = JS_HASH_START;
 
-	while (q < p->end && (is_alpha(*q) || is_digit(*q) || *q == '_' ||
-	    *q == '$'))
-		q++;
+	/* There's a 0 at the end. */
+	for (; in_name[(uint8_t)*q]; q++)
+		h = JS_HASH_NEXT(h, *q);
 	*escaped = false;
-	if (q < p->end && (*q == '\\' || (*q & 0x80))) {
+	if (*q == '\\' || (*q & 0x80)) {
 		jsv v = name_slow(p, from);
 
 		*escaped = memchr(from, '\\', (size_t)(p->p - from)) != NULL;
 		return v;
 	}
 	p->p = q;
+	if (q - from > 2)
+		return js_atom_hashed(p->J, from, (size_t)(q - from), h);
 	return js_atom_text(p->J, from, (size_t)(q - from));
 }
 
@@ -283,15 +289,21 @@ string(struct parse *p, char quote)
 {
 	const char *q;
 	struct units u = { 0 };
+	uint32_t h = JS_HASH_START;
+	int all = 0;
 
 	/* Most of it is simple. */
 	for (q = p->p; q < p->end && *q != quote && *q != '\\' && *q != '\n' &&
-	    *q != '\r'; q++)
-		;
+	    *q != '\r'; q++) {
+		h = JS_HASH_NEXT(h, *q);
+		all |= *q;
+	}
 	if (q < p->end && *q == quote) {
-		p->tok.v = q - p->p < 64 ? js_atom_text(p->J, p->p,
-		    (size_t)(q - p->p)) : js_text_n(p->J, p->p, (size_t)(q -
-		    p->p));
+		size_t n = (size_t)(q - p->p);
+
+		p->tok.v = n >= 64 ? js_text_n(p->J, p->p, n) : n > 2 &&
+		    (all & 0x80) == 0 ? js_atom_hashed(p->J, p->p, n, h) :
+		    js_atom_text(p->J, p->p, n);
 		p->p = q + 1;
 		return;
 	}
@@ -3895,6 +3907,10 @@ parse(js *J, struct js_tree *t, struct js_source *s, bool module_,
 	p->end = s->text + s->n;
 	p->module = p->strict = module_;
 	p->soon = UINT32_MAX;
+	if (!in_name['z'])
+		for (int i = 0; i < 128; i++)
+			in_name[i] = is_alpha(i) || is_digit(i) || i == '_' ||
+			    i == '$';
 	p->eager = around != NULL;
 	p->fail = &here;
 	J->collecting = true;		/* the tree isn't searched for values */
