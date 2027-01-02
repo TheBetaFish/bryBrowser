@@ -197,6 +197,7 @@ columns_measure(struct place *p, struct table *t, struct box *b)
 			if (wide == 1 ? c->span_x != 1 : c->span_x == 1)
 				continue;
 			box_measure(p, c, &lo, &hi);
+			box_edges(c, 0);
 			if (st->white_space == W_nowrap)
 				lo = hi;
 			if (c->span_x == 1) {
@@ -208,11 +209,10 @@ columns_measure(struct place *p, struct table *t, struct box *b)
 					    least, x2;
 
 					/* It's never less than its words. */
-					lines_measure(p, c, &least, &x2);
-					if (!c->lines)
-						least = 0;
-					lo = hi = fmaxf(w, least +
-					    box_extra_w(c));
+					least = box_extra_w(c);
+					if (c->lines)
+						box_inside(p, c, &least, &x2);
+					lo = hi = fmaxf(w, least);
 					v->set = fmaxf(v->set, lo);
 				}
 				v->least = fmaxf(v->least, lo);
@@ -395,6 +395,9 @@ table_layout(struct place *p, struct box *b, float w)
 	struct box *k;
 	int i, r;
 
+	for (r = 0; r < t->rows; r++)
+		if (t->row[r].group != NULL)
+			t->row[r].group->from = NULL;
 	columns_measure(p, t, b);
 	columns_fit(t, w, b->style->table_layout == W_fixed && len_is(
 	    b->style->width));

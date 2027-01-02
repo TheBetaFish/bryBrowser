@@ -104,6 +104,10 @@ struct node {
 	bool picked, listed;		/* an <option>: chosen; its <select>
 					 * knows it */
 	struct box *box;		/* its first one */
+	/* In which run of the layout it got that, or others inside did; and if
+	 * nothing in there is different since then: see boxes_make() */
+	uint32_t laid;
+	bool same;
 	struct node *last, *prev;
 	const char *text;		/* of texts, comments and <svg> */
 	size_t text_len;
@@ -137,6 +141,7 @@ struct doc {
 	char *url, *base;
 	const char *title;
 	const char *refresh;		/* of <meta http-equiv=refresh> */
+	uint32_t laid;			/* the run of the layout */
 	bool quirks;
 	bool no_style_attrs;		/* the site's policy forbids them */
 	bool tight;			/* no room for letters below pictures */

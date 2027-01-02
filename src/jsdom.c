@@ -176,10 +176,9 @@ is_shown(const struct node *n)
 }
 
 /* The same if it was marked what can be different. Moved: things can have other
- * sizes, whatever their styles are; inside: only what's in n. */
+ * sizes, whatever their styles are. */
 static void
-marked(struct world *w, const struct node *n, bool some, bool moved,
-    bool inside)
+marked(struct world *w, struct node *n, bool some, bool moved)
 {
 	struct page *p = w->p;
 
@@ -187,7 +186,7 @@ marked(struct world *w, const struct node *n, bool some, bool moved,
 	p->need_all = p->need_all || !some;
 	/* If it waits already, n has to be there until then. */
 	if (moved && (p->need_layout || is_shown(n)))
-		page_layout(p, n, inside);
+		page_layout(p, n);
 }
 
 /* What an element looks like can't depend on these, unless a rule says so. */
@@ -355,9 +354,12 @@ gone(struct world *w, struct node *top, bool was_there)
 		return;
 	if (top->type == NODE_FRAGMENT && top->added != NULL)
 		gone(w, top->added, true);
+	for (n = top; n != NULL; n = node_next_all(n, top)) {
+		n->box = NULL;
+		n->laid = 0;
+	}
 	for (n = top; n != NULL; n = node_next(n, top)) {
 		n->style = n->before = n->after = n->backdrop = NULL;
-		n->box = NULL;
 		if (n->type != NODE_ELEMENT)
 			continue;
 		n->over = n->over_kind = 0;
@@ -403,8 +405,10 @@ slots_moved(struct node *n)
 {
 	while (n->parent != NULL)
 		n = n->parent;
-	if (n->host != NULL)
+	if (n->host != NULL) {
 		css_mark(n->host, REACH_INSIDE);
+		layout_forget(n->host);
+	}
 }
 
 static bool
@@ -422,8 +426,7 @@ has_slot(const struct node *top)
 static void
 marked_inside(struct world *w, struct node *n, const struct node *came)
 {
-	marked(w, n, css_mark_inside(w->p->styles, n, came), true,
-	    true);
+	marked(w, n, css_mark_inside(w->p->styles, n, came), true);
 	if (came != NULL && has_slot(came))
 		slots_moved(n);
 }
@@ -440,6 +443,8 @@ inside_changed(struct world *w, struct node *n, const struct node *came)
 	}
 	if (!dom_connected(w, n))
 		return;
+	if (n->shadow != NULL)
+		layout_forget(n);
 	marked_inside(w, n, came);
 	if (n->type != NODE_ELEMENT)
 		return;
@@ -1438,7 +1443,7 @@ dom_attr(struct world *w, struct node *n, const char *name, const char *value)
 	if (n->tag == TAG_canvas && (strcmp(name, "width") == 0 ||
 	    strcmp(name, "height") == 0)) {
 		canvas_attr(w, n);
-		page_layout(w->p, n, true);
+		page_layout(w->p, n);
 		w->p->soon = true;
 	}
 	if (n->tag == TAG_script && strcmp(name, "src") == 0 && !n->ran &&
@@ -1454,9 +1459,11 @@ dom_attr(struct world *w, struct node *n, const char *name, const char *value)
 	    NULL && n->parent->type == NODE_ELEMENT && n->parent->shadow !=
 	    NULL)
 		inside_changed(w, n->parent, n);
+	if (strcmp(name, "align") == 0)		/* see old_center() */
+		layout_forget(n);
 	if (dom_connected(w, n))
 		marked(w, n, css_mark_attr(w->p->styles, n, name, was),
-		    !only_styles(n, name), false);
+		    !only_styles(n, name));
 }
 
 FN(el_tag)

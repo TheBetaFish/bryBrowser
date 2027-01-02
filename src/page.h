@@ -100,7 +100,7 @@ struct page {
 	struct layout *layout;
 	struct surround around;
 	bool need_style, need_layout, need_draw;
-	struct node *apart;	/* need_layout is only for what's in it */
+	bool anew;		/* need_layout is for all of it */
 	bool need_all;		/* styles for all, not only what's marked */
 	bool in_script;		/* one runs now */
 	bool in_time;		/* it has seen what moves */
@@ -329,7 +329,7 @@ char *page_join(const struct page *p, const char *link);
 struct entry *page_text(struct page *p, const char *url);
 /* Style it now, and lay it out, too. */
 void page_flush(struct page *p, bool layout);
-void page_layout(struct page *p, const struct node *n, bool inside);
+void page_layout(struct page *p, struct node *n);
 const struct style *page_style(struct page *p, struct node *n);
 bool page_where(const struct page *p, const struct node *n, float *x,
     float *y);				/* in the window */

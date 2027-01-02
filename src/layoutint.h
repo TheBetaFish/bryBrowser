@@ -34,12 +34,15 @@ struct place {				/* where layout is at */
 	int nanchors;			/* -1 before anyone asked */
 	struct box *root;
 	float scroll_x, scroll_y;	/* of the page */
+	struct box **unsure;		/* see settle() */
+	int nunsure, unsure_room;
+	int cut;			/* in so many boxes with columns */
 };
 
-struct box *boxes_make(struct doc *d, struct arena *a, size_fn size);
-/* Make only the one of n anew, and what's in it: it's placed by itself. False
- * if what's around it has to do with that; then all have to be made. */
-bool boxes_again(struct doc *d, struct node *n, struct arena *a, size_fn size);
+/* Again: there's a layout already, and its boxes can be used where nothing is
+ * different. */
+struct box *boxes_make(struct doc *d, struct arena *a, size_fn size,
+    bool again);
 
 /* Lay out a box whose margins are known by the one around it. The width is
  * that of the space for it with its margins; the height is -1 if it isn't known.

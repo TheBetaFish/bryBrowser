@@ -50,6 +50,22 @@ box_edges(struct box *b, float space_w)
 		memset(b->padding, 0, sizeof(b->padding));
 }
 
+/* What the shares of the space in margins and paddings come to. They count as
+ * nothing when a box is measured. */
+static float
+shares(const struct style *st, float space_w)
+{
+	const struct len *all[4] = { &st->margin[LEFT], &st->margin[RIGHT],
+	    &st->padding[LEFT], &st->padding[RIGHT] };
+	float sum = 0;
+	int i;
+
+	for (i = 0; i < 4; i++)
+		if (len_has_pct(*all[i]))
+			sum += len_px(*all[i], space_w) - len_px(*all[i], 0);
+	return sum;
+}
+
 float
 box_size_w(const struct box *b, struct len l, float space_w)
 {
@@ -86,6 +102,7 @@ word_width(struct place *p, struct box *b, struct len l, float space_w)
 	    l.word != W_fit_content)
 		return -1;
 	box_measure(p, b, &least, &most);
+	m -= shares(b->style, fmaxf(space_w, 0));
 	least -= m;
 	most -= m;
 	if (l.word == W_min_content)
@@ -125,6 +142,241 @@ box_limit_h(const struct box *b, float h, float space_h)
 	return fmaxf(h, box_extra_h(b));
 }
 
+static void
+edges_keep(const struct box *b, float *was)
+{
+	memcpy(was, b->margin, sizeof(b->margin));
+	memcpy(was + 4, b->border, sizeof(b->border));
+	memcpy(was + 8, b->padding, sizeof(b->padding));
+}
+
+static void
+edges_back(struct box *b, const float *was)
+{
+	memcpy(b->margin, was, sizeof(b->margin));
+	memcpy(b->border, was + 4, sizeof(b->border));
+	memcpy(b->padding, was + 8, sizeof(b->padding));
+}
+
+/* ---- What's known from before ----
+ * A box that's laid out in the same space comes out the same. Often that's
+ * asked several times, and mostly nothing in it has changed since the whole
+ * page was laid out the last time. So what came out for the last few spaces is
+ * kept. What's in the box is only right for one of them, though. */
+
+struct fit {
+	float space[4];		/* what box_layout() was told */
+	float w, h, want_h, base, base_first, below, full_h, flow_h;
+};
+
+struct fits {
+	struct fit fit[4];
+	int n, next;
+	int has, want;		/* what's inside is for that one; and that was
+				 * asked for the last time. Or -1 */
+	/* After that, its height was changed to this: -1 if it wasn't, and -2
+	 * if it was more than once */
+	float has_h, want_h;
+	struct fit after;	/* what came out of that */
+	bool listed;		/* as unsure */
+};
+
+static bool nobody(const struct box *b);
+static bool holds_late(const struct box *b);
+static void layout_new(struct place *p, struct box *b, float space_w,
+    float space_h, float tell_w, float tell_h, struct flow *flow, float x,
+    float y);
+static void fits_add(struct place *p, struct box *b, const float *space);
+
+static bool
+fits_inside(const struct fits *f)
+{
+	return f->want < 0 || (f->has == f->want && f->has_h == f->want_h);
+}
+
+static void
+unsure_add(struct place *p, struct box *b)
+{
+	if (b->fits->listed)
+		return;
+	b->fits->listed = true;
+	if (p->nunsure == p->unsure_room) {
+		p->unsure_room = p->unsure_room * 2 + 32;
+		p->unsure = xrealloc(p->unsure, sizeof(*p->unsure) *
+		    (size_t)p->unsure_room);
+	}
+	p->unsure[p->nunsure++] = b;
+}
+
+/* What's in it was used for something else. */
+static void
+unfit(struct place *p, struct box *b)
+{
+	if (b->fits == NULL)
+		return;
+	b->fits->has = -1;
+	if (b->fits->want >= 0)
+		unsure_add(p, b);
+}
+
+static void
+fit_take(const struct box *b, struct fit *t)
+{
+	t->w = b->w;
+	t->h = b->h;
+	t->want_h = b->want_h;
+	t->base = b->base;
+	t->base_first = b->base_first;
+	t->below = b->below;
+	t->full_h = b->full_h;
+	t->flow_h = b->flow_h;
+}
+
+static void
+fit_give(struct box *b, const struct fit *t)
+{
+	b->w = t->w;
+	b->h = t->h;
+	b->want_h = t->want_h;
+	b->base = t->base;
+	b->base_first = t->base_first;
+	b->below = t->below;
+	b->full_h = t->full_h;
+	b->flow_h = t->flow_h;
+}
+
+/* Now what's in it is needed as it was asked for the last time. */
+static void
+fits_make(struct place *p, struct box *b)
+{
+	struct fits *f = b->fits;
+	float margin[4], s[4], h = f->want_h == -1 ? -1 : b->h;
+
+	memcpy(s, f->fit[f->want].space, sizeof(s));
+	memcpy(margin, b->margin, sizeof(margin));
+	layout_new(p, b, s[0], s[1], s[2], s[3], NULL, 0, 0);
+	fits_add(p, b, s);
+	if (h >= 0)
+		box_stretch(p, b, h);
+	memcpy(b->margin, margin, sizeof(margin));
+}
+
+/* All that was only looked up, but wasn't the last thing that was done */
+static void
+settle(struct place *p)
+{
+	struct box *b;
+
+	while (p->nunsure > 0) {
+		b = p->unsure[--p->nunsure];
+		b->fits->listed = false;
+		if (!fits_inside(b->fits))
+			fits_make(p, b);
+	}
+}
+
+/* Those in k that are placed in something outside of b are placed again. */
+static void
+late_again(struct place *p, struct box *b, struct box *in)
+{
+	struct box *k, *up;
+
+	for (k = in->first; k != NULL; k = k->next) {
+		if (k->late_from != NULL) {
+			up = k->style->position == W_fixed ? NULL : k->parent;
+			while (up != NULL && up != b && (!holds_late(up) ||
+			    nobody(up)))
+				up = up->parent;
+			if (up == NULL || (up == b && (!holds_late(b) ||
+			    nobody(b)))) {
+				if (!k->waits)
+					box_late(p, k, k->late_from,
+					    k->late_x, k->late_y);
+				continue;
+			}
+		}
+		if (k->leaks)
+			late_again(p, b, k);
+	}
+}
+
+/* There's another height for those that are placed in b. */
+static void
+lates_again(struct place *p, struct box *b)
+{
+	struct box *k;
+
+	for (k = b->first; k != NULL; k = k->next)
+		if (k->waits)
+			;
+		else if (k->late_from != NULL)
+			box_late(p, k, k->late_from, k->late_x, k->late_y);
+		else if (k->lates)
+			lates_again(p, k);
+}
+
+static void
+lates_tell(struct box *b)
+{
+	for (b = b->parent; b != NULL; b = b->parent)
+		b->lates = true;
+}
+
+/* Floats outside of it would matter, and so would those in it for others. */
+static bool
+fits_same(struct place *p, struct box *b, const float *space,
+    const struct flow *flow)
+{
+	struct fits *f = b->fits;
+	int i;
+
+	if (f == NULL || p->cut > 0 || (flow != NULL && flow->n > 0 &&
+	    !b->own_flow) || b->lent[0] != NULL || b->lent[1] != NULL)
+		return false;
+	for (i = 0; i < f->n; i++)
+		if (memcmp(f->fit[i].space, space, sizeof(f->fit[i].space)) ==
+		    0)
+			break;
+	if (i == f->n)
+		return false;
+	fit_give(b, &f->fit[i]);
+	f->want = i;
+	f->want_h = -1;
+	b->done = true;
+	if (!fits_inside(f))
+		unsure_add(p, b);
+	if (b->lates)
+		lates_tell(b);
+	if (b->leaks)
+		late_again(p, b, b);
+	return true;
+}
+
+static void
+fits_add(struct place *p, struct box *b, const float *space)
+{
+	struct fits *f = b->fits;
+	int i;
+
+	if (f == NULL) {
+		f = b->fits = arena_get(p->a, sizeof(*f));
+		f->has = -1;
+	}
+	for (i = 0; i < f->n; i++)
+		if (memcmp(f->fit[i].space, space, sizeof(f->fit[i].space)) ==
+		    0)
+			break;
+	if (i == f->n) {
+		i = f->next;
+		f->next = (i + 1) % COUNT(f->fit);
+		f->n = f->n < COUNT(f->fit) ? f->n + 1 : f->n;
+		memcpy(f->fit[i].space, space, sizeof(f->fit[i].space));
+	}
+	fit_take(b, &f->fit[i]);
+	f->has = f->want = i;
+	f->has_h = f->want_h = -1;
+}
+
 /* Its style was made for something else, or for nothing in particular. */
 static bool
 nobody(const struct box *b)
@@ -155,8 +407,10 @@ box_width(struct place *p, struct box *b, float space_w)
 		w = (box_size_h(b, st->height, -1) - box_extra_h(b)) *
 		    st->ratio + box_extra_w(b);
 	if (w < 0 && shrinks(b)) {
+		float more = shares(st, space_w);
+
 		box_measure(p, b, &least, &most);
-		w = fminf(fmaxf(least, space_w), most) - m;
+		w = fminf(fmaxf(least + more, space_w), most + more) - m;
 	} else if (w < 0)
 		w = space_w - m;
 	w = box_limit_w(p, b, w, space_w);
@@ -232,6 +486,12 @@ box_inside(struct place *p, struct box *b, float *least, float *most)
 		*least = *most = box_extra_w(b);
 		return;
 	}
+	if (b->in_least >= 0) {
+		*least = b->in_least + box_extra_w(b);
+		*most = b->in_most + box_extra_w(b);
+		return;
+	}
+	unfit(p, b);
 	switch (b->kind) {
 	case BOX_FLEX:
 		flex_measure(p, b, &lo, &hi);
@@ -271,6 +531,8 @@ box_inside(struct place *p, struct box *b, float *least, float *most)
 			columns_measure_in(b, &lo, &hi);
 		break;
 	}
+	b->in_least = lo;
+	b->in_most = hi;
 	*least = lo + box_extra_w(b);
 	*most = hi + box_extra_w(b);
 }
@@ -279,13 +541,15 @@ void
 box_measure(struct place *p, struct box *b, float *least, float *most)
 {
 	const struct style *st = b->style;
-	float lo = 0, hi = 0, w, v, m;
+	float lo = 0, hi = 0, w, v, m, was[12];
 
 	if (b->least >= 0) {
 		*least = b->least;
 		*most = b->most;
 		return;
 	}
+	unfit(p, b);
+	edges_keep(b, was);
 	box_edges(b, 0);
 	if (b->kind == BOX_THING) {
 		thing_layout(p, b, -1, -1, -1, -1);
@@ -321,6 +585,7 @@ box_measure(struct place *p, struct box *b, float *least, float *most)
 	m = b->margin[LEFT] + b->margin[RIGHT];
 	b->least = *least = fmaxf(ceilf(lo + m - 0.01f), 0);
 	b->most = *most = fmaxf(ceilf(hi + m - 0.01f), b->least);
+	edges_back(b, was);
 }
 
 /* ---- Floats ---- */
@@ -639,19 +904,27 @@ first_block(struct box *b)
 	return k;
 }
 
-/* The margin above it, with those of the first ones in it */
+/* The margin above it, with those of the first ones in it. The edges of those
+ * stay as they are: they may not be laid out again. */
 static float
 margin_above(struct box *b, float space_w)
 {
-	float m;
-	struct box *k;
+	float m, was[12];
+	struct box *k, *top = b;
 
 	box_edges(b, space_w);
 	m = b->margin[TOP];
-	while (leaks(b, TOP) && (k = first_block(b)) != NULL &&
+	while ((b != top || leaks(b, TOP)) && (k = first_block(b)) != NULL &&
 	    k->style->clear == W_none) {
+		bool ends;
+
+		edges_keep(k, was);
 		box_edges(k, space_w);
 		m = collapse(m, k->margin[TOP]);
+		ends = !leaks(k, TOP);
+		edges_back(k, was);
+		if (ends)
+			break;
 		b = k;
 	}
 	return m;
@@ -664,6 +937,7 @@ box_late(struct place *p, struct box *b, struct box *from, float x, float y)
 	b->x = x;
 	b->y = y;
 	b->waits = true;
+	lates_tell(b);
 	if (p->nlate == p->late_room) {
 		p->late_room = p->late_room > 0 ? p->late_room * 2 : 32;
 		p->late = xrealloc(p->late, sizeof(struct box *) *
@@ -856,9 +1130,24 @@ void
 box_layout(struct place *p, struct box *b, float space_w, float space_h,
     float tell_w, float tell_h, struct flow *flow, float x, float y)
 {
+	const float space[4] = { space_w, space_h, tell_w, tell_h };
+
+	if (b->kind != BOX_THING && fits_same(p, b, space, flow))
+		box_edges(b, space_w);
+	else
+		layout_new(p, b, space_w, space_h, tell_w, tell_h, flow, x, y);
+}
+
+static void
+layout_new(struct place *p, struct box *b, float space_w, float space_h,
+    float tell_w, float tell_h, struct flow *flow, float x, float y)
+{
 	const struct style *st = b->style;
 	struct flow own = { 0 };
+	const struct flow *outer = flow;
+	const float space[4] = { space_w, space_h, tell_w, tell_h };
 	float w, h, inner_w, inner_h, high = 0;
+	bool alone = flow == NULL || flow->n == 0 || b->own_flow;
 
 	box_edges(b, space_w);
 	b->below = b->margin[BOTTOM];
@@ -899,9 +1188,11 @@ box_layout(struct place *p, struct box *b, float space_w, float space_h,
 		}
 		x += b->border[LEFT] + b->padding[LEFT];
 		y += b->border[TOP] + b->padding[TOP];
-		if (columns_has(b))
+		if (columns_has(b)) {
+			p->cut++;
 			high = columns_layout(p, b, inner_w, inner_h);
-		else if (b->lines)
+			p->cut--;
+		} else if (b->lines)
 			high = lines_layout(p, b, inner_w, flow, x, y);
 		else
 			high = blocks_layout(p, b, inner_w, b->parent == NULL ?
@@ -923,6 +1214,13 @@ box_layout(struct place *p, struct box *b, float space_w, float space_h,
 	b->h = h;
 	b->done = true;
 	button_center(b);
+	/* A table moves what's in its cells, and columns tear it apart. */
+	if (p->cut == 0 && alone && (b->own_flow || (outer != NULL &&
+	    outer->n == 0)) && b->kind != BOX_CELL && b->lent[0] == NULL &&
+	    b->lent[1] == NULL)
+		fits_add(p, b, space);
+	else if (b->fits != NULL)
+		b->fits->has = b->fits->want = -1;
 }
 
 /* Now it's known what 100% is, for what's in it. */
@@ -951,8 +1249,21 @@ block_stretch(struct place *p, struct box *b)
 void
 box_stretch(struct place *p, struct box *b, float h)
 {
+	struct fits *f = b->fits;
+
 	if (h == b->h)
 		return;
+	if (f != NULL && f->want >= 0) {
+		if (f->has == f->want && f->has_h == h && f->want_h == -1) {
+			fit_give(b, &f->after);
+			f->want_h = h;
+			return;
+		}
+		if (!fits_inside(f))
+			fits_make(p, b);
+		if (b->lates)
+			lates_again(p, b);
+	}
 	b->h = h;
 	button_center(b);
 	if (b->kind == BOX_FLEX)
@@ -964,6 +1275,10 @@ box_stretch(struct place *p, struct box *b, float h)
 		    box_extra_h(b), 0));
 	} else if (b->kind == BOX_BLOCK && b->style->height.word != W_length)
 		block_stretch(p, b);
+	if (f != NULL && f->want >= 0) {
+		f->has_h = f->want_h = f->has_h == -1 ? h : -2;
+		fit_take(b, &f->after);
+	}
 }
 
 /* ---- What's placed by itself ---- */
@@ -1349,11 +1664,14 @@ tied_layout(struct place *p, struct box *b, struct box *root, struct tie *t,
 	box_where(b->from, &sx, &sy);
 	sx += b->x;
 	sy += b->y;
-	if (st->position == W_fixed)
-		in = NULL;
-	else
-		while (in != NULL && (!holds_late(in) || nobody(in)))
+	if (st->position == W_fixed) {
+		for (; in != NULL; in = in->parent)
+			in->leaks = true;
+	} else
+		while (in != NULL && (!holds_late(in) || nobody(in))) {
+			in->leaks = true;
 			in = in->parent;
+		}
 	if (in != NULL) {
 		box_where(in, &hx, &hy);
 		hx += in->border[LEFT];
@@ -2583,88 +2901,78 @@ layout_light(struct layout *l, const struct light *which, int n)
 	return true;
 }
 
-struct layout *
-layout_make(struct doc *d, float window_w, float window_h, float zoom,
-    size_fn size, float scroll_x, float scroll_y)
+static bool
+lay(struct layout *l, struct doc *d, float window_w, float window_h, float zoom,
+    size_fn size, float scroll_x, float scroll_y, bool again)
 {
-	struct layout *l = xcalloc(1, sizeof(*l));
 	struct place p = { .a = &l->arena, .size = size, .window_w = window_w,
 	    .window_h = window_h, .zoom = zoom, .tight = d->tight, .nanchors =
 	    -1, .scroll_x = scroll_x, .scroll_y = scroll_y };
 	int i;
 
-	l->root = p.root = boxes_make(d, &l->arena, size);
+	l->root = p.root = boxes_make(d, &l->arena, size, again);
 	l->x = l->tied_x = scroll_x;
 	l->y = l->tied_y = scroll_y;
 	box_layout(&p, l->root, window_w, window_h, window_w, -1, NULL, 0, 0);
+	settle(&p);
 	l->root->from = NULL;
-	for (i = 0; i < p.nlate; i++)
+	for (i = 0; i < p.nlate; i++) {
 		late_layout(&p, p.late[i], l->root);
+		settle(&p);
+	}
 	free(p.late);
 	free(p.anchor);
+	free(p.unsure);
 	l->anchors = p.tied;
 	l->w = 0;
 	l->h = l->root->h;
+	return !p.tied;
+}
+
+struct layout *
+layout_make(struct doc *d, float window_w, float window_h, float zoom,
+    size_fn size, float scroll_x, float scroll_y)
+{
+	struct layout *l = xcalloc(1, sizeof(*l));
+
+	lay(l, d, window_w, window_h, zoom, size, scroll_x, scroll_y, false);
+	l->size = l->arena.total;
 	return l;
 }
 
 bool
-layout_apart(const struct node *n)
+layout_again(struct layout *l, struct doc *d, float window_w, float window_h,
+    float zoom, size_fn size, float scroll_x, float scroll_y)
 {
-	const struct box *b = n->box;
-
-	return n->type == NODE_ELEMENT && n->style != NULL && b != NULL &&
-	    (n->style->position == W_absolute || n->style->position ==
-	    W_fixed) && b->node == n && b->out && b->late_from != NULL &&
-	    b->parent != NULL && b->kind != BOX_THING && !b->made_up &&
-	    n->over == 0 && n->tag != TAG_html && n->tag != TAG_body;
+	/* What isn't used any more is still there. */
+	if (l->anchors || l->arena.total > l->size * 3 + (4 << 20))
+		return false;
+	return lay(l, d, window_w, window_h, zoom, size, scroll_x, scroll_y,
+	    true);
 }
 
-bool
-layout_again(struct layout *l, struct doc *d, struct node *n, float window_w,
-    float window_h, float zoom, size_fn size, float scroll_x, float scroll_y)
+void
+layout_forget(struct node *n)
 {
-	struct arena a = { 0 };
-	struct place p = { .a = &a, .size = size, .window_w = window_w,
-	    .window_h = window_h, .zoom = zoom, .tight = d->tight, .nanchors =
-	    -1, .scroll_x = scroll_x, .scroll_y = scroll_y, .root = l->root };
-	struct box *b = n->box;
-	const struct box *up;
-	int i, k;
-	bool good;
+	struct node *k;
 
-	if (l->anchors)
-		return false;
-	/* What was made for what's in it, or for itself the last time, is of no
-	 * use any more, as soon as nobody looks at it. */
-	for (i = k = 0; i < l->nagain; i++) {
-		for (up = l->again[i].b; up != NULL && up != b; up = up->parent)
-			;
-		if (up == NULL) {
-			struct relaid t = l->again[k];
+	for (k = n; k != NULL; k = node_next_all(k, n))
+		k->same = false;
+}
 
-			l->again[k++] = l->again[i];
-			l->again[i] = t;
-		}
+void
+layout_changed(struct node *n)
+{
+	struct node *up;
+
+	for (; n != NULL; n = up) {
+		n->same = false;
+		/* Nobody knows right now which slot it's in. */
+		if (n->slot == NULL && n->parent != NULL && n->parent->shadow !=
+		    NULL)
+			layout_forget(n->parent);
+		up = n->type == NODE_FRAGMENT ? n->host : flat_up(n);
 	}
-	good = boxes_again(d, n, &a, size);
-	while (l->nagain > k)
-		arena_free(&l->again[--l->nagain].arena);
-	if (good) {
-		box_late(&p, b, b->late_from, b->late_x, b->late_y);
-		for (i = 0; i < p.nlate; i++)
-			late_layout(&p, p.late[i], l->root);
-		free(p.late);
-		free(p.anchor);
-		good = !p.tied;
-	}
-	if (l->nagain == l->again_room) {
-		l->again_room = l->again_room * 2 + 4;
-		l->again = xrealloc(l->again, sizeof(*l->again) * (size_t)
-		    l->again_room);
-	}
-	l->again[l->nagain++] = (struct relaid){ b, a };
-	return good;
 }
 
 bool
@@ -2836,9 +3144,6 @@ layout_free(struct layout *l)
 	if (l == NULL)
 		return;
 	arena_free(&l->arena);
-	while (l->nagain > 0)
-		arena_free(&l->again[--l->nagain].arena);
-	free(l->again);
 	free(l->items);
 	free(l->groups);
 	free(l->rounds);

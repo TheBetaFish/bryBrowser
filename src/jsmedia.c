@@ -258,7 +258,7 @@ media_end(struct media *m)
 	if (m->node->pic == &m->pic) {
 		m->node->pic = NULL;
 		m->node->pic_failed = false;
-		page_layout(m->w->p, m->node, false);
+		page_layout(m->w->p, m->node);
 	}
 	player_free(m->player);
 	free(m->pic.scaled);
@@ -315,7 +315,7 @@ picture_set(struct media *m)
 	m->pic.fit_w = s->fit_w;
 	m->pic.fit_h = s->fit_h;
 	if (m->node->pic != &m->pic || m->pic.w != s->w || m->pic.h != s->h)
-		page_layout(p, m->node, false);
+		page_layout(p, m->node);
 	m->pic.w = s->w;
 	m->pic.h = s->h;
 	m->pic.px = s->px;

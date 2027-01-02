@@ -48,15 +48,21 @@ struct box {
 	bool odd;		/* something counts in it, or is in it and shown
 				 * elsewhere */
 	bool waits;		/* it's to be placed by itself */
+	bool lates;		/* there are such ones in it, */
+	bool leaks;		/* which are placed in what's outside of it */
 	const struct style *style;
 	struct node *node;
 	struct box *parent, *first, *last, *next;
+	struct fits *fits;	/* see fits_same(); or NULL */
+	bool was_in_line, was_own_flow;	/* before the one around it saw it */
+	uint8_t made_in;	/* the kind of that one */
 	struct box *from;	/* whose top left x and y are measured from */
 	float x, y, w, h;	/* with border and padding, but no margin */
 	struct box *late_from;	/* for one that's placed by itself: where it */
 	float late_x, late_y;	/* would have been, or NULL */
 	float margin[4], border[4], padding[4];
 	float least, most;	/* how narrow or wide it wants to be, or -1 */
+	float in_least, in_most;	/* the same for what's in it */
 	float base;		/* of its last line, from the top; or -1 */
 	float base_first;
 	float below;		/* the margin that sticks out at the bottom */
@@ -169,12 +175,7 @@ struct layout {
 	float x, y;		/* how far the page is scrolled */
 	float tied_x, tied_y;	/* the same when it was laid out */
 	bool anchors;		/* something goes by where another thing is */
-	/* What was laid out again since then */
-	struct relaid {
-		struct box *b;
-		struct arena arena;
-	} *again;
-	int nagain, again_room;
+	size_t size;		/* of the arena when all of it was new */
 	bool sticks;		/* something moves along with that */
 	bool stale;		/* the items aren't made yet: page_items() */
 	int ngroups, groups_room;
@@ -193,13 +194,16 @@ typedef bool (*size_fn)(struct node *n, const struct style *st, float *w,
 bool layout_bar(const struct box *b, bool aside, float *r);
 struct layout *layout_make(struct doc *d, float window_w, float window_h,
     float zoom, size_fn size, float scroll_x, float scroll_y);
-/* Lay out only n again, and what's in it. False if all of it has to be made
- * anew: then this one is of no use any more. */
-bool layout_again(struct layout *l, struct doc *d, struct node *n,
-    float window_w, float window_h, float zoom, size_fn size, float scroll_x,
-    float scroll_y);
-/* Nothing in n can change where something else is, or how large. */
-bool layout_apart(const struct node *n);
+/* The same for a page whose layout is there already, in the same window: all
+ * that's in an element stays as it is, unless something in there has changed
+ * since then. False if all of it has to be made anew: then this one is of no
+ * use any more. */
+bool layout_again(struct layout *l, struct doc *d, float window_w,
+    float window_h, float zoom, size_fn size, float scroll_x, float scroll_y);
+/* Something's different about n, or it's in there, or gone from there. */
+void layout_changed(struct node *n);
+/* It's somewhere else in the shown tree now, or what's in it is. */
+void layout_forget(struct node *n);
 /* Collect the items again, after something was scrolled. */
 void layout_items(struct layout *l, float window_w, float window_h);
 /* The groups of these are different, and for the rest only colors are new.

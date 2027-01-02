@@ -70,6 +70,7 @@ flex_measure(struct place *p, struct box *b, float *least, float *most)
 		const struct style *st = v[i].b->style;
 
 		box_measure(p, v[i].b, &lo, &hi);
+		box_edges(v[i].b, 0);
 		if (is_row(b)) {
 			if (len_is(st->basis) && !len_has_pct(st->basis) &&
 			    st->grow == 0) {

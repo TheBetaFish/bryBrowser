@@ -505,7 +505,9 @@ line_done(struct line *l, struct bit *bits, int from, int to, float y, float x0,
 	else if (align == W_justify && (!last ||
 	    st->last_align == W_justify) && spaces > 0 && x1 > end)
 		extra = (x1 - end) / (float)spaces;
-	x = roundf(x);
+	/* A bit off, so that what's just about in the middle between two always
+	 * goes the same way */
+	x = roundf(x + 0.005f);
 
 	for (i = 0; i < l->nopen; i++) {
 		open[nopen].b = l->open[i];
@@ -828,8 +830,10 @@ lines_layout(struct place *p, struct box *b, float w, struct flow *flow,
 	h = from->want_h >= 0 ? from->want_h - box_extra_h(from) : -1;
 	bits_make(p, &t, b, w, h, false);
 	for (k = 0; k < t.n; k++)
-		if (t.v[k].kind == BIT_OPEN)
+		if (t.v[k].kind == BIT_OPEN) {
 			t.v[k].box->from = NULL;
+			t.v[k].box->w = t.v[k].box->h = 0;
+		}
 	text_height(st, &up, &down);
 	usual = fmaxf(up + down, 1);
 	wide = narrow(&t, st, w);

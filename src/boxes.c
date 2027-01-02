@@ -24,6 +24,8 @@ struct maker {
 	bool on_top;
 	int odd, low;		/* so many that counted; the highest of the
 				 * lists that did */
+	bool again;		/* what's the same is used again */
+	uint32_t run;
 };
 
 static struct box *
@@ -35,7 +37,7 @@ box_new(struct maker *m, enum box_kind kind, struct node *n,
 	b->kind = kind;
 	b->node = n;
 	b->style = st;
-	b->least = b->most = -1;
+	b->least = b->most = b->in_least = -1;
 	b->base = b->base_first = -1;
 	b->want_h = -1;
 	b->span_x = b->span_y = 1;
@@ -479,6 +481,20 @@ number_of(const struct node *n, const char *name, int other)
 	return v == NULL || (!is_digit(*v) && *v != '-') ? other : atoi(v);
 }
 
+/* There's no box for it any more, nor for what's in it. */
+static void
+hide(struct node *top)
+{
+	struct node *n;
+
+	if (top->laid == 0 && top->box == NULL)
+		return;
+	for (n = top; n != NULL; n = node_next_all(n, top)) {
+		n->box = NULL;
+		n->laid = 0;
+	}
+}
+
 static void
 children(struct maker *m, struct node *n, struct box *b)
 {
@@ -486,17 +502,26 @@ children(struct maker *m, struct node *n, struct box *b)
 	bool shut = n->tag == TAG_details && !n->open;
 	int counts = m->ncounts, level = m->level;
 
+	/* What's in no slot, or is there for when nothing is in one */
+	for (k = n->first; m->again && k != NULL && (n->shadow != NULL ||
+	    n->slotted != NULL); k = k->next)
+		if (k->slot == NULL)
+			hide(k);
 	if (n->style->content_seen == W_hidden && n->style->display !=
-	    W_inline && n->style->display != W_contents)
+	    W_inline && n->style->display != W_contents) {
+		for (k = flat_first(n); k != NULL; k = flat_beside(k))
+			hide(k);
 		return;
-
+	}
 	m->level = counts;
 	if (n->before != NULL)
 		generated(m, n, n->before, b);
 	for (k = flat_first(n); k != NULL; k = flat_beside(k)) {
 		if (shut && !(k->type == NODE_ELEMENT &&
-		    k->tag == TAG_summary))
+		    k->tag == TAG_summary)) {
+			hide(k);
 			continue;
+		}
 		if (k->type == NODE_TEXT)
 			text_box(m, k, n->style, k->text, k->text_len, b);
 		else if (k->type == NODE_ELEMENT)
@@ -524,6 +549,9 @@ first_letter(struct maker *m, struct node *n, struct box *b)
 		if (k == NULL || k->kind != BOX_INLINE)
 			break;
 		b = k;
+		/* It's without its letter from now on. */
+		if (b->node != NULL)
+			b->node->same = false;
 	}
 	if (k == NULL || k->kind != BOX_TEXT)
 		return;
@@ -567,6 +595,43 @@ first_letter(struct maker *m, struct node *n, struct box *b)
 	k->text_len = (int)(end - p);
 }
 
+/* Everything in it is as it was the last time. */
+static bool
+same_box(struct maker *m, struct node *n, struct box *in)
+{
+	struct box *b = n->box;
+
+	if (!m->again || !n->same || n->laid != m->run || b == NULL ||
+	    b->style != n->style || (b->kind == BOX_CELL && b->made_in !=
+	    in->kind))
+		return false;
+	b->next = b->from = b->late_from = NULL;
+	b->in_line = b->was_in_line;
+	b->own_flow = b->was_own_flow;
+	if (b->made_in != in->kind) {
+		b->made_in = (uint8_t)in->kind;
+		b->fits = NULL;
+		b->least = b->most = b->in_least = -1;
+	}
+	b->on_top = b->waits = false;
+	b->lent[0] = b->lent[1] = NULL;
+	b->nlent[0] = b->nlent[1] = 0;
+	add(in, b);
+	return true;
+}
+
+/* It's complete, and nobody has changed it to go into another. */
+static void
+add_new(struct maker *m, struct node *n, struct box *in, struct box *b)
+{
+	n->laid = m->run;
+	n->same = !b->odd;
+	b->was_in_line = b->in_line;
+	b->was_own_flow = b->own_flow;
+	b->made_in = (uint8_t)in->kind;
+	add(in, b);
+}
+
 static void
 make(struct maker *m, struct node *n, struct box *in)
 {
@@ -576,8 +641,10 @@ make(struct maker *m, struct node *n, struct box *in)
 	float w = 0, h = 0, ratio = 0;
 	int odd = m->odd, low = m->low, depth = m->depth;
 
-	if (st == NULL || st->display == W_none)
+	if (st == NULL || st->display == W_none) {
+		hide(n);
 		return;
+	}
 	if (n->over != 0 && !m->on_top) {
 		m->over = xrealloc(m->over, sizeof(*m->over) * (size_t)(
 		    m->nover + 1));
@@ -586,6 +653,11 @@ make(struct maker *m, struct node *n, struct box *in)
 		return;
 	}
 	m->on_top = false;
+	if (same_box(m, n, in))
+		return;
+	n->box = NULL;
+	n->laid = m->run;
+	n->same = false;
 	if (n->tag == TAG_wbr) {
 		text_box(m, n, st, "\xe2\x80\x8b", 3, in);
 		return;
@@ -621,6 +693,7 @@ make(struct maker *m, struct node *n, struct box *in)
 		kind = BOX_CELL;
 		break;
 	case W_table_column: case W_table_column_group:
+		hide(n);
 		return;
 	default:
 		kind = BOX_BLOCK;
@@ -687,7 +760,7 @@ make(struct maker *m, struct node *n, struct box *in)
 			}
 		}
 		m->low = low;
-		add(in, b);
+		add_new(m, n, in, b);
 		return;
 	}
 	if (b->marked && st->list_place == W_inside) {
@@ -739,7 +812,7 @@ make(struct maker *m, struct node *n, struct box *in)
 	default:
 		break;
 	}
-	add(in, b);
+	add_new(m, n, in, b);
 }
 
 static int
@@ -787,15 +860,21 @@ overs(struct maker *m, struct box *root)
 }
 
 struct box *
-boxes_make(struct doc *d, struct arena *a, size_fn size)
+boxes_make(struct doc *d, struct arena *a, size_fn size, bool again)
 {
-	struct maker m = { .a = a, .size = size, .low = COUNT(m.counter) };
+	struct maker m = { .a = a, .size = size, .low = COUNT(m.counter),
+	    .again = again };
 	struct box *root;
 	struct node *n;
 
 	scripts = d->scripts;
-	for (n = d->root; n != NULL; n = node_next_all(n, NULL))
+	if (!again && ++d->laid == 0)
+		d->laid = 1;
+	m.run = d->laid;
+	for (n = d->root; !again && n != NULL; n = node_next_all(n, NULL)) {
 		n->box = NULL;
+		n->laid = 0;
+	}
 	/* Scripts can put another one in its place, or take it away. */
 	for (n = d->root->first; n != NULL && n->style == NULL; n = n->next)
 		;
@@ -811,39 +890,4 @@ boxes_make(struct doc *d, struct arena *a, size_fn size)
 	}
 	free(m.count);
 	return root;
-}
-
-bool
-boxes_again(struct doc *d, struct node *n, struct arena *a, size_fn size)
-{
-	struct maker m = { .a = a, .size = size, .low = COUNT(m.counter) };
-	struct box *old = n->box, was = *old, around = *old->parent, *b, *k;
-	struct node *in;
-	bool good;
-
-	scripts = d->scripts;
-	for (in = n; in != NULL; in = node_next_all(in, n))
-		in->box = NULL;
-	for (in = n; in != NULL; in = flat_next(in, n))
-		in->box = NULL;
-	around.first = around.last = NULL;
-	make(&m, n, &around);
-	free(m.count);
-	free(m.over);
-	b = around.first;
-	good = b != NULL && b == around.last && b->node == n && b->out &&
-	    !b->odd && !was.odd;
-	if (!good)
-		return false;
-	/* It's at the same place in memory: others know it by that. */
-	*old = *b;
-	old->parent = was.parent;
-	old->next = was.next;
-	old->late_from = was.late_from;
-	old->late_x = was.late_x;
-	old->late_y = was.late_y;
-	for (k = old->first; k != NULL; k = k->next)
-		k->parent = old;
-	n->box = old;
-	return true;
 }
