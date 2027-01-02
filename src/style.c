@@ -6190,6 +6190,19 @@ number_say(struct buf *b, float v)
 	char s[40];
 	size_t n;
 
+	/* Mostly it's a whole one. */
+	if (fabsf(v) < 1e6f && v == (float)(int)v) {
+		unsigned k = (unsigned)abs((int)v);
+
+		n = sizeof(s);
+		do
+			s[--n] = (char)('0' + k % 10);
+		while ((k /= 10) > 0);
+		if (v < 0)
+			s[--n] = '-';
+		buf_add(b, s + n, sizeof(s) - n);
+		return;
+	}
 	snprintf(s, sizeof(s), "%.4f", (double)v);
 	n = strlen(s);
 	while (n > 0 && s[n - 1] == '0')

@@ -1828,7 +1828,7 @@ said_read(const char *text, int *count)
 /* backgroundColor and background-color as the latter, or NULL if there's no
  * such property */
 static const char *
-css_name(js *J, jsv key)
+css_name_read(const char *s)
 {
 	static const char others[] = " animation animation-delay "
 	    "animation-direction animation-duration animation-fill-mode "
@@ -1854,12 +1854,9 @@ css_name(js *J, jsv key)
 	    "transition-timing-function unicode-bidi user-select widows "
 	    "word-spacing writing-mode zoom ";
 	char name[80], look[84];
-	const char *s, *bare;
+	const char *bare;
 	size_t n = 0;
 
-	if (!js_is_str(key))
-		return NULL;
-	s = js_utf8(J, key, NULL);
 	if (s[0] == '-' && s[1] == '-')
 		return intern(s, strlen(s));
 	if (strcmp(s, "cssFloat") == 0)
@@ -1890,6 +1887,32 @@ css_name(js *J, jsv key)
 	    NULL)
 		return NULL;
 	return intern(name, n);
+}
+
+/* The same few are asked for all the time. */
+static const char *
+css_name(js *J, jsv key)
+{
+	static struct { char key[36]; const char *name; } had[256];
+	const char *s;
+	uint32_t h = 0;
+	size_t i;
+
+	if (!js_is_str(key))
+		return NULL;
+	s = js_utf8(J, key, NULL);
+	for (i = 0; s[i] != '\0'; i++)
+		h = h * 31 + (uint8_t)s[i];
+	h = (h ^ h >> 8) % COUNT(had);
+	if (i == 0 || i >= sizeof(had[0].key))
+		return css_name_read(s);
+	if (strcmp(had[h].key, s) != 0) {
+		const char *name = css_name_read(s);
+
+		memcpy(had[h].key, s, i + 1);
+		had[h].name = name;
+	}
+	return had[h].name;
 }
 
 /* margin-top is also in margin. The value for one side, or an empty one */
