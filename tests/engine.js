@@ -252,6 +252,54 @@ const order = [];
 	}), "300 true", "many shapes");
 }
 
+// Functions that are only compiled when they run. They have to be a bit long
+// for that, which is what the texts with "some" are for.
+{
+	const some = "some text that makes it long enough to be put off, and more ";
+	let late = 1;
+	const fixed = 2;
+	const fails = (f) => { try { f(); } catch (e) { return e.name; } return "no"; };
+
+	function outer(a, { b = 5, ...rest } = {}, ...more) {
+		const all = [some.length > 9, some.length > 9, some.length > 9];
+		const arrow = (x) => [this.me, arguments.length, new.target === undefined, a + x, all.length, some.length > 99];
+		function inner(n) { return n === 0 ? [a, b, rest.c, more.length, some.length > 99, late] : inner(n - 1); }
+		a++;
+		return [arrow(10), inner(3)].join();
+	}
+	is(outer.length + outer.name, "1outer", "put off: what it's like");
+	is(outer.call({ me: "I" }, 1, { c: 7 }, 8, 9), "I,4,true,12,3,false,2,5,7,2,false,1", "put off: what's around");
+	is(outer.toString().slice(0, 16) + outer.toString().length, "function outer(a393", "put off: its text");
+	const again = function self(n) { self = 4; return n > 0 && some.length > 0 && some !== "x" ? self(n - 1) + 1 : typeof self + some.length * 0; };
+	is(again(2), "function011", "put off: its own name");
+	is(fails(() => { fixed = some + some + some + "a constant can't be set to anything else than what it has been from the start"; }), "TypeError", "put off: a constant");
+	is(fails(function () { "use strict"; notThere = some + some + some + "and so this is a mistake in strict code, where it isn't in other code"; }), "ReferenceError", "put off: strict");
+	is(fails(() => { const s = some + some + some + some + "here it's used before it's there, which can't be"; return soon + s; }), "ReferenceError", "put off: too soon");
+	const soon = 3;
+	const [get, set] = [() => [late, soon, some.length > 0, some.length > 1, some.length > 2, some.length > 3, 1], (x) => { late = x; return some.length > 0 && some.length > 1 && some.length > 2 && some.length > 3 && x; }];
+	set(6);
+	is(get().join(), "6,3,true,true,true,true,1", "put off: two with the same");
+	class Base { hi(x) { return "hi " + x + (some.length > 0 && some.length > 1 && some.length > 2 && some.length > 3 && some.length > 4); } }
+	class More extends Base {
+		#own = 4;
+		constructor() { super(); this.f = () => [this.#own, new.target === More, some.length > 0, some.length > 1, some.length > 2, some.length > 3]; }
+		hi(x) { const g = () => super.hi(x) + [some.length > 0, some.length > 1, some.length > 2, some.length > 3, some.length > 4, More.name]; return g(); }
+		get own() { if (some.length > 0 && some.length > 1 && some.length > 2 && some.length > 3 && some.length > 4) return this.#own; }
+	}
+	const m = new More();
+	is(m.f().join() + m.hi(1) + m.own, "4,true,true,true,true,truehi 1truetrue,true,true,true,true,More4", "put off: in a class");
+	function* steps(n) { for (let i = 0; i < n; i++) { const f = () => [i, n, some.length > 0, some.length > 1, some.length > 2, some.length > 3, 1]; yield f; } }
+	is([...steps(2)].map((f) => f().slice(0, 2)).join(), "0,2,1,2", "put off: a generator");
+	function sees(x) { const hidden = some.length * 0 + 5, f = (t) => { const y = 1; return eval(t); }; return [f("x + y + hidden"), some.length > 0, some.length > 1].join(); }
+	is(sees(3), "9,true,true", "put off: eval");
+	const withs = new Function("o", "with (o) { var f = function () { return [a, typeof b, 'long enough to be put off if it were not inside of a with, where it is not'].length + a; }; } return f();");
+	is(withs({ a: 4 }), 7, "put off: with");
+	is(((a) => { const t = `${[1, 2].map((x) => { const z = a + x; return [z, some.length > 0, some.length > 1, some.length > 2, some.length > 3][0]; })}`; return t; })(1), "2,3", "put off: in a template");
+	for (let f = (x) => { return [x, some.length > 0, some.length > 1, some.length > 2, some.length > 3, some.length > 4][0]; }, i = 0; i < 1; i++)
+		is(f(5), 5, "put off: in a loop's head");
+	is(fails(() => new Function("return function () { let a = 1, b = 2, c = 3, d = 4; return [a, b, c, d, 'this one is wrong, and said at once']; let a; }")), "SyntaxError", "put off: still read");
+}
+
 (async () => {
 	order.push(1);
 	await null;

@@ -243,6 +243,7 @@ struct js_source {
 	size_t n;
 	char *name;			/* an address */
 	int line;			/* that it begins at */
+	bool module;
 	uint32_t *lines;		/* where they begin, or NULL */
 	int nlines;
 };
@@ -282,6 +283,11 @@ struct js_code {
 	struct js_source *source;
 	uint32_t from, to;		/* in the source */
 	bool strict, arrow, generator, async, is_class, derived, method;
+	/* While ins is NULL: it hasn't run yet, and is only compiled when it
+	 * does. consts has the names of what's in up, and open is where its
+	 * parameters begin. */
+	bool own_name;
+	uint32_t open;
 
 	/* For jsfast.c */
 	uint8_t *seen;			/* by instruction: what was unusual */
@@ -793,6 +799,7 @@ struct js_typed *js_typed_new(js *J, enum typed type, struct js_bytes *b,
     size_t at, size_t n);
 void js_species(js *J, struct js_fn *c);
 void js_sort(js *J, struct js_arr *x, jsv f);	/* f HOLE: as numbers */
+void js_code_fill(js *J, struct js_code *k);	/* while ins is NULL */
 void js_deep(js *J);			/* is there room to go deeper? */
 static inline jsv
 js_text_key(js *J, const char *s)

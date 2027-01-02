@@ -128,7 +128,14 @@ struct fnc {
 	bool strict, arrow, async, generator, method, getter, setter, derived,
 	    is_ctor, is_expr, simple, script, module, fields, is_async_arrow,
 	    has_with, own_name,
-	    direct;			/* text for an eval() in a function */
+	    direct,			/* text for an eval() in a function */
+	    hard,			/* has to be compiled at once */
+	    later;			/* only when it runs: free has what it
+					 * uses of what's around it */
+	uint32_t open;			/* where its parameters begin */
+	int uses;			/* bits: imp of a function around it */
+	int nfree;
+	struct node **free;
 	struct var *imp[4];		/* this, new.target, arguments, itself */
 	/* Stands for all that an eval() inside of it can see: its variables,
 	 * in the order of the boxes it's made with */
@@ -139,6 +146,9 @@ struct fnc {
 	struct cg *cg;
 };
 enum { IMP_THIS, IMP_TARGET, IMP_ARGS, IMP_CALLEE };
+/* What's known of those around a function when it's compiled alone: in consts,
+ * after each name, are its kind and these */
+enum { SEEN_DERIVED = 256, SEEN_IMP = 512 };	/* 512 * (1 + IMP_...) */
 
 struct cls {
 	struct scope *scope;
@@ -163,6 +173,7 @@ struct mod_info {
 struct js_tree {
 	js *J;
 	struct arena arena;
+	struct arena stays;		/* not given back with a function */
 	struct js_source *source;
 	struct fnc *fn;
 	struct mod_info mod;
@@ -171,6 +182,8 @@ struct js_tree {
 /* Fails with a SyntaxError; then the tree is gone already. */
 void js_parse(js *J, struct js_tree *t, struct js_source *s, bool module,
     int as_function, const struct js_code *around);
+/* The same for a function that's compiled as it runs for the first time */
+void js_parse_later(js *J, struct js_tree *t, const struct js_code *k);
 size_t js_code_size(const struct js_code *k);
 struct js_code *js_compile_tree(js *J, struct js_tree *t);
 struct var *js_var_find(struct scope *s, jsv name);

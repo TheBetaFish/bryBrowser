@@ -34,7 +34,13 @@ struct parse {
 	jmp_buf *fail;
 	int deep;
 	struct label { jsv name; struct label *outer; bool loop; } *labels;
-	int loops, switches;
+	int loops, switches, withs;
+	uint32_t soon;			/* a function here runs at once */
+	bool eager;			/* compile all of it now */
+	struct name { jsv name; uint32_t when; } *names;	/* a hash */
+	uint32_t when, names_size;
+	jsv *free;			/* names used and not found */
+	size_t nfree, free_room;
 	char error[200];
 	uint32_t error_at;
 };
@@ -805,7 +811,9 @@ static struct var *
 var_add(struct parse *p, struct scope *s, jsv name, enum var_kind kind,
     uint32_t pos)
 {
-	struct var *v = arena_get(&p->t->arena, sizeof(*v)), *w;
+	/* Those of a function around this one stay when this one's gone. */
+	struct arena *a = s->fn == p->fn ? &p->t->arena : &p->t->stays;
+	struct var *v = arena_get(a, sizeof(*v)), *w;
 	unsigned h;
 
 	v->name = name;
@@ -818,8 +826,8 @@ var_add(struct parse *p, struct scope *s, jsv name, enum var_kind kind,
 	s->nvars++;
 	if (s->nvars > 8 && s->nvars > s->hash_size) {
 		s->hash_size = s->hash_size > 0 ? s->hash_size * 4 : 32;
-		s->hash = arena_get(&p->t->arena, sizeof(*s->hash) *
-		    (size_t)s->hash_size);
+		s->hash = arena_get(a, sizeof(*s->hash) * (size_t)
+		    s->hash_size);
 		for (w = s->vars; w != NULL; w = w->next) {
 			h = var_hash(w->name) & (unsigned)(s->hash_size - 1);
 			w->same = s->hash[h];
@@ -920,8 +928,10 @@ implicit(struct parse *p, int which, uint32_t pos)
 	struct fnc *f = p->fn;
 	struct node *n;
 
-	while (f->arrow && f->outer != NULL)
+	while (f->arrow && f->outer != NULL) {
+		f->uses |= 1 << which;
 		f = f->outer;
+	}
 	if (f == p->fn && which != IMP_ARGS && f->imp[which] == NULL && !(
 	    which == IMP_THIS && f->derived))
 		return node(p, types[which], pos);
@@ -969,11 +979,12 @@ eval_sees(struct parse *p, struct fnc *f)
 	}
 }
 
-/* The function around the text of an eval(): code has what's in there. */
+/* A function that stands for all that's around some text: code has the names
+ * of what's used there, and what they are. */
 static void
-eval_around(struct parse *p, const struct js_code *code)
+surround(struct parse *p, const struct js_code *code)
 {
-	struct fnc *all = arena_get(&p->t->arena, sizeof(*all)), *f = p->fn;
+	struct fnc *all = arena_get(&p->t->arena, sizeof(*all)), *f;
 	int i;
 
 	p->scope = NULL;
@@ -981,25 +992,36 @@ eval_around(struct parse *p, const struct js_code *code)
 	all->script = all->simple = all->direct = true;
 	all->name = JS_UNDEF;
 	all->scope = scope_push(p, SC_FN);
-	f->outer = p->fn = arena_get(&p->t->arena, sizeof(*p->fn));
-	p->fn->outer = all;
-	p->fn->simple = p->fn->direct = true;
-	p->fn->name = JS_UNDEF;
-	p->fn->scope = scope_push(p, SC_FN);
-	f->outer->nseen = code->nconsts / 2;
-	f->outer->seen = arena_get(&p->t->arena, sizeof(struct var *) *
-	    (size_t)(f->outer->nseen + 1));
-	for (i = 0; i < f->outer->nseen; i++) {
-		int kind = (int)js_double(code->consts[i * 2 + 1]);
+	f = p->fn = arena_get(&p->t->arena, sizeof(*f));
+	f->outer = all;
+	f->simple = f->direct = true;
+	f->name = JS_UNDEF;
+	f->scope = scope_push(p, SC_FN);
+	f->nseen = code->nconsts / 2;
+	f->seen = arena_get(&p->t->arena, sizeof(struct var *) *
+	    (size_t)(f->nseen + 1));
+	for (i = 0; i < f->nseen; i++) {
+		int what = (int)js_double(code->consts[i * 2 + 1]);
 		struct var *v = var_add(p, p->scope, code->consts[i * 2],
-		    (enum var_kind)(kind & 255), 0);
+		    (enum var_kind)(what & 255), 0);
 
 		v->slot = i;
 		v->captured = true;
-		f->outer->seen[i] = v;
+		f->seen[i] = v;
+		if (what & SEEN_DERIVED)
+			f->derived = true;
+		if (what >= SEEN_IMP)
+			f->imp[what / SEEN_IMP - 1] = v;
 	}
-	f->outer->imp[IMP_THIS] = f->outer->seen[0];
-	f->outer->derived = ((int)js_double(code->consts[1]) & 256) != 0;
+}
+
+static void
+eval_around(struct parse *p, const struct js_code *code)
+{
+	struct fnc *f = p->fn;
+
+	surround(p, code);
+	f->outer = p->fn;
 	p->fn = f;
 	f->script = false;
 	f->arrow = f->direct = true;
@@ -1394,13 +1416,17 @@ struct around {
 	bool strict, no_in, in_statics;
 	struct label *labels;
 	int loops, switches;
+	struct arena_mark mark;
+	size_t nrefs;
+	bool soon;
 };
 
 static struct around
 enter(struct parse *p, struct fnc *f)
 {
 	struct around a = { p->scope, p->fn, p->strict, p->no_in,
-	    p->in_statics, p->labels, p->loops, p->switches };
+	    p->in_statics, p->labels, p->loops, p->switches, arena_here(
+	    &p->t->arena), p->nrefs, f->from == p->soon };
 
 	p->fn = f;
 	p->scope = f->scope;
@@ -1425,12 +1451,113 @@ leave(struct parse *p, struct around a)
 	p->switches = a.switches;
 }
 
+/* Was this name not in the list yet? */
+static bool
+free_add(struct parse *p, jsv name)
+{
+	struct name *t;
+	uint32_t i;
+
+	if (p->nfree * 2 >= p->names_size) {
+		p->names_size = p->names_size > 0 ? p->names_size * 4 : 256;
+		free(p->names);
+		p->names = xcalloc(p->names_size, sizeof(*p->names));
+		p->when = 1;
+		for (i = 0; i < p->nfree; i++) {
+			unsigned h = var_hash(p->free[i]);
+
+			while ((t = &p->names[h & (p->names_size - 1)])->when
+			    != 0)
+				h++;
+			*t = (struct name){ p->free[i], p->when };
+		}
+	}
+	for (i = var_hash(name); (t = &p->names[i & (p->names_size - 1)])->
+	    when == p->when; i++)
+		if (t->name == name)
+			return false;
+	*t = (struct name){ name, p->when };
+	if (p->nfree == p->free_room) {
+		p->free_room = p->free_room > 0 ? p->free_room * 2 : 256;
+		p->free = xrealloc(p->free, p->free_room * sizeof(*p->free));
+	}
+	p->free[p->nfree++] = name;
+	return true;
+}
+
+/* Is it something of this function, or of one in it? */
+static bool
+found_in(struct parse *p, const struct node *n, const struct fnc *f)
+{
+	struct scope *s = (struct scope *)(void *)n->a;
+
+	for (; ; s = s->outer) {
+		if (js_var_find(s, n->v) != NULL)
+			return true;
+		if (n->v == p->J->names[N_arguments] && s->kind == SC_FN &&
+		    !s->fn->arrow)
+			return true;
+		if (s == f->scope)
+			return false;
+	}
+}
+
+/* Most functions of a page never run. So now that it's known to be right, its
+ * tree goes, and only what it uses of what's around it is kept. When it runs
+ * it's read again: js_parse_later(). Short ones aren't worth that. */
+#define SHORT 100
+
+static void
+put_off(struct parse *p, struct fnc *f, const struct around *a)
+{
+	struct scope *s = f->scope;
+	size_t i;
+
+	if (f->hard || p->eager || p->withs > 0 || a->soon || a->no_in ||
+	    a->in_statics || f == p->t->fn || f->to - f->open < SHORT)
+		return;
+	p->nfree = 0;
+	if (++p->when == 0) {
+		free(p->names);
+		p->names = NULL;
+		p->names_size = 0;
+	}
+	for (i = a->nrefs; i < p->nrefs; i++) {
+		struct node *n = p->refs[i];
+
+		if (found_in(p, n, f))
+			continue;
+		if (js_len(n->v) > 0 && js_unit_at(js_str(n->v), 0) == '#')
+			return;
+		free_add(p, n->v);
+	}
+	arena_back(&p->t->arena, a->mark);
+	p->nrefs = a->nrefs;
+	f->params = f->body = f->value = NULL;
+	memset(f->imp, 0, sizeof(f->imp));
+	s->vars = NULL;
+	s->last = &s->vars;
+	s->fns = NULL;
+	s->fns_last = &s->fns;
+	s->hash = NULL;
+	s->hash_size = s->nvars = 0;
+	p->scope = s;
+	f->later = true;
+	f->nfree = (int)p->nfree;
+	f->free = arena_get(&p->t->arena, sizeof(*f->free) * (p->nfree + 1));
+	for (i = 0; i < p->nfree; i++)
+		f->free[i] = ref(p, p->free[i], f->from);
+}
+
 /* eval("...") can see all that's there: it gets a function that has it. */
 static void
 eval_here(struct parse *p, struct node *n)
 {
-	struct fnc *f = fn_new(p, n->pos);
+	struct fnc *f = fn_new(p, n->pos), *g;
 	struct around a;
+
+	for (g = p->fn; g != NULL; g = g->outer)
+		g->hard = true;
 
 	f->to = f->from;
 	f->arrow = f->simple = true;
@@ -1579,11 +1706,13 @@ function(struct parse *p, uint32_t from, bool async, bool expr)
 	f->is_expr = expr;
 	f->own_name = expr && name != JS_UNDEF;
 	a = enter(p, f);
+	f->open = p->tok.from;
 	need(p, T_LPAREN);
 	params(p, f);
 	body(p, f);
 	if (f->own_name && js_var_find(f->scope, name) == NULL)
 		var_add(p, f->scope, name, V_SELF, 0);
+	put_off(p, f, &a);
 	finish(p, f, a);
 	p->deep--;
 	return n;
@@ -1604,9 +1733,11 @@ method(struct parse *p, uint32_t from, int flags, bool async, bool star,
 	f->setter = (flags & F_SET) != 0;
 	f->is_ctor = ctor;
 	f->derived = derived;
+	f->hard = ctor;
 	if (++p->deep > 400)
 		fail(p, from, "Too deep");
 	a = enter(p, f);
+	f->open = p->tok.from;
 	need(p, T_LPAREN);
 	params(p, f);
 	if ((f->getter && f->params != NULL) || (f->setter && (f->nparams !=
@@ -1615,6 +1746,7 @@ method(struct parse *p, uint32_t from, int flags, bool async, bool star,
 		    "parameters" : "Setter must have exactly one formal "
 		    "parameter");
 	body(p, f);
+	put_off(p, f, &a);
 	finish(p, f, a);
 	p->deep--;
 	return f;
@@ -1623,23 +1755,26 @@ method(struct parse *p, uint32_t from, int flags, bool async, bool star,
 static struct node *
 arrow_body(struct parse *p, struct fnc *f, struct around a)
 {
-	struct node *n = node(p, N_FN, f->from);
+	struct node *n;
 
-	n->v = JS_UNDEF;
-	n->fn = f;
 	f->is_expr = true;
 	if (p->tok.nl)
 		unexpected(p);
 	next(p);			/* => */
 	if (p->tok.type == T_LBRACE) {
 		body(p, f);
+		put_off(p, f, &a);
 		finish(p, f, a);
 	} else {
 		p->no_in = a.no_in;
 		f->value = assignment(p);
 		f->to = p->last;
+		put_off(p, f, &a);
 		leave(p, a);
 	}
+	n = node(p, N_FN, f->from);
+	n->v = JS_UNDEF;
+	n->fn = f;
 	return n;
 }
 
@@ -1688,6 +1823,7 @@ arrow(struct parse *p, uint32_t from, bool async)
 	struct token t;
 	struct fnc *f;
 	struct around a;
+	struct arena_mark mark;
 	jmp_buf here, *was = p->fail;
 	uint32_t at = p->tok.from;
 
@@ -1700,12 +1836,15 @@ arrow(struct parse *p, uint32_t from, bool async)
 	if (++p->deep > 400)
 		fail(p, at, "Too deep");
 	save(p, &s);
+	mark = arena_here(&p->t->arena);
 	f = fn_new(p, from);
 	f->arrow = true;
 	f->async = async;
+	f->open = at;
 	p->fail = &here;
 	if (_setjmp(here) != 0) {
 		p->fail = was;
+		arena_back(&p->t->arena, mark);
 		restore(p, &s);
 		p->deep--;
 		memo_add(p, at);
@@ -1738,6 +1877,7 @@ arrow_short(struct parse *p, uint32_t from, uint32_t pos, jsv name, bool async)
 	f->arrow = f->simple = true;
 	f->async = async;
 	f->length = f->nparams = 1;
+	f->open = pos;
 	a = enter(p, f);
 	if (p->strict && (js_str(name)->word == K_eval || js_str(name)->word ==
 	    K_arguments))
@@ -2295,8 +2435,8 @@ super(struct parse *p)
 	struct fnc *f = p->fn;
 	struct node *n;
 
-	while (f->arrow && f->outer != NULL)
-		f = f->outer;
+	for (; f->arrow && f->outer != NULL; f = f->outer)
+		f->hard = true;
 	next(p);
 	if (p->tok.type == T_LPAREN) {
 		if (!f->derived)
@@ -2358,6 +2498,7 @@ primary(struct parse *p)
 			bool no_in = p->no_in;
 
 			p->no_in = false;
+			p->soon = p->tok.from;
 			n = expression(p);
 			p->no_in = no_in;
 		}
@@ -2461,7 +2602,8 @@ new(struct parse *p)
 			unexpected(p);
 		while (f->arrow && f->outer != NULL)
 			f = f->outer;
-		if (f->script || f->module || f->direct)
+		if ((f->script || f->module || f->direct) && f->imp[
+		    IMP_TARGET] == NULL)
 			fail(p, at, "new.target expression is not allowed "
 			    "here");
 		next(p);
@@ -2641,6 +2783,7 @@ unary(struct parse *p)
 		next(p);
 		n = node(p, N_UNARY, at);
 		n->op = (uint8_t)op;
+		p->soon = p->tok.from;
 		n->a = unary(p);
 		if (op == OP_DEL && p->strict && n->a->type == N_ID && n->a->v
 		    != p->J->words[K_this])
@@ -3275,7 +3418,9 @@ statement_in(struct parse *p, bool decl)
 		need(p, T_RPAREN);
 		n->scope = scope_push(p, SC_WITH);
 		n->scope->with = hidden(p, n->scope);
+		p->withs++;
 		n->b = statement(p, false);
+		p->withs--;
 		scope_pop(p);
 		return n;
 	case K_debugger:
@@ -3662,15 +3807,19 @@ js_source_pos(struct js_source *s, uint32_t pos, int *line, int *column)
 	int low = 0, high;
 
 	if (s->lines == NULL) {
-		size_t i, n = 1;
+		const char *q = s->text, *end = q + s->n;
+		size_t n = 1, room = 64;
 
-		for (i = 0; i < s->n; i++)
-			n += s->text[i] == '\n';
-		s->lines = xmalloc(n * sizeof(*s->lines));
+		s->lines = xmalloc(room * sizeof(*s->lines));
 		s->lines[0] = 0;
-		for (n = 1, i = 0; i < s->n; i++)
-			if (s->text[i] == '\n')
-				s->lines[n++] = (uint32_t)i + 1;
+		while ((q = memchr(q, '\n', (size_t)(end - q))) != NULL) {
+			if (n == room) {
+				room *= 2;
+				s->lines = xrealloc(s->lines, room *
+				    sizeof(*s->lines));
+			}
+			s->lines[n++] = (uint32_t)(++q - s->text);
+		}
 		s->nlines = (int)n;
 	}
 	for (high = s->nlines; high - low > 1;) {
@@ -3685,10 +3834,53 @@ js_source_pos(struct js_source *s, uint32_t pos, int *line, int *column)
 	*column = (int)(pos - s->lines[low]) + 1;
 }
 
+/* A function again, from its parameters on. It was all right before. */
+static void
+once_more(struct parse *p, const struct js_code *k)
+{
+	struct fnc *f;
+	jsv name;
+
+	surround(p, k);
+	p->strict = k->strict;
+	f = p->t->fn = fn_new(p, k->from);
+	f->name = k->name;
+	f->arrow = k->arrow;
+	f->async = k->async;
+	f->generator = k->generator;
+	f->method = k->method;
+	enter(p, f);
+	p->p = p->text + k->open;
+	next(p);
+	if (p->tok.type == T_LPAREN) {
+		next(p);
+		params(p, f);
+	} else {
+		f->simple = true;
+		f->length = f->nparams = 1;
+		name = p->tok.v;
+		var_add(p, p->scope, name, V_PARAM, 0);
+		f->params = ref(p, name, p->tok.from);
+		f->params->flags |= F_INIT;
+		next(p);
+	}
+	if (f->arrow) {
+		need(p, T_ARROW);
+		if (p->tok.type != T_LBRACE) {
+			f->value = assignment(p);
+			f->to = p->last;
+			return;
+		}
+	}
+	body(p, f);
+	if (k->own_name && js_var_find(f->scope, k->name) == NULL)
+		var_add(p, f->scope, k->name, V_SELF, 0);
+}
+
 /* as_function: the text is a single function, for the one who asked. */
-void
-js_parse(js *J, struct js_tree *t, struct js_source *s, bool module_,
-    int as_function, const struct js_code *around)
+static void
+parse(js *J, struct js_tree *t, struct js_source *s, bool module_,
+    int as_function, const struct js_code *around, const struct js_code *later)
 {
 	struct parse *p = xcalloc(1, sizeof(*p));
 	bool was = J->collecting;
@@ -3702,6 +3894,8 @@ js_parse(js *J, struct js_tree *t, struct js_source *s, bool module_,
 	p->text = p->p = s->text;
 	p->end = s->text + s->n;
 	p->module = p->strict = module_;
+	p->soon = UINT32_MAX;
+	p->eager = around != NULL;
 	p->fail = &here;
 	J->collecting = true;		/* the tree isn't searched for values */
 	if (_setjmp(here) != 0) {
@@ -3714,12 +3908,15 @@ js_parse(js *J, struct js_tree *t, struct js_source *s, bool module_,
 		memcpy(error, p->error, sizeof(p->error));
 		free(p->refs);
 		free(p->memo);
+		free(p->names);
+		free(p->free);
 		free(p);
 		free(t->mod.imports);
 		free(t->mod.exports);
 		free(t->mod.asks);
 		free(t->mod.later);
 		arena_free(&t->arena);
+		arena_free(&t->stays);
 		J->collecting = was;
 		e = js_error_make(J, P_SYNTAX_ERROR, error);
 		{
@@ -3731,6 +3928,10 @@ js_parse(js *J, struct js_tree *t, struct js_source *s, bool module_,
 			js_put_text(J, e, "stack", js_text_buf(J, &b));
 		}
 		js_throw(J, e);
+	}
+	if (later != NULL) {
+		once_more(p, later);
+		goto done;
 	}
 	p->fn = t->fn = arena_get(&t->arena, sizeof(*t->fn));
 	p->fn->script = !module_;
@@ -3748,6 +3949,7 @@ js_parse(js *J, struct js_tree *t, struct js_source *s, bool module_,
 	else if (as_function) {
 		struct node *n = node(p, N_EXPR, 0);
 
+		p->soon = p->tok.from;
 		n->a = assignment(p);
 		if (p->tok.type != T_EOF || n->a->type != N_FN)
 			unexpected(p);
@@ -3756,9 +3958,26 @@ js_parse(js *J, struct js_tree *t, struct js_source *s, bool module_,
 		statements(p, &p->fn->body, T_EOF);
 	if (around != NULL)
 		eval_vars(p);
+done:
 	resolve(p);
 	J->collecting = was;
 	free(p->refs);
 	free(p->memo);
+	free(p->names);
+	free(p->free);
 	free(p);
+}
+
+void
+js_parse(js *J, struct js_tree *t, struct js_source *s, bool module_,
+    int as_function, const struct js_code *around)
+{
+	s->module = module_;
+	parse(J, t, s, module_, as_function, around, NULL);
+}
+
+void
+js_parse_later(js *J, struct js_tree *t, const struct js_code *k)
+{
+	parse(J, t, k->source, k->source->module, 0, NULL, k);
 }

@@ -2332,10 +2332,10 @@ rest:
 }
 
 static void
-first_time(struct js_code *c)
+first_time(js *J, struct js_code *c)
 {
-	if (c->seen != NULL)
-		return;
+	if (c->ins == NULL)
+		js_code_fill(J, c);
 	c->seen = xcalloc((size_t)c->nins, 1);
 	if (c->ncaches > 0)
 		c->cache = xcalloc((size_t)c->ncaches, sizeof(*c->cache));
@@ -2362,11 +2362,12 @@ enter(js *J, struct js_fn *fn, jsv self, int argc, jsv *argv, jsv target,
 	struct js_code *c = fn->code;
 	struct js_frame *f;
 
+	if (c->seen == NULL)
+		first_time(J, c);
 	if (J->depth >= JS_DEEPEST || reg + (argc > c->nlocals ? argc :
 	    c->nlocals) + c->nstack > J->stack_end - 1024)
 		js_fail(J, P_RANGE_ERROR, "Maximum call stack size exceeded");
 	js_tick(J);
-	first_time(c);
 	f = &J->pool[J->depth];
 	f->was = J->sp;
 	/* Until they're in their place, the arguments must be seen. */
@@ -2415,6 +2416,8 @@ js_gen_make(js *J, struct js_fn *fn, jsv self, int argc, jsv *argv)
 	struct js_gen *g;
 	enum proto p = c->async ? P_ASYNC_GEN : P_GENERATOR;
 
+	if (c->seen == NULL)
+		first_time(J, c);
 	g = js_obj_make(J, OBJ_GEN, sizeof(*g), c->generator ? js_proto_for(J,
 	    js_from_obj(fn), p) : J->protos[P_OBJECT]);
 	g->fn = fn;
@@ -2431,7 +2434,6 @@ js_gen_make(js *J, struct js_fn *fn, jsv self, int argc, jsv *argv)
 		g->reg = reg;
 		g->nreg = n;
 	}
-	first_time(c);
 	registers(J, c, fn, g->reg, argc, argv);
 	return g;
 }

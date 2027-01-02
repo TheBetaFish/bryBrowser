@@ -56,7 +56,7 @@ static void statement(struct cg *c, struct node *n);
 static void assign(struct cg *c, struct node *to, bool init);
 static void closure(struct cg *c, struct fnc *f);
 static struct js_code *function(struct cg *outer, struct js_tree *t,
-    struct fnc *f);
+    struct fnc *f, struct js_code *fill);
 
 /* ---- Instructions ---- */
 
@@ -492,7 +492,7 @@ fn_declare(struct cg *c, struct node *list)
 			continue;	/* there's a later one */
 		c->at = f->pos;
 		OPA(CLOSURE, constant_new(c, js_of(JT_CELL, function(c, c->t,
-		    f->fn))));
+		    f->fn, NULL))));
 		if (is_global(v))
 			OPA(DECLFN, constant(c, f->v));
 		else
@@ -963,7 +963,8 @@ chain(struct cg *c, struct node *n, struct lab *none)
 static void
 closure(struct cg *c, struct fnc *f)
 {
-	OPA(CLOSURE, constant_new(c, js_of(JT_CELL, function(c, c->t, f))));
+	OPA(CLOSURE, constant_new(c, js_of(JT_CELL, function(c, c->t, f,
+	    NULL))));
 }
 
 static void
@@ -1037,7 +1038,7 @@ class(struct cg *c, struct node *n)
 		k->ctor->name = c->J->names[N_empty];
 	k->ctor->strict = true;
 	OPA(CLASS, constant_new(c, js_of(JT_CELL, function(c, c->t,
-	    k->ctor))));
+	    k->ctor, NULL))));
 	for (m = k->members; m != NULL; m = m->next) {
 		bool is_static = (m->flags & F_STATIC) != 0;
 
@@ -2306,6 +2307,37 @@ statement(struct cg *c, struct node *n)
 /* ---- Functions ---- */
 
 static void
+seen(struct cg *c, struct var *v, int imp)
+{
+	c->consts = xrealloc(c->consts, sizeof(jsv) * (size_t)(c->nconsts +
+	    2));
+	c->consts[c->nconsts++] = v->name;
+	c->consts[c->nconsts++] = js_num(v->kind | (imp == IMP_THIS &&
+	    v->scope->fn->derived ? SEEN_DERIVED : 0) | SEEN_IMP * (imp + 1));
+	up_of(c, v);
+}
+
+/* One that's compiled when it runs, which it may never do */
+static void
+for_later(struct cg *c, struct js_code *k)
+{
+	struct fnc *f = c->f, *g = f->outer;
+	int i;
+
+	while (g->arrow && g->outer != NULL)
+		g = g->outer;
+	for (i = 0; i < 4; i++)
+		if (f->arrow && f->uses & 1 << i && g->imp[i] != NULL)
+			seen(c, g->imp[i], i);
+	for (i = 0; i < f->nfree; i++)
+		if (f->free[i]->var != NULL && !is_global(f->free[i]->var))
+			seen(c, f->free[i]->var, -1);
+	k->open = f->open;
+	k->own_name = f->own_name;
+	k->args_slot = k->rest_slot = -1;
+}
+
+static void
 begin(struct cg *c, struct js_code *k)
 {
 	struct fnc *f = c->f;
@@ -2320,12 +2352,7 @@ begin(struct cg *c, struct js_code *k)
 		/* Their names and kinds are all that's needed. */
 		for (i = 0; i < f->nseen; i++) {
 			v = f->seen[i];
-			c->consts = xrealloc(c->consts, sizeof(jsv) *
-			    (size_t)(c->nconsts + 2));
-			c->consts[c->nconsts++] = v->name;
-			c->consts[c->nconsts++] = js_num(v->kind | (i == 0 &&
-			    v->scope->fn->derived ? 256 : 0));
-			up_of(c, v);
+			seen(c, v, i == 0 ? IMP_THIS : -1);
 		}
 	if (f->direct) {
 		/* Has the same boxes as the function around it */
@@ -2419,10 +2446,13 @@ begin(struct cg *c, struct js_code *k)
 			OP(CALLEE);
 			var_set(c, v, false);
 		}
-	if (!f->simple)
+	if (!f->simple) {
+		/* It's there from the start, so nothing else may use it. */
+		for (p = f->params; p != NULL; p = p->next)
+			if (p->type == N_SPREAD)
+				k->rest_slot = slots(c, 1);
 		for (i = 0, p = f->params; p != NULL; p = p->next, i++) {
 			if (p->type == N_SPREAD) {
-				k->rest_slot = slots(c, 1);
 				OPA(GETL, k->rest_slot);
 				assign(c, p->a, true);
 				break;
@@ -2430,17 +2460,49 @@ begin(struct cg *c, struct js_code *k)
 			OPA(GETL, i);
 			assign_default(c, p, true);
 		}
+	}
 	fn_declare(c, s->fns);
 	if (f->generator)
 		OP(INITIAL);
 }
 
+/* The inside of a function */
+static void
+inside(struct cg *c, struct js_code *k)
+{
+	struct fnc *f = c->f;
+	struct node *n;
+
+	begin(c, k);
+	if (f->value != NULL) {
+		expr(c, f->value);
+		OP(RET);
+		return;
+	}
+	for (n = f->body; n != NULL; n = n->next)
+		statement(c, n);
+	if (c->completion >= 0)
+		OPA(GETL, c->completion);
+	else
+		OP(UNDEF);
+	c->at = f->to > 0 ? f->to - 1 : 0;
+	if (f->derived && f->is_ctor) {
+		if (f->imp[IMP_THIS] != NULL)
+			var_get(c, f->imp[IMP_THIS], false);
+		else
+			OP(HOLE);
+		OP(RETD);
+	} else
+		OP(RET);
+}
+
+/* fill: to be compiled now; or NULL, for a new one */
 static struct js_code *
-function(struct cg *outer, struct js_tree *t, struct fnc *f)
+function(struct cg *outer, struct js_tree *t, struct fnc *f,
+    struct js_code *fill)
 {
 	struct cg *c;
-	struct js_code *k;
-	struct node *n;
+	struct js_code *k = fill;
 	js *J = t->J;
 
 	c = arena_get(&t->arena, sizeof(*c));
@@ -2450,30 +2512,28 @@ function(struct cg *outer, struct js_tree *t, struct fnc *f)
 	c->f = f;
 	c->completion = -1;
 	c->at = f->from;
-	k = js_cell(J, CELL_CODE, sizeof(*k));
-	begin(c, k);
-	if (f->value != NULL) {
-		expr(c, f->value);
-		OP(RET);
-	} else {
-		for (n = f->body; n != NULL; n = n->next)
-			statement(c, n);
-		if (c->completion >= 0)
-			OPA(GETL, c->completion);
-		else
-			OP(UNDEF);
-		c->at = f->to > 0 ? f->to - 1 : 0;
-		if (f->derived && f->is_ctor) {
-			if (f->imp[IMP_THIS] != NULL)
-				var_get(c, f->imp[IMP_THIS], false);
-			else
-				OP(HOLE);
-			OP(RETD);
-		} else
-			OP(RET);
+	if (k == NULL)
+		k = js_cell(J, CELL_CODE, sizeof(*k));
+	else {
+		/* Whoever made a closure of it went by this. */
+		c->up = k->up;
+		c->nup = k->nup;
+		c->up_var = xcalloc((size_t)c->nup + 1, sizeof(*c->up_var));
+		memcpy(c->up_var, f->outer->seen, sizeof(*c->up_var) *
+		    (size_t)c->nup);
 	}
-	k->ins = xrealloc(c->ins, (size_t)c->nins * 4);
-	k->nins = c->nins;
+	if (f->later)
+		for_later(c, k);
+	else {
+		inside(c, k);
+		k->ins = xrealloc(c->ins, (size_t)c->nins * 4);
+		k->nins = c->nins;
+	}
+	if (fill != NULL) {
+		if (c->nup != k->nup)
+			abort();	/* it can't use more than before */
+		free(k->consts);
+	}
 	k->consts = c->consts;
 	k->nconsts = c->nconsts;
 	k->ncaches = c->ncaches;
@@ -2486,6 +2546,8 @@ function(struct cg *outer, struct js_tree *t, struct fnc *f)
 	k->nparams = f->nparams;
 	k->nlocals = c->nslots;
 	k->nstack = c->most + 2;
+	if (fill != NULL)
+		goto done;
 	k->length = f->length;
 	k->name = f->name;
 	k->source = t->source;
@@ -2498,6 +2560,7 @@ function(struct cg *outer, struct js_tree *t, struct fnc *f)
 	k->is_class = f->is_ctor;
 	k->derived = f->derived;
 	k->method = f->method;
+done:
 	free(c->hash);
 	free(c->up_var);
 	J->used += js_code_size(k);
@@ -2511,10 +2574,27 @@ js_compile_tree(js *J, struct js_tree *t)
 	struct js_code *k;
 
 	J->collecting = true;
-	k = function(NULL, t, t->fn);
+	k = function(NULL, t, t->fn, NULL);
 	J->collecting = was;
 	arena_free(&t->arena);
+	arena_free(&t->stays);
 	return k;
+}
+
+/* It runs, so now it's compiled. */
+void
+js_code_fill(js *J, struct js_code *k)
+{
+	bool was = J->collecting;
+	struct js_tree t;
+
+	js_parse_later(J, &t, k);
+	J->used -= js_code_size(k);
+	J->collecting = true;
+	function(NULL, &t, t.fn, k);
+	J->collecting = was;
+	arena_free(&t.arena);
+	arena_free(&t.stays);
 }
 
 struct js_source *
@@ -2558,7 +2638,7 @@ js_eval_out(js *J)
 	k = js_cell(J, CELL_CODE, sizeof(*k));
 	k->consts = xcalloc(2, sizeof(jsv));
 	k->consts[0] = JS_HOLE;
-	k->consts[1] = js_num(V_HIDDEN);
+	k->consts[1] = js_num(V_HIDDEN | SEEN_IMP * (1 + IMP_THIS));
 	k->nconsts = 2;
 	k->nup = 1;
 	k->args_slot = k->rest_slot = -1;

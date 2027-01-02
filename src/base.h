@@ -22,12 +22,21 @@ char *xprintf(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 
 /* Memory that's all given back at once. It starts out as zeros. */
 struct arena {
-	struct arena_part *part;
+	struct arena_part *part, *spare;
 	size_t total;
 };
 void *arena_get(struct arena *a, size_t n);
 char *arena_text(struct arena *a, const char *s, size_t n);
 void arena_free(struct arena *a);
+
+/* A place in one: all that's got after it can be given back alone. What's
+ * given back is used again. */
+struct arena_mark {
+	struct arena_part *part, *next;
+	size_t used;
+};
+struct arena_mark arena_here(const struct arena *a);
+void arena_back(struct arena *a, struct arena_mark m);
 
 /* Bytes that grow. There's always a zero after the last one. */
 struct buf {

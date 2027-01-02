@@ -93,10 +93,15 @@ arena_get(struct arena *a, size_t n)
 	n = (n + 15) & ~(size_t)15;
 	if (p == NULL || p->room - p->used < n) {
 		size_t room = n > 65536 - sizeof(*p) ? n : 65536 - sizeof(*p);
-		struct arena_part *q = xcalloc(1, sizeof(*q) + room);
+		struct arena_part *q = a->spare;
 
-		q->room = room;
-		a->total += room;
+		if (q != NULL && room != n)
+			a->spare = q->next;
+		else {
+			q = xcalloc(1, sizeof(*q) + room);
+			q->room = room;
+			a->total += room;
+		}
 		/* A big one goes behind, so that what's left here is used. */
 		if (p != NULL && room == n) {
 			q->next = p->next;
@@ -130,8 +135,49 @@ arena_free(struct arena *a)
 		next = p->next;
 		free(p);
 	}
-	a->part = NULL;
+	for (p = a->spare; p != NULL; p = next) {
+		next = p->next;
+		free(p);
+	}
+	a->part = a->spare = NULL;
 	a->total = 0;
+}
+
+struct arena_mark
+arena_here(const struct arena *a)
+{
+	struct arena_part *p = a->part;
+
+	return (struct arena_mark){ p, p != NULL ? p->next : NULL, p != NULL ?
+	    p->used : 0 };
+}
+
+void
+arena_back(struct arena *a, struct arena_mark m)
+{
+	struct arena_part *p = a->part, *next;
+
+	/* Those that came since, and big ones behind the one of then */
+	for (; p != m.next; p = next) {
+		next = p->next;
+		if (p == m.part)
+			continue;
+		if (p->room == 65536 - sizeof(*p)) {
+			memset(p->data, 0, p->used);
+			p->used = 0;
+			p->next = a->spare;
+			a->spare = p;
+		} else {
+			a->total -= p->room;
+			free(p);
+		}
+	}
+	a->part = m.part;
+	if (m.part != NULL) {
+		m.part->next = m.next;
+		memset(m.part->data + m.used, 0, m.part->used - m.used);
+		m.part->used = m.used;
+	}
 }
 
 /* ---- Growing text ---- */
