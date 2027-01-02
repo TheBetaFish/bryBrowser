@@ -1319,7 +1319,9 @@ proxy_make(js *J, jsv target, jsv handler)
 	if (!js_is_obj(target) || !js_is_obj(handler))
 		js_type_error(J, "Cannot create proxy with a non-object as "
 		    "target or handler");
-	p = js_obj_make(J, OBJ_PROXY, sizeof(*p), J->protos[P_OBJECT]);
+	/* Nobody sees that one. It's there so that no other object has the same
+	 * shape: what's known about those isn't true for a proxy. */
+	p = js_obj_make(J, OBJ_PROXY, sizeof(*p), J->protos[P_PROXY]);
 	p->c.flags |= OBJ_ODD | (js_obj(target)->c.flags & (OBJ_CALLS |
 	    OBJ_BUILDS));
 	p->target = target;

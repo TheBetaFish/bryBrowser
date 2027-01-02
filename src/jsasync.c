@@ -1169,6 +1169,7 @@ js_module_space(js *J, struct js_module *m)
 	h->c.flags |= OBJ_ODD;
 	h->cls = &cls;
 	h->v = js_from_obj(map);
+	js_shape_alone(J, (struct js_obj *)h);
 	js_add(J, (struct js_obj *)h, SYM(toStringTag), js_text(J, "Module"),
 	    0);
 	m->space = js_from_obj(h);

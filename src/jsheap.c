@@ -1777,6 +1777,13 @@ shape_own(js *J, struct js_obj *o, bool fresh)
 	return o->shape = k;
 }
 
+/* Nothing that's remembered for objects of the same shape is for this one. */
+void
+js_shape_alone(js *J, struct js_obj *o)
+{
+	shape_own(J, o, false);
+}
+
 /* Something about an object that others inherit from has changed. */
 void
 js_epoch(js *J, struct js_obj *o)

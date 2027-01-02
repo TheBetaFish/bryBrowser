@@ -394,7 +394,7 @@ enum proto {
 	P_SET_ITER, P_STRING_ITER, P_REGEXP_ITER, P_GENERATOR, P_GEN_FN,
 	P_ASYNC_ITERATOR, P_ASYNC_GEN, P_ASYNC_GEN_FN, P_ASYNC_FN, P_PROMISE,
 	P_BUFFER, P_TYPED, P_TYPED_FIRST, P_VIEW = P_TYPED_FIRST + 11,
-	P_ITER_HELPER, P_WRAP_ITER, P_COUNT
+	P_ITER_HELPER, P_WRAP_ITER, P_PROXY, P_COUNT
 };
 
 struct js {
@@ -621,6 +621,7 @@ struct js_arr *js_arr_new(js *J, uint32_t room);
 void js_push(js *J, struct js_arr *a, jsv v);
 int js_find(js *J, struct js_obj *o, jsv key);		/* its slot, or -1 */
 uint32_t js_flags(const struct js_obj *o, int slot);
+void js_shape_alone(js *J, struct js_obj *o);
 void js_add(js *J, struct js_obj *o, jsv key, jsv v, uint32_t flags);
 void js_remove(js *J, struct js_obj *o, int slot);
 void js_reflag(js *J, struct js_obj *o, int slot, uint32_t flags);

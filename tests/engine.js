@@ -300,6 +300,18 @@ const order = [];
 	is(fails(() => new Function("return function () { let a = 1, b = 2, c = 3, d = 4; return [a, b, c, d, 'this one is wrong, and said at once']; let a; }")), "SyntaxError", "put off: still read");
 }
 
+{
+	/* What's remembered for plain objects isn't true for proxies. */
+	const at = (o, k) => o[k], kind = (o) => o.kind, text = (o) => o.toString, has = (o, k) => k in o;
+	const p = new Proxy({}, { get: (t, k) => "P" + String(k), has: () => true });
+	const got = [];
+
+	for (let i = 0; i < 3; i++)
+		for (const o of [{}, p])
+			got.push(at(o, "kind"), kind(o), text(o) === Object.prototype.toString, has(o, "kind"), at(o, "to" + "String") === Object.prototype.toString);
+	is(got.join(), Array(3).fill(",,true,false,true,Pkind,Pkind,false,true,false").join(), "proxies are no plain objects");
+}
+
 (async () => {
 	order.push(1);
 	await null;
