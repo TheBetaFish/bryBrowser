@@ -27,7 +27,6 @@ struct place {				/* where layout is at */
 	size_fn size;
 	float window_w, window_h, zoom;
 	bool tight;			/* as the page's kind wants it */
-	bool tied;			/* one goes by where another is */
 	struct box **late;		/* placed when all else is done */
 	int nlate, late_room;
 	struct box **anchor;		/* those with a name, in order */

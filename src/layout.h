@@ -49,7 +49,8 @@ struct box {
 				 * elsewhere */
 	bool waits;		/* it's to be placed by itself */
 	bool lates;		/* there are such ones in it, */
-	bool leaks;		/* which are placed in what's outside of it */
+	bool leaks;		/* which are placed in what's outside of it, or
+				 * go by where something else is */
 	const struct style *style;
 	struct node *node;
 	struct box *parent, *first, *last, *next;
@@ -174,7 +175,6 @@ struct layout {
 	int nkept;		/* with those of page_keeps(), or -1 */
 	float x, y;		/* how far the page is scrolled */
 	float tied_x, tied_y;	/* the same when it was laid out */
-	bool anchors;		/* something goes by where another thing is */
 	size_t size;		/* of the arena when all of it was new */
 	bool sticks;		/* something moves along with that */
 	bool stale;		/* the items aren't made yet: page_items() */

@@ -275,7 +275,18 @@ settle(struct place *p)
 	}
 }
 
-/* Those in k that are placed in something outside of b are placed again. */
+/* Does it go by where something else is? */
+static bool
+is_tied(const struct style *st)
+{
+	return st->anchor_area != NULL || st->by_anchor[0] != NULL ||
+	    st->by_anchor[1] != NULL || st->by_anchor[2] != NULL ||
+	    st->by_anchor[3] != NULL || st->size_anchor[0] != NULL ||
+	    st->size_anchor[1] != NULL;
+}
+
+/* Those in k that are placed in something outside of b, or next to something
+ * that could have moved, are placed again. */
 static void
 late_again(struct place *p, struct box *b, struct box *in)
 {
@@ -288,7 +299,7 @@ late_again(struct place *p, struct box *b, struct box *in)
 			    nobody(up)))
 				up = up->parent;
 			if (up == NULL || (up == b && (!holds_late(b) ||
-			    nobody(b)))) {
+			    nobody(b))) || is_tied(k->style)) {
 				if (!k->waits)
 					box_late(p, k, k->late_from,
 					    k->late_x, k->late_y);
@@ -1384,8 +1395,12 @@ anchor_at(struct place *p, struct span name, const struct box *for_b,
 		while (span_next(&all, &one, ','))
 			has = has || (one.n == name.n && memcmp(one.s, name.s,
 			    one.n) == 0);
-		if (!has || b == for_b || (b->kind != BOX_INLINE && !b->done &&
-		    b->kind != BOX_THING))
+		/* Not what's in it, nor what waits for its place */
+		for (k = b; k != NULL && !k->waits && k != for_b; k =
+		    k->parent)
+			;
+		if (!has || k != NULL || (b->kind != BOX_INLINE &&
+		    !b->done && b->kind != BOX_THING))
 			continue;
 		for (k = b; k != NULL; was = k, k = k->from) {
 			if (was != NULL && k->node != NULL && !k->made_up &&
@@ -1606,8 +1621,8 @@ late_layout(struct place *p, struct box *b, struct box *root)
 	struct tie t = { .p = p, .b = b, .fixed = st->position == W_fixed };
 	struct span area = { st->anchor_area, st->anchor_area != NULL ?
 	    strlen(st->anchor_area) : 0 }, all, one, word;
-	int i;
-	bool tied = area.n > 0;
+	struct box *up;
+	bool tied = is_tied(st);
 
 	/* What's around it may have been laid out more than once. */
 	if (!b->waits)
@@ -1616,14 +1631,11 @@ late_layout(struct place *p, struct box *b, struct box *root)
 	b->late_from = b->from;
 	b->late_x = b->x;
 	b->late_y = b->y;
-	for (i = 0; i < 4; i++)
-		tied = tied || st->by_anchor[i] != NULL;
-	tied = tied || st->size_anchor[0] != NULL || st->size_anchor[1] !=
-	    NULL;
 	tied_layout(p, b, root, tied ? &t : NULL, area);
 	if (!tied)
 		return;
-	p->tied = true;
+	for (up = b->parent; up != NULL; up = up->parent)
+		up->leaks = true;
 	b->tied = t.fixed;
 	if (st->anchor_tries == NULL || tied_fits(b, &t))
 		return;
@@ -1638,7 +1650,6 @@ late_layout(struct place *p, struct box *b, struct box *root)
 			k.flip_y = k.flip_y || span_is(word, "flip-block");
 			k.flip_x = k.flip_x || span_is(word, "flip-inline");
 		}
-		b->least = b->most = -1;
 		tied_layout(p, b, root, &k, here);
 		if (tied_fits(b, &k))
 			return;
@@ -2901,14 +2912,57 @@ layout_light(struct layout *l, const struct light *which, int n)
 	return true;
 }
 
+/* Is a before b in the page? */
 static bool
+is_before(const struct box *a, const struct box *b)
+{
+	const struct box *k;
+	int na = 0, nb = 0, deeper;
+
+	for (k = a; k != NULL; k = k->parent)
+		na++;
+	for (k = b; k != NULL; k = k->parent)
+		nb++;
+	deeper = na - nb;
+	for (; na > nb; na--)
+		a = a->parent;
+	for (; nb > na; nb--)
+		b = b->parent;
+	if (a == b)
+		return deeper < 0;
+	while (a->parent != b->parent) {
+		a = a->parent;
+		b = b->parent;
+	}
+	for (k = a->next; k != NULL && k != b; k = k->next)
+		;
+	return k != NULL;
+}
+
+/* The first in the page comes first. */
+static struct box *
+ties_next(struct box **ties, int n)
+{
+	struct box *first;
+	int i, at = 0;
+
+	for (i = 1; i < n; i++)
+		if (is_before(ties[i], ties[at]))
+			at = i;
+	first = ties[at];
+	ties[at] = ties[0];
+	return first;
+}
+
+static void
 lay(struct layout *l, struct doc *d, float window_w, float window_h, float zoom,
     size_fn size, float scroll_x, float scroll_y, bool again)
 {
 	struct place p = { .a = &l->arena, .size = size, .window_w = window_w,
 	    .window_h = window_h, .zoom = zoom, .tight = d->tight, .nanchors =
 	    -1, .scroll_x = scroll_x, .scroll_y = scroll_y };
-	int i;
+	struct box **ties = NULL;
+	int i = 0, k = 0, nties = 0;
 
 	l->root = p.root = boxes_make(d, &l->arena, size, again);
 	l->x = l->tied_x = scroll_x;
@@ -2916,17 +2970,27 @@ lay(struct layout *l, struct doc *d, float window_w, float window_h, float zoom,
 	box_layout(&p, l->root, window_w, window_h, window_w, -1, NULL, 0, 0);
 	settle(&p);
 	l->root->from = NULL;
-	for (i = 0; i < p.nlate; i++) {
-		late_layout(&p, p.late[i], l->root);
+	/* Those that go by where others are wait until the others are there. */
+	while (i < p.nlate || k < nties) {
+		if (i == p.nlate) {
+			late_layout(&p, ties_next(ties + k, nties - k),
+			    l->root);
+			k++;
+		} else if (is_tied(p.late[i]->style)) {
+			if (nties % 16 == 0)
+				ties = xrealloc(ties, sizeof(*ties) * (size_t)(
+				    nties + 16));
+			ties[nties++] = p.late[i++];
+		} else
+			late_layout(&p, p.late[i++], l->root);
 		settle(&p);
 	}
+	free(ties);
 	free(p.late);
 	free(p.anchor);
 	free(p.unsure);
-	l->anchors = p.tied;
 	l->w = 0;
 	l->h = l->root->h;
-	return !p.tied;
 }
 
 struct layout *
@@ -2945,10 +3009,10 @@ layout_again(struct layout *l, struct doc *d, float window_w, float window_h,
     float zoom, size_fn size, float scroll_x, float scroll_y)
 {
 	/* What isn't used any more is still there. */
-	if (l->anchors || l->arena.total > l->size * 3 + (4 << 20))
+	if (l->arena.total > l->size * 3 + (4 << 20))
 		return false;
-	return lay(l, d, window_w, window_h, zoom, size, scroll_x, scroll_y,
-	    true);
+	lay(l, d, window_w, window_h, zoom, size, scroll_x, scroll_y, true);
+	return true;
 }
 
 void
