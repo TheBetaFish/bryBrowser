@@ -46,6 +46,7 @@ struct request {
 	bool peeks;		/* what the page needs is told while it comes:
 				 * see part, and ahead.h */
 	bool early;		/* asked for before the page does */
+	bool greets;		/* see net_greet() */
 	void *who;		/* for the one who asked */
 	int what;
 	int id;
@@ -95,6 +96,9 @@ void net_start(void);
 /* The request belongs to the network until net_done gives it back. Fill in what
  * is wanted, with memory from xmalloc. */
 void net_ask(struct request *r);
+/* Something from this server will probably be wanted soon: make the connection,
+ * but ask for nothing yet. */
+void net_greet(const char *url);
 int net_fd(void);			/* can be read when one is done */
 struct request *net_done(void);		/* or NULL */
 void net_stop(struct request *r);	/* still comes back, but sooner */

@@ -149,6 +149,8 @@ link(struct ahead *a, const struct wanted_tag *t, struct buf *out)
 	if (t->href.there && !t->disabled && (sheet || early) && (t->media.n ==
 	    0 || !value_is(t->media, "print")))
 		found(a, t->href, '=', out);
+	else if (t->href.there && value_has(t->rel, "preconnect"))
+		found(a, t->href, '-', out);
 }
 
 /* The tag that ends this one's text, if that isn't made of tags: what's in

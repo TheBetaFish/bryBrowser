@@ -14,7 +14,8 @@ struct ahead {
 
 /* Look at more of it: text is all that has come, from the beginning. For each
  * file a line is added to out: the address as it's written there, after a '=',
- * or after a '<' for what <base> says that others start from. */
+ * after a '-' if it's only a server that will be needed, or after a '<' for
+ * what <base> says that others start from. */
 void ahead_look(struct ahead *a, const char *text, size_t n, struct buf *out);
 
 #endif

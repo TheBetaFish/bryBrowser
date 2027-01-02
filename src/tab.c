@@ -1058,6 +1058,12 @@ page_needs(struct tab *t, struct request *part)
 			base = url;
 			continue;
 		}
+		if (*at == '-') {
+			if (!ads_blocked(part->url, url))
+				net_greet(url);
+			free(url);
+			continue;
+		}
 		if (!starts(url, "http") || !page_allowed(part->url, url) ||
 		    ads_blocked(part->url, url) || settings.no_scripts) {
 			free(url);

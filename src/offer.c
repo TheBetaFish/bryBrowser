@@ -209,6 +209,10 @@ offer_look(bool more)
 			break;
 		}
 	free(all);
+	/* It's most likely where it goes next. An address that isn't known may
+	 * only be the first part of another. */
+	if (row[0].is != OFFER_GO && row[0].is != OFFER_TAB && nrows > 0)
+		net_greet(row[0].is == OFFER_SEARCH ? url_search : row[0].url);
 }
 
 static struct area

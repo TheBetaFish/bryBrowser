@@ -27,6 +27,10 @@ It isn't built on WebKit, Chromium or Firefox. All of this is its own code:
 - the fonts that are installed on the computer, for pages that ask for them and for
   letters of other scripts and emoji ("Use installed fonts" in the settings turns
   that off)
+- small animations in the window itself, which the settings can turn off. Pages
+  are told then, too (`prefers-reduced-motion`)
+- connections are made a moment before they're needed: when a link is pressed,
+  while an address is typed, and where a page says so
 - things that move: transitions, animations, turning, scaling, blur and clipping
 - SVG with its filters (`<filter>`), masks and clipping, in pictures, on pages and
   for other parts of pages

@@ -2224,6 +2224,10 @@ press(const struct bde_event *e)
 		if (card_seen() && card.kind != CARD_SAVE)
 			card_drop();
 		tabs.acted = now_ms();
+		/* The button goes up a tenth of a second later. */
+		if (e->button != 3 && tab_under(t)->over != NULL &&
+		    !t->offline && !ads_blocked(t->url, tab_under(t)->over))
+			net_greet(tab_under(t)->over);
 		ui.in_page = true;
 		place();
 		mouse_tell(e, MOUSE_DOWN);

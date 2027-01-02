@@ -1458,6 +1458,24 @@ get_kept(struct request *r)
 	buf_free(&b);
 }
 
+/* A connection for whoever comes next */
+static void
+greet(struct request *r)
+{
+	struct conn *c;
+	struct url u;
+	char key[300];
+
+	if (!url_split(r->url, &u))
+		return;
+	snprintf(key, sizeof(key), "%s %s %d", u.scheme, u.host, u.port);
+	c = conn_get(&u, key, r, false, &r->error);
+	if (c != NULL && c->lane == NULL)
+		conn_keep(c);
+	else
+		conn_free(c);		/* only its lane */
+}
+
 static void *
 work(void *arg)
 {
@@ -1475,6 +1493,11 @@ work(void *arg)
 			todo_end = &todo;
 		pthread_mutex_unlock(&lock);
 
+		if (r->greets) {
+			greet(r);
+			net_free(r);
+			continue;
+		}
 		if (r->stop)
 			;
 		else if (starts(r->url, "file:"))
@@ -1758,6 +1781,39 @@ net_ask(struct request *r)
 	}
 	if (r->key != NULL && join(r))
 		return;
+	pthread_mutex_lock(&lock);
+	*todo_end = r;
+	todo_end = &r->next;
+	pthread_cond_signal(&wake);
+	pthread_mutex_unlock(&lock);
+}
+
+void
+net_greet(const char *url)
+{
+	static struct { char key[300]; int64_t then; } lately[16];
+	char key[300];
+	struct request *r;
+	struct url u;
+	int64_t now = now_ms();
+	int i, oldest = 0;
+
+	if ((!starts(url, "https:") && !starts(url, "http:")) ||
+	    !url_split(url, &u) || u.host[0] == '\0')
+		return;
+	snprintf(key, sizeof(key), "%s %s %d", u.scheme, u.host, u.port);
+	for (i = 0; i < COUNT(lately); i++) {
+		if (strcmp(lately[i].key, key) == 0 && now -
+		    lately[i].then < IDLE_MS)
+			return;
+		if (lately[i].then < lately[oldest].then)
+			oldest = i;
+	}
+	strcpy(lately[oldest].key, key);
+	lately[oldest].then = now;
+	r = xcalloc(1, sizeof(*r));
+	r->url = xstrdup(url);
+	r->greets = true;
 	pthread_mutex_lock(&lock);
 	*todo_end = r;
 	todo_end = &r->next;
