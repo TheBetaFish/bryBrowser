@@ -236,6 +236,23 @@ fence_reader(void)
 }
 
 bool
+fence_fonts(const char *const *folders)
+{
+	/* Some of them are links to these. */
+	static const char *const more[] = { "/usr/share", "/usr/local/share",
+	    "/nix/store", "/gnu/store" };
+	int fd = rules_begin(), i;
+	bool ok;
+
+	while (fd >= 0 && *folders != NULL)
+		rules_add(fd, *folders++, MAY_READ | MAY_LIST);
+	for (i = 0; fd >= 0 && i < COUNT(more); i++)
+		rules_add(fd, more[i], MAY_READ | MAY_LIST);
+	ok = rules_end(fd);
+	return calls_end(false) && ok;
+}
+
+bool
 fence_folders(const char *const *folders)
 {
 	int fd = rules_begin();
@@ -267,6 +284,13 @@ fence_nursery(void)
 bool
 fence_reader(void)
 {
+	return false;
+}
+
+bool
+fence_fonts(const char *const *folders)
+{
+	(void)folders;
 	return false;
 }
 

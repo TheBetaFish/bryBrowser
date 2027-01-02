@@ -360,6 +360,10 @@ doc_drop(struct page *p)
 	p->waits = NULL;
 	p->scrolled_in = NULL;
 	p->scrolled = p->laid = p->soon = p->going.on = false;
+	p->wheels = p->wheels_all = false;
+	free(p->wheel);
+	p->wheel = NULL;
+	p->nwheel = 0;
 	p->rests = 0;
 	p->nwaits = p->waits_room = 0;
 	p->doc_id++;
@@ -390,6 +394,7 @@ doc_drop(struct page *p)
 	typecase_free(p->letters);
 	p->letters = NULL;
 	seen_free(&p->seen);
+	seen_free(&p->seen_top);
 	css_free(p->own_faces);
 	p->own_faces = NULL;
 	css_kept_free(p->styles);
@@ -1155,7 +1160,7 @@ doc_set(struct page *p, char *text, size_t len, bool plain)
 	p->since = now_ms();
 	page_layout(p, NULL, false);
 	p->need_style = p->need_all = true;
-	p->later = 0;
+	p->later = p->rest = 0;
 	p->x = p->y = 0;
 	if ((t = p->doc->title) != NULL && *t != '\0')
 		p->title = xstrdup(t);
@@ -1506,6 +1511,7 @@ got_entry(struct entry *e, struct request *r, struct page *p)
 		if (e->what == WHAT_FONT) {
 			typecase_came(p->letters, e, e->font);
 			seen_free(&p->seen);
+			seen_free(&p->seen_top);
 			page_layout(p, NULL, false);
 			return;
 		}
@@ -1782,6 +1788,7 @@ static bool
 style_some(struct page *p)
 {
 	struct node *const *all, *n, *top;
+	const struct light *light;
 	const struct placed *placed;
 	const char *ids[32];
 	int i, k, news, nids = 0;
@@ -1826,8 +1833,12 @@ style_some(struct page *p)
 	else if (news == NEWS_PLACE)
 		for (k = css_placed(p->styles, &placed), i = 0; i < k; i++)
 			page_layout(p, placed[i].n, placed[i].same);
-	else if (news == NEWS_LOOK && !p->need_layout)
-		items_make(p);
+	else if (!p->need_layout) {
+		k = css_light(p->styles, &light);
+		if (news == NEWS_LOOK || (news == NEWS_LIGHT && !layout_light(
+		    p->layout, light, k)))
+			items_make(p);
+	}
 	if (news != NEWS_NONE)
 		p->need_draw = p->laid = true;
 	return true;
@@ -1864,6 +1875,10 @@ style(struct page *p)
 		s[k++] = no_ads;
 	}
 	typecase_rules(p->letters, s, k, &p->around);
+	for (n = p->doc->root->first; n != NULL && n->tag != TAG_html; n =
+	    n->next)
+		;
+	letters_tongue(n != NULL ? node_attr(n, "lang") : NULL);
 	css_style(p->doc, s, roots, k, &p->around, &p->styles, p->moves,
 	    page_was);
 	p->dark = css_dark(p->doc);
@@ -1892,6 +1907,7 @@ letters_want(struct page *p)
 		if (e != NULL && !e->loading) {
 			typecase_came(p->letters, e, e->font);
 			seen_free(&p->seen);
+			seen_free(&p->seen_top);
 			here = here || e->font != NULL;
 		}
 	}
@@ -2122,7 +2138,8 @@ page_flush(struct page *p, bool layout)
 		}
 	}
 	if (p->layout != NULL)
-		p->layout->nfar = -1;	/* A shadow can reach farther now. */
+		/* A shadow can reach farther now. */
+		p->layout->nfar = p->layout->layers = -1;
 	if (!layout || !p->need_layout)
 		return;
 	thing_zoom = p->zoom;
@@ -2164,6 +2181,7 @@ void
 page_moves(struct page *p, int64_t now)
 {
 	struct node *const *all;
+	const struct light *light;
 	int i, k;
 
 	if (p->moves == NULL || p->styles == NULL || p->need_style)
@@ -2173,9 +2191,10 @@ page_moves(struct page *p, int64_t now)
 	    p->styles), svg_colors, p)) {
 	case MOVES_NOTHING:
 		break;
-	case MOVES_FAINT:
-		if (!p->need_layout && p->layout != NULL && !layout_faint(
-		    p->layout, motions_faint(p->moves)))
+	case MOVES_LIGHT:
+		k = motions_light(p->moves, &light);
+		if (!p->need_layout && p->layout != NULL && !layout_light(
+		    p->layout, light, k))
 			items_make(p);
 		p->need_draw = p->laid = true;
 		break;
@@ -2236,15 +2255,17 @@ page_ready(struct page *p, int64_t now)
 		return drawn;
 	}
 	/* Pictures come one after the other: not a new layout for each. What
-	 * scripts do is wanted at once. */
-	if (p->shown && p->later > now && (!p->soon || p->cost > 100))
+	 * scripts do and what moves is wanted at once, but for a moment to
+	 * hear what the user does. */
+	if (p->shown && (p->soon ? p->rest : p->later) > now)
 		return drawn;
 	now = now_ms();
 	page_flush(p, true);
 	p->cost = (int)(now_ms() - now);
 	p->soon = false;
 	p->shown = true;
-	p->later = now + (now_ms() - now) * 4 + 100;
+	p->later = now + (p->cost < 100 ? p->cost * 4 : 400) + 100;
+	p->rest = now + p->cost + (p->cost < 120 ? p->cost / 8 : 15);
 	i = (int)p->y;
 	p->x = fminf(p->x, fmaxf(p->layout->w - p->w, 0));
 	p->y = fminf(p->y, fmaxf(p->layout->h - p->h, 0));
@@ -2266,8 +2287,9 @@ page_when(const struct page *p)
 	int64_t t = 0;
 
 	if (p->doc != NULL && (p->need_style || p->need_layout))
-		t = p->later > 0 && !(p->soon && p->shown && p->cost <= 100) ?
-		    p->later : 1;
+		t = p->soon && p->shown ? p->rest : p->later;
+	if (t <= 0 && p->doc != NULL && (p->need_style || p->need_layout))
+		t = 1;
 	if (p->next > 0 && (t == 0 || p->next < t))
 		t = p->next;
 	if (p->refresh_at > 0 && (t == 0 || p->refresh_at < t))
@@ -2305,17 +2327,17 @@ page_size(struct page *p, float w, float h, float zoom)
 	p->h = h;
 	if (zoom != p->zoom || at > 0) {
 		p->zoom = zoom;
-		p->later = 0;
+		p->later = p->rest = 0;
 		page_ready(p, now_ms());
 		if (p->layout != NULL)
 			page_scroll(p, p->x, at * p->layout->h);
 		p->need_draw = true;
 	}
-	p->later = 0;
+	p->later = p->rest = 0;
 }
 
-/* The cursor in what's edited */
-static void
+/* The cursor in what's edited. True if that stays in the window. */
+static bool
 cursor_put(struct page *p, struct sight *s)
 {
 	const struct item *in;
@@ -2325,7 +2347,7 @@ cursor_put(struct page *p, struct sight *s)
 	if (!page_edits(p) || !p->chosen || p->sel[0].node != p->sel[1].node ||
 	    p->sel[0].at != p->sel[1].at || edit_host(p->sel[0].node) !=
 	    p->focus || !choose_where(p, p->sel[0], s->caret, &fixed, &in))
-		return;
+		return false;
 	s->caret[2] = fmaxf(roundf(p->zoom), 1);
 	for (i = 0; i < 4; i++)
 		s->caret_cut[i] = in != NULL && in->group == 0 ? in->clip[i] :
@@ -2343,6 +2365,7 @@ cursor_put(struct page *p, struct sight *s)
 	s->caret_color = p->focus->style == NULL ? 0xff000000 :
 	    p->focus->style->caret != 0 ? p->focus->style->caret :
 	    p->focus->style->color;
+	return fixed || (in != NULL && in->stays);
 }
 
 bool
@@ -2351,15 +2374,16 @@ page_edits(const struct page *p)
 	return p->focus != NULL && edit_host(p->focus) == p->focus;
 }
 
-bool
-page_draw(struct page *p, struct image *im, bool cursor, bool focused,
-    struct places *places, const struct image *was, int *at)
+/* What to draw, and what's marked in it: free() that. stays: the cursor does */
+static struct range *
+draw_what(struct page *p, struct sight *out, bool cursor, bool focused,
+    struct places *places, bool *stays)
 {
 	struct sight s = page_sight(p);
 	struct range *g = xmalloc(sizeof(*g) * (size_t)(p->nfound + 1));
 	int n = 0, i;
-	bool some = true;
 
+	*stays = false;
 	keep_up(p);
 	choose_spots(p);
 	for (i = 0; i < p->nfound; i++) {
@@ -2383,11 +2407,23 @@ page_draw(struct page *p, struct image *im, bool cursor, bool focused,
 	if (!focused)
 		s.focus = NULL;
 	else if (cursor)
-		cursor_put(p, &s);
+		*stays = cursor_put(p, &s);
 	s.places = places;
 	/* What's behind a frame is seen through it, but if that can be dark and
 	 * this page doesn't know of such things, it has to be white. */
 	s.clear = about.kin.kind == KIN_FRAME && p->dark == about.dark;
+	*out = s;
+	return g;
+}
+
+bool
+page_draw(struct page *p, struct image *im, bool cursor, bool focused,
+    struct places *places, const struct image *was, int *at)
+{
+	struct sight s;
+	bool some = true, stays;
+	struct range *g = draw_what(p, &s, cursor, focused, places, &stays);
+
 	if (at != NULL)
 		some = seen_paint(im, was, &s, &p->seen, about.kin.kind ==
 		    KIN_FRAME ? (int)p->bar : 0, at);
@@ -2396,6 +2432,72 @@ page_draw(struct page *p, struct image *im, bool cursor, bool focused,
 	p->next = s.next;
 	free(g);
 	return some;
+}
+
+/* Can the window scroll it by itself? */
+bool
+page_reels(struct page *p)
+{
+	if (p->stale)
+		page_flush(p, true);
+	if (p->layout == NULL || about.kin.kind != KIN_TAB)
+		return false;
+	page_items(p);
+	keep_up(p);
+	return paint_layers(p->layout);
+}
+
+/* The same in two layers, if page_reels() says that it can be. */
+void
+page_draw_reel(struct page *p, struct reeled *o, bool cursor, bool focused,
+    struct places *places)
+{
+	struct sight s, top;
+	bool stays, seen;
+	struct range *g = draw_what(p, &s, cursor, focused, places, &stays);
+	int see = (int)p->y, i;
+	float r[4];
+
+	s.view_w = (float)o->to->w;
+	s.view_h = (float)o->high;
+	top = s;
+	s.layer = LAYER_PAGE;
+	s.y = 0;
+	if (stays)
+		s.caret[2] = 0;
+	else {
+		top.caret[2] = 0;
+		for (i = 1; i < 4; i += 2) {
+			s.caret[i] += i == 1 ? p->y : 0;
+			s.caret_cut[i] += p->y;
+		}
+	}
+	o->page = seen_reel(o->to, o->was, &s, &p->seen, o->y0, o->y1, see,
+	    see + o->high, o->at);
+	top.layer = LAYER_TOP;
+	top.clear = true;
+	top.places = NULL;
+	top.below = o->page ? o->to : o->was;
+	top.below_y = see;
+	/* What's behind glass is another thing as soon as that changes. */
+	seen = p->below_y != see;
+	for (i = 0; i < p->layout->nitems && !seen && o->page; i++) {
+		if (p->layout->items[i].kind != ITEM_OPEN)
+			continue;
+		seen = paint_glass(p->layout, i, r) && r[0] < (float)o->at[2] &&
+		    r[2] > (float)o->at[0] && r[1] < (float)(o->at[3] - see) &&
+		    r[3] > (float)(o->at[1] - see);
+		i = paint_shut(p->layout, i);
+	}
+	p->below_id += seen;
+	p->below_y = see;
+	top.below_id = p->below_id;
+	o->over = seen_paint(o->top, o->top_was, &top, &p->seen_top, 0,
+	    o->top_at);
+	o->nwhere = seen_where(p->seen_top, o->top->w, o->top->h, o->where);
+	p->next = s.next == 0 || (top.next != 0 && top.next < s.next) ?
+	    top.next : s.next;
+	free(g);
 }
 
 /* ---- Looking for words ---- */

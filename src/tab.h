@@ -3,6 +3,7 @@
 #define TAB_H
 
 #include "net.h"
+#include "reel.h"
 #include "wire.h"
 
 struct pollfd;
@@ -113,7 +114,10 @@ struct tab {
 	int front;		/* the one to show, or -1 */
 	bool front_old;		/* that's in the old room */
 	int front_w, front_h;
-	int before;		/* not needed when that was drawn, or -1 */
+	int before;		/* those that aren't needed when that was drawn:
+				 * 1 and 2, and 4 and 8 for what's on top */
+	struct reeling reel;	/* if it's one that the window scrolls */
+	uint32_t *made;		/* that with what's on top: for tab_draw() */
 
 	/* What it says about itself */
 	bool busy, scripts;
@@ -141,6 +145,7 @@ extern struct tabs {
 	bool changed;		/* there's something else to draw */
 	bool some;		/* only a part of the page is new: */
 	int part[4];		/* left, top, right, bottom */
+	bool beat;		/* it's time for the next picture: it moves */
 	bool moved;		/* the pointer may be another one */
 	bool told_open;
 	void (*notice)(const char *text);
@@ -181,7 +186,10 @@ void tab_save(struct tab *t, const char *url);
 const char *tab_title(const struct tab *t);
 bool tab_busy(const struct tab *t);
 
-void tabs_look(void);		/* the colors are others */
+void tabs_look(void);
+/* Answers of the helper that knows the installed fonts */
+void tabs_fonts(void);
+extern char *tabs_letters;	/* their names, or NULL until they're known */
 void tab_place(struct tab *t, int w, int h, int shown, bool in_use,
     bool focused);
 void tab_do(struct tab *t, int what);
@@ -195,6 +203,9 @@ void tab_dump(struct tab *t, bool now);
 /* What to show of it, or NULL; and it was */
 const uint32_t *tab_front(const struct tab *t);
 void tab_drawn(struct tab *t);
+bool tab_frames(const struct tab *t);	/* there are others in it to be seen */
+void room_free(struct room *r);
+bool tab_in_use(const struct tab *t);	/* the tab is the one in front */
 
 /* ---- What's inside of it: kin.c ---- */
 struct tab *tab_top(struct tab *t);

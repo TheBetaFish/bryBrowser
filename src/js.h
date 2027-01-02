@@ -410,6 +410,15 @@ struct js {
 	struct js_obj *protos[P_COUNT];
 	struct js_shape *no_proto;
 	uint32_t age;			/* goes up when a prototype changes */
+	/* Ways that were found for any place in the scripts: some see objects
+	 * of many shapes. Holder: see struct js_cache. None: it isn't there */
+	struct js_way {
+		struct js_shape *shape;
+		jsv key;
+		struct js_obj *holder;
+		uint32_t slot, age;
+		bool none;
+	} ways[1024];
 
 	struct js_obj *global;
 	struct js_obj *lexical;		/* let and const outside functions */

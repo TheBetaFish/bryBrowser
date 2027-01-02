@@ -26,7 +26,7 @@ OBJS	= src/base.o src/url.o src/inflate.o src/net.o src/shelf.o src/h2.o src/h3.
 	  src/layout.o src/lines.o src/flex.o src/columns.o src/grid.o src/table.o src/font.o \
 	  src/edit.o src/paint.o src/seen.o src/page.o src/scroll.o src/choose.o src/jsdom.o src/world.o src/motion.o src/canvas.o src/jsmedia.o src/jsaudio.o \
 	  src/policy.o src/keeper.o src/hands.o src/fence.o src/wire.o src/cell.o src/trace.o src/cookies.o src/fetch.o \
-	  src/recall.o src/wasm.o src/wasmrun.o src/wasmfast.o src/jswasm.o src/ads.o src/logins.o src/pack.o src/pdf.o src/print.o src/own.o src/view.o src/tab.o src/downs.o src/kin.o src/vault.o src/inner.o $(MEDIA) $(JS)
+	  src/recall.o src/wasm.o src/wasmrun.o src/wasmfast.o src/jswasm.o src/ads.o src/logins.o src/pack.o src/pdf.o src/print.o src/own.o src/view.o src/fonts.o src/reel.o src/tab.o src/downs.o src/kin.o src/vault.o src/inner.o $(MEDIA) $(JS)
 HDRS	= src/base.h src/blend.h src/cert.h src/colors.h src/crypto.h src/css.h src/cssint.h \
 	  src/curves.h src/dom.h src/edit.h src/entities.h src/font.h src/keeper.h src/hands.h src/fence.h src/letters.h src/typeface.h src/layout.h src/layoutint.h \
 	  src/net.h src/shelf.h src/h2.h src/h3.h src/quic.h src/qpack.h src/lane.h src/page.h src/paint.h src/seen.h src/picture.h src/roots.h src/shape.h \
@@ -37,7 +37,7 @@ HDRS	= src/base.h src/blend.h src/cert.h src/colors.h src/crypto.h src/css.h src
 	  src/bools.h src/box.h src/film.h src/filmint.h src/crew.h src/av1int.h src/av1pix.h src/av1tab.h src/av1maketab.h src/av1turn.h src/mp3tab.h src/aactab.h \
 	  src/opus.h src/opustab.h src/sound.h src/vp9tab.h src/player.h src/tone.h \
 	  src/speaker.h src/jsmedia.h src/jsaudio.h src/graph.h src/graphint.h \
-	  src/spectrum.h src/soundfile.h
+	  src/spectrum.h src/soundfile.h src/spring.h src/reel.h src/fonts.h
 
 all: bryBrowser
 
@@ -80,6 +80,7 @@ check: bryBrowser tests/fence/try tests/try tests/js tests/lock tests/keep tests
 	tests/seen 1 60 tests/look.html tests/chat.html tests/moving.html \
 	    tests/letters.html tests/edit.html tests/print.html
 	tests/seen 1 500 tests/seen.html
+	tests/seen 1 300 tests/layers.html
 	tests/pack
 	tests/quic
 	tests/print.py ./bryBrowser

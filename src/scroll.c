@@ -129,6 +129,69 @@ next_in(struct node *n, struct node *in, bool inside)
 }
 
 /* Where it should stop on the way from "from" to "to" */
+bool
+page_locked(const struct page *p)
+{
+	const struct style *st = p->doc != NULL ? style_for(p, NULL) : NULL;
+	const struct node *body = p->doc != NULL ? p->doc->body : NULL;
+
+	if (st != NULL && st->overflow_y == W_visible && st->overflow_x ==
+	    W_visible && body != NULL)
+		st = body->style;	/* That's for the window, too. */
+	return st != NULL && (st->overflow_y == W_hidden || st->overflow_y ==
+	    W_clip);
+}
+
+bool
+page_keeps_none(const struct page *p)
+{
+	return !page_locked(p) && snaps(style_for(p, NULL), false) == 0;
+}
+
+int
+page_keeps(struct page *p, struct wheeled *to)
+{
+	struct layout *l = p->layout;
+	struct node *n, *top;
+	float r[4];
+	bool fixed;
+	int i, g;
+
+	if (p->wheels_all || page_locked(p) || snaps(style_for(p, NULL), false)
+	    != 0)
+		return -1;
+	for (g = 0, i = l->nkeep; l->nkept < 0 && g < p->nwheel; g++) {
+		n = p->wheel[g];
+		for (top = n; top->parent != NULL || top->host != NULL; top =
+		    top->parent != NULL ? top->parent : top->host)
+			;
+		if (n->box == NULL || top != p->doc->root || !layout_rect(n,
+		    r, &fixed))
+			continue;
+		if (i < KEEPS)
+			l->keep[i] = (struct wheeled){ { r[0], r[1], r[0] +
+			    r[2], r[1] + r[3] }, 0, fixed };
+		i++;
+	}
+	if (l->nkept < 0)
+		l->nkept = i;
+	if (l->nkept > KEEPS)
+		return -1;
+	for (i = 0; i < l->nkept; i++) {
+		struct wheeled k = l->keep[i];
+
+		for (g = k.group; g > 0; g = l->groups[g - 1].outer) {
+			r[0] = r[1] = 1e9f;
+			r[2] = r[3] = -1e9f;
+			matrix_rect(l->groups[g - 1].m, k.r[0], k.r[1], k.r[2],
+			    k.r[3], r);
+			memcpy(k.r, r, sizeof(r));
+		}
+		to[i] = k;
+	}
+	return l->nkept;
+}
+
 float
 page_snap(const struct page *p, const struct node *in, bool aside, float from,
     float to)
@@ -489,8 +552,12 @@ page_share(struct page *p, const struct node *n, struct span line,
 		/* Where it would be without moving itself */
 		if (!layout_seen(of, &x, &y, &fixed) || (in == NULL && fixed))
 			return NAN;
-		x -= len_px(st->move_x, b->w) + len_px(st->also_x, b->w);
-		y -= len_px(st->move_y, b->h) + len_px(st->also_y, b->h);
+		x -= len_px(st->move_x, b->w);
+		y -= len_px(st->move_y, b->h);
+		if (!st->slides || !st->turns) {
+			x -= len_px(st->also_x, b->w);
+			y -= len_px(st->also_y, b->h);
+		}
 		a = aside ? x : y;
 		if (in != NULL) {
 			if (!layout_seen(in, &r[0], &r[1], &same))

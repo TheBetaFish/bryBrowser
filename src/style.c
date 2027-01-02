@@ -4464,6 +4464,11 @@ struct job {
 	struct motions *moving;
 	struct found found[FOUND_MOST];
 	struct found usual_found[256];
+	/* For what's made already: where that is (or NULL), what was found for
+	 * this one, and what stands for the style of its parent */
+	struct ready_made *ready;
+	uint64_t from;
+	const struct style *like;
 };
 
 static void
@@ -4906,6 +4911,107 @@ holder_room(struct style *st, const struct node *n)
 		st->in_h = up->hold_h;
 }
 
+static uint64_t
+stir(uint64_t h, uint64_t v)
+{
+	h = (h ^ v) * 11400714819323198485u;
+	return h ^ h >> 29;
+}
+
+/* ---- The same again ----
+ * Most elements look like others: with the same rules, and in one that looks
+ * the same, it comes out the same. So each style is kept as it was made. */
+
+struct ready_made {
+	struct one_ready {
+		uint64_t key;
+		struct style *st;	/* or NULL: none */
+		bool dark, own_vars;
+	} *all;
+	int n, room;			/* a power of 2 */
+};
+
+/* Does old_ways() do anything for it? */
+static bool
+in_old_ways(const struct node *n)
+{
+	static const char *const said[] = { "width", "height", "frameborder",
+	    "bgcolor", "background", "text", "link", "color", "face", "size",
+	    "align", "valign", "nowrap", "clear", "type", "hspace", "vspace",
+	    "border", "cellpadding", "cellspacing", "dir", "hidden", "start",
+	    "value", "rows", "cols", "wrap", "lang", "fill", "stroke" };
+	static const char *name[COUNT(said)];
+	int i, k;
+
+	if (n->space == SPACE_SVG)
+		return true;
+	if (n->tag == TAG_td || n->tag == TAG_th || n->tag == TAG_li)
+		return true;
+	if (name[0] == NULL)
+		for (i = 0; i < COUNT(said); i++)
+			name[i] = intern(said[i], strlen(said[i]));
+	for (i = 0; i < n->nattrs; i++)
+		for (k = 0; k < COUNT(said); k++)
+			if (n->attrs[i].name == name[k])
+				return true;
+	return false;
+}
+
+static struct one_ready *
+ready_find(struct ready_made *r, uint64_t key)
+{
+	size_t i, k;
+	int room = r->room;
+
+	if (r->n * 2 >= room) {
+		struct one_ready *old = r->all;
+
+		r->room = room > 0 ? room * 2 : 1024;
+		r->all = xcalloc((size_t)r->room, sizeof(*r->all));
+		for (i = 0; i < (size_t)room; i++) {
+			if (old[i].st == NULL)
+				continue;
+			for (k = old[i].key >> 20; r->all[k & (size_t)(r->room -
+			    1)].st != NULL; k++)
+				;
+			r->all[k & (size_t)(r->room - 1)] = old[i];
+		}
+		free(old);
+	}
+	for (k = key >> 20; r->all[k & (size_t)(r->room - 1)].st != NULL &&
+	    r->all[k & (size_t)(r->room - 1)].key != key; k++)
+		;
+	return &r->all[k & (size_t)(r->room - 1)];
+}
+
+/* What was made before, for st. True if there's such a one */
+static bool
+ready_take(struct job *j, struct style *st, const struct style *parent,
+    const struct one_ready *r)
+{
+	const struct vars *v;
+	struct vars *own;
+	size_t size;
+
+	if (r->st == NULL)
+		return false;
+	*st = *r->st;
+	j->c.dark = r->dark;
+	if (!r->own_vars) {
+		st->vars = parent->vars;
+		return true;
+	}
+	/* The variables are its own. */
+	v = r->st->vars;
+	size = sizeof(*v) + sizeof(v->v[0]) * (size_t)v->size;
+	own = arena_get(j->c.a, size);
+	memcpy(own, v, size);
+	own->of = st;
+	own->outer = parent->vars;
+	st->vars = own;
+	return true;
+}
+
 static struct style *
 make(struct job *j, const struct node *n, const struct style *parent,
     int nusual, int nfound, char pseudo, const struct style *was)
@@ -4913,9 +5019,45 @@ make(struct job *j, const struct node *n, const struct style *parent,
 	struct ctx *c = &j->c;
 	struct style *st = arena_get(c->a, sizeof(*st));
 	struct decl *own = NULL;
+	struct one_ready *ready = NULL;
+	const struct node *up;
 	const char *text;
 	int nown = 0, i, k, early, from, to;
+	uint64_t key = 0;
+	bool dark = c->dark;
 
+	if (pseudo == 0)
+		((struct node *)(uintptr_t)n)->like = NULL;
+	up = pseudo == 0 ? flat_up(n) : NULL;
+	if (j->ready != NULL && j->like != NULL && parent->clip_from == NULL &&
+	    n->over == 0 && (pseudo != 0 || (!in_old_ways(n) && (up == NULL ||
+	    up->style == NULL || up->style->holder == W_normal)))) {
+		union { float f; uint32_t u; } size = { c->root_size };
+
+		key = stir(stir(j->from, (uintptr_t)j->like), (uint64_t)n->tag
+		    << 16 | (uint64_t)n->space << 9 | (uint64_t)dark << 8 |
+		    (uint8_t)pseudo);
+		/* That of <html> is what it is without any. */
+		if (n->tag != TAG_html || pseudo != 0)
+			key = stir(key, size.u);
+		text = pseudo == 0 ? node_attr(n, "style") : NULL;
+		if (text != NULL && (!j->d->no_style_attrs ||
+		    n->styled_by_script))
+			for (; *text != '\0'; text++)
+				key = (key ^ (uint8_t)*text) * 1099511628211u;
+		key = stir(key, 77);
+		ready = ready_find(j->ready, key);
+		if (ready_take(j, st, parent, ready)) {
+			c->st = st;
+			c->parent = parent;
+			c->base = j->d->base;
+			if (pseudo == 0 && n->tag == TAG_html) {
+				c->root_size = root_size = st->font_size;
+				last_around.dark = c->dark;
+			}
+			goto made;
+		}
+	}
 	c->st = st;
 	c->parent = parent;
 	inherit(st, parent);
@@ -4983,12 +5125,31 @@ make(struct job *j, const struct node *n, const struct style *parent,
 		}
 	}
 	finish(c, n, pseudo != 0);
-	if (j->moving != NULL)
-		st = motion_style(j->moving, c, (struct node *)n, pseudo, was);
+	if (ready != NULL && st->clip_from == NULL) {
+		ready->key = key;
+		ready->st = arena_get(c->a, sizeof(*st));
+		*ready->st = *st;
+		ready->dark = c->dark;
+		ready->own_vars = st->vars != NULL && st->vars->of == st;
+		j->ready->n++;
+	} else
+		ready = NULL;
+made:
+	if (ready != NULL && pseudo == 0)
+		((struct node *)(uintptr_t)n)->like = ready->st;
+	if (j->moving != NULL) {
+		struct style *now = motion_style(j->moving, c, (struct node *)
+		    (uintptr_t)n, pseudo, was);
+
+		if (now != st && pseudo == 0)
+			((struct node *)(uintptr_t)n)->like = NULL;
+		st = now;
+	}
 	return st;
 }
 
 static struct sheet *usual_sheet;
+static bool any_holders;	/* some element is a container */
 static bool page_dark;
 
 /* ::selection is often for all elements, so the last one made is likely to be
@@ -5016,7 +5177,9 @@ chosen_look(struct job *j, const struct node *n, int nfound,
 		return last->st;
 	blank.color = COLOR_CURRENT;
 	blank.vars = n->style->vars;
+	j->like = NULL;
 	last->st = make(j, n, &blank, 0, nfound, 's', NULL);
+	j->like = n->like;
 	last->from = h;
 	last->vars = n->style->vars;
 	return last->st;
@@ -5056,6 +5219,9 @@ struct kept {
 	int nnew, new_room;
 	struct placed *placed;		/* some of them */
 	int nplaced, placed_room;
+	struct light *light;		/* see css_light() */
+	int nlight, light_room;
+	struct ready_made ready;
 };
 
 void
@@ -5076,6 +5242,8 @@ css_kept_free(struct kept *k)
 	reach_free(k->reach);
 	free(k->new);
 	free(k->placed);
+	free(k->light);
+	free(k->ready.all);
 	free(k);
 }
 
@@ -5087,13 +5255,6 @@ css_forget(struct kept *k)
 		return;
 	reach_free(k->reach);
 	k->reach = NULL;
-}
-
-static uint64_t
-stir(uint64_t h, uint64_t v)
-{
-	h = (h ^ v) * 11400714819323198485u;
-	return h ^ h >> 29;
 }
 
 /* One finder for the page and one for each shadow tree. Those whose sheets
@@ -5327,9 +5488,57 @@ news_of(const struct style *was, const struct style *is)
 	SAME(trans_waits); SAME(trans_eases); SAME(anim_names);
 	SAME(anim_times); SAME(anim_waits); SAME(anim_eases);
 	SAME(anim_counts); SAME(anim_ways); SAME(anim_fills);
-	SAME(anim_stops); SAME(vars); SAME(base);
+	SAME(anim_stops); SAME(vars); SAME(base); SAME(slides);
 #undef SAME
-	return memcmp(&a, &b, sizeof(a)) == 0 ? NEWS_LOOK : NEWS_PLACE;
+	return memcmp(&a, &b, sizeof(a)) != 0 ? NEWS_PLACE : css_alike(was,
+	    is) ? NEWS_LIGHT : NEWS_LOOK;
+}
+
+int
+css_alike(const struct style *was, const struct style *is)
+{
+	struct style a, b;
+	bool group;
+
+#define BOTH(f) ((was->f != NULL) == (is->f != NULL))
+	if ((was->bg >> 24 != 0) != (is->bg >> 24 != 0) || !BOTH(bg_image) ||
+	    !BOTH(shadow) || !BOTH(filter) || !BOTH(clip_path) || !BOTH(
+	    mask_image) || !BOTH(behind) || was->nmask != is->nmask)
+		return 0;
+#undef BOTH
+	memcpy(&a, was, sizeof(a));
+	memcpy(&b, is, sizeof(b));
+	group = was->opacity != is->opacity || was->transform != is->transform ||
+	    was->rotate != is->rotate || was->scale != is->scale || memcmp(
+	    &was->origin, &is->origin, sizeof(was->origin)) != 0 ||
+	    was->clip_path != is->clip_path;
+#define SAME(f) memcpy(&a.f, &b.f, sizeof(a.f))
+	SAME(opacity); SAME(transform); SAME(rotate); SAME(scale);
+	SAME(origin); SAME(clip_path);
+	if (was->slides && is->slides) {
+		group = group || memcmp(&was->also_x, &is->also_x, sizeof(
+		    was->also_x)) != 0 || memcmp(&was->also_y, &is->also_y,
+		    sizeof(was->also_y)) != 0;
+		SAME(also_x); SAME(also_y);
+	}
+	if (is->overflow_x == W_visible || is->overflow_y == W_visible) {
+		SAME(radius); SAME(radius_down); SAME(ovals);
+	}
+	SAME(bg); SAME(border_color); SAME(outline_color); SAME(color);
+	SAME(deco_color); SAME(bg_image); SAME(bg_place); SAME(bg_sizes);
+	SAME(bg_repeats); SAME(bg_clips); SAME(bg_clip); SAME(bg_origins);
+	SAME(bg_mixed); SAME(mask_place); SAME(mask_sizes); SAME(mask_image);
+	SAME(mask); SAME(shadow); SAME(filter); SAME(behind); SAME(spot);
+	SAME(back); SAME(nback); SAME(bg_stills);
+	SAME(trans_ways); SAME(trans_props); SAME(trans_times);
+	SAME(trans_waits); SAME(trans_eases); SAME(anim_names);
+	SAME(anim_times); SAME(anim_waits); SAME(anim_eases);
+	SAME(anim_counts); SAME(anim_ways); SAME(anim_fills);
+	SAME(anim_stops); SAME(vars); SAME(base);
+	if (is->outline_style == W_none)
+		SAME(outline_said);
+#undef SAME
+	return memcmp(&a, &b, sizeof(a)) != 0 ? 0 : group ? 2 : 1;
 }
 
 static void
@@ -5382,8 +5591,24 @@ news_add(struct kept *k, struct node *n, const struct style *was,
 		return is;
 	if (is->vars != NULL && is->vars->of == is)
 		((struct vars *)(uintptr_t)is->vars)->of = old;
+	if (news == NEWS_LIGHT && css_alike(was, is) == 2) {
+		if (k->nlight == k->light_room) {
+			k->light_room = k->light_room * 2 + 16;
+			k->light = xrealloc(k->light, sizeof(*k->light) *
+			    (size_t)k->light_room);
+		}
+		k->light[k->nlight++] = (struct light){ old, is == n->style ? n
+		    : NULL };
+	}
 	*old = *is;
 	return old;
+}
+
+int
+css_light(const struct kept *k, const struct light **all)
+{
+	*all = k->light;
+	return k->nlight;
 }
 
 int
@@ -5610,6 +5835,7 @@ css_style(struct doc *d, struct sheet *const *sheets,
 	j->d = d;
 	j->visited = visited;
 	j->moving = moving;
+	j->ready = &kept->ready;
 	if (moving != NULL && all)
 		motion_begin(moving, sheets, nsheets);
 	for (n = d->root; n != NULL && all; n = node_next(n, NULL))
@@ -5630,8 +5856,10 @@ css_style(struct doc *d, struct sheet *const *sheets,
 	asks = reach_kind(kept->reach, 's');
 	kept->turn = typecase_turn();
 	kept->news = all ? NEWS_PLACE : NEWS_NONE;
-	kept->nnew = kept->nplaced = 0;
+	kept->nnew = kept->nplaced = kept->nlight = 0;
 	if (fresh) {
+		free(kept->ready.all);
+		memset(&kept->ready, 0, sizeof(kept->ready));
 		old = kept->a;		/* to see what's different */
 		memset(&kept->a, 0, sizeof(kept->a));
 		free(kept->pool.v);
@@ -5761,6 +5989,7 @@ css_style(struct doc *d, struct sheet *const *sheets,
 
 			if (some > nfound) {
 				j->moving = NULL;
+				j->like = NULL;
 				start = make(j, n, parent, nusual, some, 0,
 				    NULL);
 				j->moving = moving;
@@ -5768,9 +5997,15 @@ css_style(struct doc *d, struct sheet *const *sheets,
 				    root, false, j->found);
 			}
 		}
+		/* Only until the next time, if it can be a different one. */
+		j->like = over->style == NULL ? &first_style : over->like !=
+		    NULL ? over->like : parent;
+		j->from = j->like == parent && parent != &first_style ? stir(
+		    from, kept->run) : from;
 		n->style = make(j, n, parent, nusual, nfound, 0, start != NULL
 		    && start->display != W_none ? start : was);
 		n->dark = j->c.dark;
+		any_holders = any_holders || n->style->holder != W_normal;
 		for (i = 0; i < nusual; i++) {
 			before = before || j->usual_found[i].pseudo == 'b';
 			after = after || j->usual_found[i].pseudo == 'a';
@@ -5801,6 +6036,8 @@ css_style(struct doc *d, struct sheet *const *sheets,
 			n->backdrop = NULL;
 		}
 		n->held = false;
+		j->like = n->like;
+		j->from = from;
 		if (n->style->display == W_none) {
 			if (!all && (was_before != NULL || was_after != NULL) &&
 			    was->display != W_none)
@@ -6865,6 +7102,8 @@ css_holders(struct doc *d)
 	float w, h;
 	bool other = false;
 
+	if (!any_holders)
+		return false;
 	for (n = d->root; n != NULL; n = flat_next(n, NULL)) {
 		if (n->type != NODE_ELEMENT || n->style == NULL ||
 		    n->style->holder == W_normal)

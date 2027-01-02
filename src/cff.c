@@ -25,7 +25,8 @@ struct list {				/* an INDEX */
 };
 
 struct cff {
-	uint8_t *all;
+	const uint8_t *all;
+	uint8_t *copy;			/* to be freed, or NULL */
 	size_t size;
 	struct list letters, shared;
 	struct list own[DICTS_MOST];	/* subroutines, for each FD */
@@ -167,7 +168,7 @@ own_read(const struct cff *c, struct bytes dict)
 }
 
 struct cff *
-cff_read(const uint8_t *data, size_t n, int count)
+cff_read(const uint8_t *data, size_t n, int count, bool stays)
 {
 	struct cff *c = xcalloc(1, sizeof(*c));
 	struct bytes b, top;
@@ -175,8 +176,13 @@ cff_read(const uint8_t *data, size_t n, int count)
 	int32_t v, kind = 2;
 	uint32_t i;
 
-	c->all = xmalloc(n + 1);
-	memcpy(c->all, data, n);
+	if (stays)
+		c->all = data;
+	else {
+		c->copy = xmalloc(n + 1);
+		memcpy(c->copy, data, n);
+		c->all = c->copy;
+	}
 	c->size = n;
 	b = from(c, 0);
 	if (num(&b, 1) != 1)
@@ -222,14 +228,14 @@ cff_free(struct cff *c)
 {
 	if (c == NULL)
 		return;
-	free(c->all);
+	free(c->copy);
 	free(c);
 }
 
 size_t
 cff_size(const struct cff *c)
 {
-	return c != NULL ? c->size + sizeof(*c) : 0;
+	return c == NULL ? 0 : (c->copy != NULL ? c->size : 0) + sizeof(*c);
 }
 
 static int

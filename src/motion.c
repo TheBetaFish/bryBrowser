@@ -68,7 +68,8 @@ struct motions {
 	struct arena made;
 	struct moved *events;
 	int nevents, events_room;
-	int faint;		/* so many got another opacity last time */
+	struct light *light;	/* whose groups are different */
+	int nlight, light_room;
 	struct node **placed;	/* and these another size or place */
 	int nplaced, placed_room;
 	share_fn share;
@@ -120,6 +121,7 @@ motions_free(struct motions *all)
 	}
 	arena_free(&all->made);
 	free(all->placed);
+	free(all->light);
 	free(all->events);
 	free(all);
 }
@@ -435,15 +437,37 @@ static void
 put_all(struct motions *all, struct ctx *c, struct arena *stays,
     const struct node *n, char pseudo, const struct style *base)
 {
+	static int is[5] = { -1 };
+	static const char *const name[] = { "transform", "translate", "rotate",
+	    "scale", "opacity" };
 	struct motion *m;
-	int round;
+	int round, i;
+	bool goes = false, shows = false, has;
 
+	for (i = 0; i < COUNT(name) && is[COUNT(name) - 1] <= 0; i++)
+		is[i] = css_property(intern(name[i], strlen(name[i])));
 	for (round = 0; round < 2; round++)
-		for (m = all->first; m != NULL; m = m->next)
-			if (m->node == n && m->pseudo == pseudo && (m->kind ==
-			    't') == (round == 1) && m->at >= 0)
-				put(c, stays, m, base, m->at);
+		for (m = all->first; m != NULL; m = m->next) {
+			if (m->node != n || m->pseudo != pseudo || (m->kind ==
+			    't') != (round == 1) || m->at < 0)
+				continue;
+			put(c, stays, m, base, m->at);
+			for (i = 0; i < COUNT(name) && is[i] >= 0; i++) {
+				has = m->kind == 't' ? m->prop == is[i] :
+				    m->props != NULL && m->props[is[i]] != 0;
+				shows = shows || has;
+				goes = goes || (has && i < 4);
+			}
+		}
 	css_settle(c->st);
+	if (shows && c->st->display != W_none) {
+		c->st->slides = c->st->stacks = true;
+		c->st->turns = c->st->turns || goes;
+		if (goes)
+			memset(&c->st->move_x, 0, sizeof(c->st->move_x));
+		if (goes)
+			memset(&c->st->move_y, 0, sizeof(c->st->move_y));
+	}
 }
 
 static struct style **
@@ -881,6 +905,8 @@ color_down(struct node *n, uint32_t was, uint32_t is, bool see, uint8_t was_seen
 		    NULL)
 			colored(p, k);
 		if (same_color || same_seen)
+			k->like = NULL;
+		if (same_color || same_seen)
 			color_down(k, was, is, same_seen, was_seen, seen,
 			    colored, p);
 	}
@@ -907,25 +933,6 @@ weight_of(const struct motion *m)
 	return most;
 }
 
-static bool
-is_faint(const struct motion *m)
-{
-	int i, n = css_count(), faint = css_property(intern("opacity", 7));
-	bool any = false;
-
-	if (m->pseudo != 0)
-		return false;
-	if (m->kind == 't')
-		return m->prop == faint;
-	for (i = 0; i < n; i++)
-		if (m->props != NULL && m->props[i]) {
-			if (i != faint)
-				return false;
-			any = true;
-		}
-	return any;
-}
-
 int
 motions_placed(const struct motions *all, struct node *const **nodes)
 {
@@ -945,9 +952,21 @@ place_add(struct motions *all, struct node *n)
 }
 
 int
-motions_faint(const struct motions *all)
+motions_light(const struct motions *all, const struct light **styles)
 {
-	return all->faint;
+	*styles = all->light;
+	return all->nlight;
+}
+
+static void
+light_add(struct motions *all, const struct style *st, const struct node *n)
+{
+	if (all->nlight == all->light_room) {
+		all->light_room = all->light_room * 2 + 16;
+		all->light = xrealloc(all->light, sizeof(*all->light) *
+		    (size_t)all->light_room);
+	}
+	all->light[all->nlight++] = (struct light){ st, n };
 }
 
 /* Nobody sees whether it moves. Once it's shown, its styles are new anyway. */
@@ -978,7 +997,7 @@ motions_tick(struct motions *all, int64_t now, const struct surround *around,
 	for (m = all->first; m != NULL; m = m->next) {
 		float at;
 
-		all->faint = all->nplaced = 0;
+		all->nlight = all->nplaced = 0;
 		if (m->line != NULL)
 			m->share = all->share(p, m->node, (struct span){
 			    m->line, strlen(m->line) }, (struct span){ m->from,
@@ -997,8 +1016,9 @@ motions_tick(struct motions *all, int64_t now, const struct surround *around,
 		uint32_t color;
 		enum moves is;
 		uint8_t seen;
-		float opacity;
-		int w, place, order;
+		struct style was;
+		int w, place, order, alike;
+		bool hidden;
 
 		if (st == NULL || st->base == NULL)
 			continue;
@@ -1009,15 +1029,16 @@ motions_tick(struct motions *all, int64_t now, const struct surround *around,
 		if (k != m)
 			continue;
 		/* Its own display may be what moves. */
-		for (k = is_hidden(m->pseudo != 0 ? m->node :
-		    flat_up(m->node)) ? NULL : m; k != NULL; k = k->next)
+		hidden = is_hidden(m->pseudo != 0 ? m->node : flat_up(
+		    m->node));
+		for (k = hidden ? NULL : m; k != NULL; k = k->next)
 			if (k->node == m->node && k->pseudo == m->pseudo &&
 			    k->seen) {
 				w = weight_of(k);
 				if (w > 1)
 					css_mark(m->node, REACH_ITSELF);
 				is = w > 0 ? (enum moves)(w + MOVES_LOOK) :
-				    is_faint(k) ? MOVES_FAINT : MOVES_LOOK;
+				    MOVES_LIGHT;
 				r = is > r ? is : r;
 				if (is == MOVES_PLACE)
 					place_add(all, m->node);
@@ -1026,7 +1047,7 @@ motions_tick(struct motions *all, int64_t now, const struct surround *around,
 		base = st->base;
 		color = st->color;
 		seen = st->visibility;
-		opacity = st->opacity;
+		was = *st;
 		place = st->position;
 		order = st->order;
 		*st = *base;
@@ -1034,7 +1055,11 @@ motions_tick(struct motions *all, int64_t now, const struct surround *around,
 		c.st = st;
 		c.parent = base;
 		put_all(all, &c, stays, m->node, m->pseudo, base);
-		all->faint += st->opacity != opacity;
+		alike = hidden ? 1 : css_alike(&was, st);
+		if (alike == 2)
+			light_add(all, st, m->pseudo != 0 ? NULL : m->node);
+		else if (alike == 0 && r < MOVES_LOOK)
+			r = MOVES_LOOK;
 		if (st->position != place || st->order != order)
 			r = MOVES_STYLE;
 		if (m->pseudo == 0 && (st->color != color || st->visibility !=

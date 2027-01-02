@@ -94,6 +94,7 @@ enum item_kind { ITEM_BOX, ITEM_AREA, ITEM_TEXT, ITEM_THING, ITEM_MARK,
 struct item {
 	enum item_kind kind;
 	bool fixed;
+	bool stays;		/* fixed, or it sticks to the window now */
 	struct box *box;
 	const struct piece *piece;
 	float x, y, w, h;
@@ -117,6 +118,7 @@ struct bundle {
 	struct box *box;
 	int outer;		/* + 1, or 0 */
 	bool fixed, flat;	/* flat: there's nothing to see of it */
+	bool stays;		/* as in struct item */
 	double m[9], back[9];	/* from inside to outside, and back */
 	float corner[4][3];	/* outside, with how near they are */
 	int space;		/* + 1: the group it shares its depth with */
@@ -125,6 +127,8 @@ struct bundle {
 	float x, y, w, h;	/* the box, inside */
 	float opacity, own;	/* own: the part of it that's the box's */
 	uint8_t mix;		/* with what's below, from blend.h */
+	int item;		/* its ITEM_OPEN */
+	bool deep;		/* there's more to how it's turned */
 	bool apart;		/* what's in it only mixes with the rest that's
 				 * in it */
 };
@@ -134,9 +138,17 @@ struct bundle {
 enum { FAR_ITEMS = 16 };
 
 struct far {
-	bool plain;		/* none of them is fixed or in a group */
+	bool plain;		/* none of them stays or is in a group */
 	bool round;		/* something round cuts off one of them */
 	float r[4];		/* on the page, with some space around it */
+};
+
+/* Parts where the wheel isn't for the page, or a script decides that */
+enum { KEEPS = 64 };
+struct wheeled {
+	float r[4];
+	int group;
+	bool stays;
 };
 
 struct layout {
@@ -149,6 +161,11 @@ struct layout {
 	int nrounds, rounds_room;
 	struct far *far;	/* paint_far() makes them */
 	int nfar, far_room;	/* nfar: -1 if they aren't made */
+	int layers;		/* paint_layers(), or -1 */
+	struct wheeled keep[KEEPS];
+	bool sorted;		/* groups aren't in their order */
+	int nkeep;		/* more than KEEPS: all of it */
+	int nkept;		/* with those of page_keeps(), or -1 */
 	float x, y;		/* how far the page is scrolled */
 	float tied_x, tied_y;	/* the same when it was laid out */
 	bool anchors;		/* something goes by where another thing is */
@@ -185,9 +202,9 @@ bool layout_again(struct layout *l, struct doc *d, struct node *n,
 bool layout_apart(const struct node *n);
 /* Collect the items again, after something was scrolled. */
 void layout_items(struct layout *l, float window_w, float window_h);
-/* So many elements have another opacity, and nothing else is new. False if the
- * items have to be collected again. */
-bool layout_faint(struct layout *l, int many);
+/* The groups of these are different, and for the rest only colors are new.
+ * False if the items have to be collected again. */
+bool layout_light(struct layout *l, const struct light *which, int n);
 /* Where an element is on the page. False if it isn't shown */
 /* iv, d, 12 and so on: up to 40 bytes */
 void number_text(enum word type, int v, char *out, size_t room);

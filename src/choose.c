@@ -655,11 +655,35 @@ FN(fn_rects)
 	return js_from_obj(all);
 }
 
+/* wheels(element or null): it wants to know before the wheel does anything */
+FN(fn_wheels)
+{
+	struct node *at;
+	W;
+
+	(void)self;
+	at = n > 0 ? dom_node(J, a[0]) : NULL;
+	if (at != NULL && !at->wheels) {
+		if ((w->p->nwheel & (w->p->nwheel - 1)) == 0)
+			w->p->wheel = xrealloc(w->p->wheel, sizeof(at) *
+			    (size_t)(w->p->nwheel * 2 + 1));
+		w->p->wheel[w->p->nwheel++] = at;
+	}
+	if (at != NULL)
+		at->wheels = w->p->wheels = true;
+	else if (n > 0 && a[0] == JS_NULL)
+		w->p->wheels_all = true;
+	if (w->p->layout != NULL)
+		w->p->layout->nkept = -1;
+	return JS_UNDEF;
+}
+
 void
 choose_install(struct world *w, struct js_obj *to)
 {
 	static const struct js_def all[] = {
 		{ "choose", fn_choose, 4, 0, 0 },
+		{ "wheels", fn_wheels, 1, 0, 0 },
 		{ "chosen", fn_chosen, 0, 0, 0 },
 		{ "caret", fn_caret, 2, 0, 0 },
 		{ "spot", fn_spot, 3, 0, 0 },

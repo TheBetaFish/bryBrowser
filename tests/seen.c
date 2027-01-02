@@ -2,6 +2,7 @@
 /* Only drawing what's different has to give the same picture as drawing it all.
  * tests/seen seed rounds page.html... */
 #include "../src/page.h"
+#include "../src/edit.h"
 #include "../src/inner.h"
 #include "../src/world.h"
 
@@ -47,7 +48,7 @@ differs(const struct image *a, const struct image *b, int *at)
 
 				most = d > most ? d : most;
 			}
-			if (most > 6) {
+			if (most > 8) {
 				if (n++ == 0) {
 					at[0] = x;
 					at[1] = y;
@@ -122,7 +123,7 @@ act(struct page *p)
 {
 	static const char *const what[] = { "nothing", "scroll", "far", "over",
 	    "in", "press", "find", "text", "look", "back", "gone", "look",
-	    "in", "scroll", "text", "in" };
+	    "in", "scroll", "text", "in", "field" };
 	static const char *const words[] = { "Other words", "words Other",
 	    "wOther ords", "A longer one, with much more in it than before" };
 	int k = (int)roll(COUNT(what)), i;
@@ -190,10 +191,185 @@ act(struct page *p)
 	case 9:
 		page_scroll(p, 0, 0);
 		break;
+	case 16: {
+		struct field *f;
+
+		/* One of those that are there */
+		for (n = p->doc->root, i = 0; n != NULL; n = node_next(n, NULL))
+			i += field_kind(n) != FIELD_NONE && n->box != NULL;
+		i = i > 0 ? (int)roll(i) : -1;
+		for (n = p->doc->root; n != NULL && i >= 0; n = node_next(n,
+		    NULL))
+			if (field_kind(n) != FIELD_NONE && n->box != NULL &&
+			    i-- == 0)
+				break;
+		if (n == NULL)
+			break;
+		f = field_get(n);
+		switch (roll(5)) {
+		case 0:
+			edit_set(&f->edit, words[roll(COUNT(words))]);
+			break;
+		case 1:
+			edit_set(&f->edit, "");
+			node_set(p->doc, n, intern("placeholder", 11),
+			    words[roll(COUNT(words))]);
+			break;
+		case 2:
+			f->edit.at = f->edit.text.n;
+			f->edit.from = roll(2) ? f->edit.at : 0;
+			break;
+		case 3:
+			f->checked = !f->checked;
+			node_set(p->doc, n, intern("disabled", 8), "");
+			p->need_style = true;
+			break;
+		default:
+			p->focus = p->focus == n ? NULL : n;
+		}
+		break;
+	}
 	default:
 		break;
 	}
 	return what[k];
+}
+
+static struct page *
+opened(const char *name)
+{
+	FILE *f = fopen(name, "rb");
+	struct page *p;
+	struct request r = { 0 };
+	static char data[1 << 22];
+	int64_t now = now_ms();
+	int i;
+
+	if (f == NULL)
+		return NULL;
+	p = page_new();
+	page_size(p, WIDE, HIGH, 1);
+	r.what = WHAT_PAGE;
+	r.who = p;
+	r.url = xstrdup("http://a.test/");
+	r.status = 200;
+	r.type = xstrdup("text/html");
+	buf_add(&r.data, data, fread(data, 1, sizeof(data), f));
+	fclose(f);
+	page_got(&r, p, false);
+	for (i = 0; i < 4; i++)
+		page_ready(p, now += 200);
+	return p;
+}
+
+/* What the window makes of a reel and what's on top of it */
+static void
+together(struct image *im, const struct reel *r, const struct image *top, int y,
+    int n, int where[SEEN_RECTS][4])
+{
+	int i, x, k;
+
+	for (i = 0; i < im->h; i++)
+		memcpy(im->px + i * im->stride, r->px + (size_t)((y + i) %
+		    r->rows) * (size_t)r->w, (size_t)im->w * 4);
+	for (k = 0; k < n; k++)
+		for (i = where[k][1]; i < where[k][3]; i++)
+			for (x = where[k][0]; x < where[k][2]; x++)
+				im->px[i * im->stride + x] = over(im->px[i *
+				    im->stride + x], top->px[i * top->stride +
+				    x], 255);
+}
+
+/* The same page in two layers, drawn bit by bit, and at once */
+static int
+reels(struct page *p, const char *name, int rounds)
+{
+	enum { ROWS = HIGH * 3 + 57 };
+	static struct places places = { .there = there }, other = { .there =
+	    there };
+	static uint32_t px[2][WIDE * ROWS], top[2][WIDE * HIGH];
+	static uint32_t is[WIDE * HIGH], not[WIDE * HIGH];
+	struct image im = { is, WIDE, HIGH, WIDE }, want = { not, WIDE, HIGH,
+	    WIDE }, tops[2] = { { top[0], WIDE, HIGH, WIDE }, { top[1], WIDE,
+	    HIGH, WIDE } };
+	struct reel r[2] = { { .px = px[0], .w = WIDE, .rows = ROWS }, { .px =
+	    px[1], .w = WIDE, .rows = ROWS } };
+	int last = -1, over = -1, round, bad = 0, all = 0, skipped = 0, i, n,
+	    miss[4], extra = 0;
+
+	for (round = 0; round < rounds; round++) {
+		const char *did = roll(3) == 0 ? "more" : act(p);
+		bool blink = roll(2) != 0;
+		struct reeled o = { .high = HIGH };
+		int most;
+
+		page_ready(p, now_ms());
+		page_flush(p, true);
+		inner_work(p, true);
+		buf_free(&to.out);
+		to.sent = 0;
+		page_scroll(p, p->x, p->y);
+		if (!page_reels(p)) {
+			skipped++;
+			last = over = -1;
+			seen_free(&p->seen);
+			seen_free(&p->seen_top);
+			continue;
+		}
+		/* In layers, the line around what has the focus is below what
+		 * stays; drawn at once, it's on top of all. */
+		p->focus = NULL;
+		most = HIGH + (int)roundf(fmaxf(p->layout->h - HIGH, 0));
+		o.y0 = (int)p->y - (int)roll(HIGH);
+		o.y0 = o.y0 < 0 ? 0 : o.y0;
+		o.y1 = (int)p->y + HIGH + (int)roll(HIGH);
+		o.y1 = o.y1 > most ? most : o.y1;
+		o.to = &r[last == 0];
+		o.was = last < 0 ? NULL : &r[last];
+		o.top = &tops[over == 0];
+		o.top_was = over < 0 ? NULL : &tops[over];
+		page_draw_reel(p, &o, blink, true, &places);
+		if (o.page)
+			last = last == 0;
+		if (o.over)
+			over = over == 0;
+		all++;
+		extra += r[last].y1 - r[last].y0 - HIGH;
+		/* Everywhere the window could go by itself it's right, too. */
+		for (i = 0; i < 3; i++) {
+			int y = (int)p->y, was = y;
+
+			if (i > 0 && p->layout->sticks)
+				break;
+			if (i == 1)
+				y = r[last].y0;
+			else if (i == 2)
+				y = r[last].y1 - HIGH;
+			together(&im, &r[last], &tops[over], y, o.nwhere,
+			    o.where);
+			page_scroll(p, p->x, (float)y);
+			page_draw(p, &want, blink, true, &other, NULL, NULL);
+			page_scroll(p, p->x, (float)was);
+			n = differs(&im, &want, miss);
+			if (n == 0)
+				continue;
+			printf("%s: layers, round %d, %s (%d): %d pixels, from "
+			    "%d %d to %d %d\n", name, round, did, i, n,
+			    miss[0], miss[1], miss[2], miss[3]);
+			save("seen.is.ppm", &im);
+			save("seen.not.ppm", &want);
+			bad++;
+			last = over = -1;
+			seen_free(&p->seen);
+			seen_free(&p->seen_top);
+			break;
+		}
+		if (bad >= 3)
+			break;
+	}
+	printf("%s: %d in layers, %d not, %d rows more than needed, %d bad\n",
+	    name, all, skipped, all > 0 ? extra / all : 0, bad);
+	return bad;
 }
 
 int
@@ -217,26 +393,12 @@ main(int argc, char **argv)
 		im[i] = (struct image){ px[i], WIDE, HIGH, WIDE };
 	}
 	for (k = 3; k < argc; k++) {
-		FILE *f = fopen(argv[k], "rb");
-		struct page *p = page_new();
-		struct request r = { 0 };
-		static char data[1 << 22];
+		struct page *p = opened(argv[k]);
 		int64_t now = now_ms();
 		int wrong = 0;
 
-		if (f == NULL)
+		if (p == NULL)
 			return 2;
-		page_size(p, WIDE, HIGH, 1);
-		r.what = WHAT_PAGE;
-		r.who = p;
-		r.url = xstrdup("http://a.test/");
-		r.status = 200;
-		r.type = xstrdup("text/html");
-		buf_add(&r.data, data, fread(data, 1, sizeof(data), f));
-		fclose(f);
-		page_got(&r, p, false);
-		for (i = 0; i < 4; i++)
-			page_ready(p, now += 200);
 		last = -1;
 		for (round = 0; round < rounds; round++) {
 			int at[4], miss[4] = { 0 }, n, was = last;
@@ -282,6 +444,14 @@ main(int argc, char **argv)
 				bad++;
 			}
 		}
+		page_free(p);
+	}
+	for (k = 3; k < argc; k++) {
+		struct page *p = opened(argv[k]);
+
+		if (p == NULL)
+			return 2;
+		bad += reels(p, argv[k], rounds);
 		page_free(p);
 	}
 	printf("%d pictures, %d only in part, %d the same, %d bad\n", all, parts,

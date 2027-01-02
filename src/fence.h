@@ -15,6 +15,8 @@ bool fence_window(const char *folder);
 bool fence_nursery(void);
 /* The helper that opens files: it can read all that the user can, and that's it. */
 bool fence_reader(void);
+/* The one that looks for fonts: it can only read these folders. */
+bool fence_fonts(const char *const *folders);
 /* A helper that only looks after these folders. NULL ends the list. */
 bool fence_folders(const char *const *folders);
 

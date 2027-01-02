@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: 0BSD */
 /* A web browser for bryairBSD's desktop: the window, and what's around pages */
 #include "cell.h"
+#include "fonts.h"
 #include "cookies.h"
 #include "crypto.h"
 #include "downs.h"
@@ -502,13 +503,14 @@ scroll_place(int *at, int *high)
 {
 	struct area v = view();
 	struct tab *p = tab();
-	float seen = (float)v.h, all = fmaxf(p->high, seen);
+	float seen = (float)v.h, all = fmaxf(p->high, seen), y = fminf(fmaxf(
+	    reel_y(p), 0), all - seen);
 	int len = (int)(seen * seen / all);
 
 	len = len < 30 ? 30 : len > v.h ? v.h : len;
 	*high = len;
-	*at = v.y + (all > seen ? (int)((float)(v.h - len) * p->y / (all -
-	    seen)) : 0);
+	*at = v.y + (all > seen ? (int)((float)(v.h - len) * y / (all - seen)) :
+	    0);
 }
 
 /* The page's picture is whatever it last sent. */
@@ -529,6 +531,23 @@ draw_picture(struct image *im, struct area v)
 		bde_fill(bde(im), v.x, v.y + h, v.w, v.h - h, paper);
 }
 
+/* The bar at the side, if the page left room for it */
+static void
+draw_side(struct image *im, struct area v)
+{
+	const struct bde_look *l = &ui.look;
+	uint32_t c = ui.hot == HOT_SCROLL || ui.scrolling ? l->soft :
+	    (l->soft & 0xffffff) | 0x90000000;
+	int at, high;
+
+	if (tab()->high <= (float)v.h + 1)
+		return;
+	bde_fill(bde(im), v.w - SCROLL_W, v.y, SCROLL_W, v.h, l->panel_bottom);
+	scroll_place(&at, &high);
+	bde_round(bde(im), v.w - SCROLL_W + 3, at + 2, SCROLL_W - 6, high - 4,
+	    corner(3), c, c);
+}
+
 static void
 draw_page(struct image *im)
 {
@@ -536,23 +555,12 @@ draw_page(struct image *im)
 	struct area v = view();
 	struct tab *t = tab();
 	const char *text = note(), *over = tab_under(t)->over;
-	int at, high;
 
 	v.w = v.w < im->w ? v.w : im->w;
 	v.h = v.y + v.h < im->h ? v.h : im->h - v.y;
 	if (v.h > 0)
 		draw_picture(im, v);
-	/* The bar at the side, if the page left room for it */
-	if (t->high > (float)v.h + 1) {
-		uint32_t c = ui.hot == HOT_SCROLL || ui.scrolling ? l->soft :
-		    (l->soft & 0xffffff) | 0x90000000;
-
-		bde_fill(bde(im), v.w - SCROLL_W, v.y, SCROLL_W, v.h,
-		    l->panel_bottom);
-		scroll_place(&at, &high);
-		bde_round(bde(im), v.w - SCROLL_W + 3, at + 2, SCROLL_W - 6, high - 4,
-		    corner(3),		    c, c);
-	}
+	draw_side(im, v);
 	if (text != NULL) {
 		uint32_t ink = l->dark ? 0xffffe9a8 : 0xff5c4a00;
 
@@ -564,11 +572,11 @@ draw_page(struct image *im)
 	}
 	if (over != NULL && ui.hot == HOT_PAGE) {
 		int w = (int)font_width(over, (int)strlen(over),
-		    &small_style) + 18;
+		    &small_style) + 18, at;
 
 		if (w > v.w * 3 / 4)
 			w = v.w * 3 / 4;
-		at = v.y + v.h - 24;
+		at = v.y + v.h - 24;	/* its lower corners can't be seen */
 		bde_round(bde(im), -6, at, w + 6, 30, corner(6), l->paper, l->paper);
 		bde_outline(bde(im), -6, at, w + 6, 30, corner(6), 1, l->line);
 		label(im, 8, at + 17, w - 16, over, &small_style, l->ink);
@@ -749,16 +757,25 @@ draw_some(struct image *im)
 	int x = tabs.part[0], y = tabs.part[1], x1 = tabs.part[2], y1 =
 	    tabs.part[3], i;
 
-	if (front == NULL || panel_over() || offer_open() || t->kids != NULL ||
-	    card_seen() || note() != NULL ||
-	    tab_under(t)->over != NULL || t->front_w > v.w || t->front_h > v.h
-	    || v.x + v.w > im->w || v.y + v.h > im->h || ui.w != im->w ||
-	    ui.h != im->h)
+	if (front == NULL || panel_over() || offer_open() || card_seen() ||
+	    note() != NULL || tab_under(t)->over != NULL || t->front_w > v.w
+	    || t->front_h > v.h || v.x + v.w > im->w || v.y + v.h > im->h ||
+	    ui.w != im->w || ui.h != im->h)
 		return false;
-	for (i = y; i < y1 && x1 > x; i++)
+	if (tab_frames(t)) {
+		draw_picture(im, v);
+		x = y = 0;
+		x1 = v.w;
+		y1 = v.h;
+	} else if (t->reel.on)
+		reel_draw(t, im->px + (size_t)v.y * (size_t)im->stride + v.x,
+		    im->stride, x, y, x1, y1);
+	for (i = y; i < y1 && x1 > x && !t->reel.on && !tab_frames(t); i++)
 		memcpy(im->px + (size_t)(v.y + i) * (size_t)im->stride + v.x +
 		    x, front + (size_t)i * (size_t)t->front_w + x, (size_t)(x1 -
 		    x) * 4);
+	if (x1 > v.w - SCROLL_W)
+		draw_side(im, v);
 	bde_only(ui.win, v.x + x, v.y + y, x1 - x, y1 - y);
 	tab_drawn(t);
 	return true;
@@ -1970,6 +1987,18 @@ key(const struct bde_event *e)
 	key_tell(e, false);
 }
 
+/* The bar at the side was used: so much down */
+static void
+side_scroll(float by)
+{
+	struct tab *t = tab();
+
+	if (t->reel.on)
+		reel_by(t, (double)by);
+	else
+		tab_scroll(t, t->y + by);
+}
+
 static void
 press(const struct bde_event *e)
 {
@@ -2109,8 +2138,8 @@ press(const struct bde_event *e)
 			ui.scrolling = true;
 			ui.grab = (float)(e->y - at);
 		} else
-			tab_scroll(t, t->y + (float)(e->y < at ? -1 : 1) *
-			    (float)v.h * 0.9f);
+			side_scroll((float)(e->y < at ? -1 : 1) * (float)v.h *
+			    0.9f);
 		break;
 	case HOT_PAGE:
 		if (card_seen() && card.kind != CARD_SAVE)
@@ -2183,7 +2212,7 @@ wheel(const struct bde_event *e)
 	else if (hot == HOT_PAGE)
 		mouse_tell(e, MOUSE_WHEEL);
 	else if (hot == HOT_SCROLL)
-		tab_scroll(tab(), tab()->y - e->wheel * 90);
+		side_scroll(-e->wheel * 90);
 }
 
 static void
@@ -2216,6 +2245,19 @@ event(const struct bde_event *e)
 			ui.w = im.w;
 			ui.h = im.h;
 			place();
+		}
+		tabs.beat = false;
+		if (reel_step(tab())) {
+			tabs.part[0] = tabs.part[1] = 0;
+			tabs.part[2] = view().w;
+			tabs.part[3] = view().h;
+			tabs.some = true;
+		}
+		tabs.beat = tab()->reel.on && tab()->reel.goes;
+		if (!e->fresh && !ui.draw && !ui.whole && !ui.top &&
+		    !tabs.some) {
+			bde_only(ui.win, 0, 0, 0, 0);
+			break;
 		}
 		if (!e->fresh && !ui.draw && !ui.whole && ui.top && !tabs.some
 		    && !panel_over() && !offer_open()) {
@@ -2339,7 +2381,7 @@ run(const char *url)
 	else
 		tabs_show(tabs.cur);
 	while (!ui.quit) {
-		static struct pollfd f[3 + KIN_MOST];
+		static struct pollfd f[4 + KIN_MOST];
 		int64_t now, when = 0;
 		int i, n, wait = -1, want;
 		const char *name;
@@ -2348,6 +2390,7 @@ run(const char *url)
 		f[0] = (struct pollfd){ bde_fd(ui.b), POLLIN, 0 };
 		f[1] = (struct pollfd){ net_fd(), POLLIN, 0 };
 		f[2] = (struct pollfd){ keeper_fd(), POLLIN, 0 };
+		f[3] = (struct pollfd){ fonts_fd(), POLLIN, 0 };
 		/* All that's there has to be read before waiting. */
 		for (;;) {
 			if (!bde_next(ui.b, &e, 0))
@@ -2359,6 +2402,7 @@ run(const char *url)
 				return;
 		}
 		tabs_network();
+		tabs_fonts();
 		when = tabs_work();
 		if (tabs.n == 0)
 			return;
@@ -2393,7 +2437,7 @@ run(const char *url)
 			    BLINK + 1) * BLINK);
 		if (ui.draw)
 			ui.whole = true;
-		if (ui.draw || tabs.some || ui.top)
+		if (ui.draw || tabs.some || ui.top || tabs.beat)
 			bde_redraw(ui.win);
 		ui.draw = false;
 		tabs_flush();
@@ -2406,7 +2450,7 @@ run(const char *url)
 				return;
 			continue;
 		}
-		n = 3 + tabs_wait(f + 3, KIN_MOST);
+		n = 4 + tabs_wait(f + 4, KIN_MOST);
 		if (when > 0)
 			wait = when > now ? (int)(when - now) : 0;
 		if (wait > 60000)
@@ -2431,13 +2475,19 @@ alone(const char *url, FILE *o, const char *out, int w, int h, float zoom)
 	tabs.w = w;
 	tabs.h = h;
 	tabs.zoom = zoom;
+	/* Tests have to look the same everywhere, so this has to be said. */
+	for (fonts_ask(0, "list"); fonts_fd() >= 0 && tabs_letters == NULL;
+	    tabs_fonts())
+		poll(&(struct pollfd){ fonts_fd(), POLLIN, 0 }, 1, -1);
 	tab_new(url, true, NULL);
 	t = tab();
 	while (!tabs.out_done) {
-		static struct pollfd f[1 + KIN_MOST];
+		static struct pollfd f[2 + KIN_MOST];
 
 		f[0] = (struct pollfd){ net_fd(), POLLIN, 0 };
-		poll(f, 1 + (nfds_t)tabs_wait(f + 1, KIN_MOST), 100);
+		f[1] = (struct pollfd){ fonts_fd(), POLLIN, 0 };
+		poll(f, 2 + (nfds_t)tabs_wait(f + 2, KIN_MOST), 100);
+		tabs_fonts();
 		tabs_network();
 		tabs_work();
 		if (now_ms() > end + 20000)
@@ -2572,6 +2622,8 @@ main(int argc, char **argv)
 			return 1;
 		}
 		hands_start(false);
+		if (getenv("BRYBROWSER_FONTS") != NULL)
+			fonts_start(false);
 		trace_ready();
 		fence_window(NULL);
 		net_start();
@@ -2583,6 +2635,7 @@ main(int argc, char **argv)
 		return 1;
 	}
 	hands_start(true);
+	fonts_start(true);
 	if (!keeper_start(typed_url, tabs.given != NULL ? tabs.given->data.p :
 	    "", tabs.given != NULL ? tabs.given->data.n : 0,
 	    settings.private))
@@ -2593,6 +2646,7 @@ main(int argc, char **argv)
 	tabs.zoom = settings.zoom;
 	net_saves = true;
 	net_start();
+	fonts_ask(0, "list");
 	look();
 	ui.w = 1100;
 	ui.h = 760;

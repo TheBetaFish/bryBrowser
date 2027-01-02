@@ -437,6 +437,7 @@ const FormDataEvent = kind('FormDataEvent', Event, { formData: null });
 
 // The window is a target, too: functions are often called without anything.
 const at = o => o ?? window;
+const scrolling = new Set(['wheel', 'mousewheel', 'touchstart', 'touchmove']);
 class EventTarget {
 	addEventListener(type, f, how) {
 		if (f === null || f === undefined)
@@ -454,8 +455,15 @@ class EventTarget {
 		if (some.some(l => l.f === f && l.capture === capture))
 			return;
 		// A copy, so that those that are being called stay the same
+		// Nobody should have to wait for these before the page moves.
+		const root = scrolling.has(type) && (me === window || me ===
+			document || me === document.body || me ===
+			document.documentElement);
+		const passive = !!(how?.passive ?? root);
 		all.set(type, [...some, { f, capture, once: !!how?.once,
-			passive: !!how?.passive, gone: false }]);
+			passive, gone: false }]);
+		if (!passive && type.endsWith('wheel'))
+			$.wheels(root ? null : me);
 		signal?.addEventListener('abort', () =>
 			me.removeEventListener(type, f, capture), {
 			once: true });
@@ -503,6 +511,8 @@ function setHandler(o, type, f) {
 	all.set(type, l);
 	const some = o[LISTEN] ?? (hidden(o, LISTEN, new Map()), o[LISTEN]);
 	some.set(type, [...some.get(type) ?? [], l]);
+	if (f && type.endsWith('wheel') && o !== window && o !== document)
+		$.wheels(o);
 }
 const make = $.make;
 function handler(o, type) {

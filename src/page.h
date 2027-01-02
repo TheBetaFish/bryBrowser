@@ -122,6 +122,7 @@ struct page {
 	bool told;		/* that the scripts were stopped */
 	struct motions *moves;		/* or NULL */
 	int cost;		/* ms, the last time */
+	int64_t rest;		/* until then, not even what's wanted soon */
 	bool laid;		/* things may be elsewhere: for scripts */
 	bool scrolled;		/* and they weren't told yet */
 	struct node *scrolled_in;
@@ -137,6 +138,14 @@ struct page {
 
 	float zoom, w, h, x, y;	/* the window's part, and where it's at */
 	struct seen *seen;	/* what the last picture was made of */
+	struct node **wheel;	/* these: */
+	int nwheel;
+	bool wheels, wheels_all;	/* a script wants to know of the wheel,
+					 * somewhere or everywhere, before
+					 * anything's scrolled */
+	struct seen *seen_top;	/* and what was on top of it */
+	int below_y;		/* what was below that */
+	unsigned below_id;
 	float wide, bar;	/* that and the scroll bar; how wide that is */
 	bool barred;		/* there is one now */
 	char *want;		/* the #part to go to */
@@ -236,6 +245,24 @@ void page_to(struct page *p, const char *frag);
 /* Where frames are seen, if places isn't NULL */
 /* With "at": only what's different from "was", see seen.h. False if nothing
  * is. Then that says which part is. */
+/* Or in two layers, for the window to scroll: the page itself, and what stays
+ * where it is on top of it. Only if page_reels() */
+struct reeled {
+	struct reel *to;
+	const struct reel *was;		/* the last one, or NULL */
+	int y0, y1;			/* rows that are wanted, at most */
+	int high;			/* of the window */
+	struct image *top;
+	const struct image *top_was;
+	/* Out: is anything different, and where; where there's anything on
+	 * top */
+	bool page, over;
+	int at[4], top_at[4];
+	int where[SEEN_RECTS][4], nwhere;
+};
+bool page_reels(struct page *p);
+void page_draw_reel(struct page *p, struct reeled *o, bool cursor, bool focused,
+    struct places *places);
 bool page_draw(struct page *p, struct image *im, bool cursor, bool focused,
     struct places *places, const struct image *was, int *at);
 struct sight page_sight(struct page *p);
@@ -254,6 +281,13 @@ void page_bring(struct page *p, struct node *n, char down, char across,
 float page_share(struct page *p, const struct node *n, struct span line,
     struct span from, struct span to);	/* see motion.h */
 /* Where scrolling should stop, with the page's snap points */
+/* Is it that the user can't scroll the page now? */
+bool page_locked(const struct page *p);
+/* Where the wheel isn't for the window to scroll the page with, but has to be
+ * told first: as left, top, right, bottom on the page, or in the window for
+ * what stays. Returns how many, or -1 for everywhere. */
+bool page_keeps_none(const struct page *p);	/* keys are for the window */
+int page_keeps(struct page *p, struct wheeled *to);
 float page_snap(const struct page *p, const struct node *in, bool aside,
     float from, float to);
 /* Send a form. False if there's nothing to send it to */

@@ -344,17 +344,22 @@ wire_next(struct wire *w)
 }
 
 int
-wire_file(struct wire *w)
+wire_file_from(struct wire *w, int i)
 {
-	int fd, i;
+	int fd;
 
-	if (w->ngot == 0)
+	if (i < 0 || i >= w->ngot)
 		return -1;
-	fd = w->got[0];
-	w->ngot--;
-	for (i = 0; i < w->ngot; i++)
+	fd = w->got[i];
+	for (w->ngot--; i < w->ngot; i++)
 		w->got[i] = w->got[i + 1];
 	return fd;
+}
+
+int
+wire_file(struct wire *w)
+{
+	return wire_file_from(w, 0);
 }
 
 void

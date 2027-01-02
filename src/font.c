@@ -209,6 +209,54 @@ page_has(const struct style *st, uint32_t ch, struct glyph_of *g)
 	    ch > 0x200f) && faces_find(st->faces, ch, g);
 }
 
+/* From Unicode's emoji-data.txt: those below 0x1f000 that are pictures, unless
+ * something says that they aren't */
+static bool
+is_picture(uint32_t ch)
+{
+	static const uint16_t all[][2] = {
+		{ 0x231a, 0x231b }, { 0x23e9, 0x23ec }, { 0x23f0, 0x23f0 },
+		{ 0x23f3, 0x23f3 }, { 0x25fd, 0x25fe }, { 0x2614, 0x2615 },
+		{ 0x2648, 0x2653 }, { 0x267f, 0x267f }, { 0x2693, 0x2693 },
+		{ 0x26a1, 0x26a1 }, { 0x26aa, 0x26ab }, { 0x26bd, 0x26be },
+		{ 0x26c4, 0x26c5 }, { 0x26ce, 0x26ce }, { 0x26d4, 0x26d4 },
+		{ 0x26ea, 0x26ea }, { 0x26f2, 0x26f3 }, { 0x26f5, 0x26f5 },
+		{ 0x26fa, 0x26fa }, { 0x26fd, 0x26fd }, { 0x2705, 0x2705 },
+		{ 0x270a, 0x270b }, { 0x2728, 0x2728 }, { 0x274c, 0x274c },
+		{ 0x274e, 0x274e }, { 0x2753, 0x2755 }, { 0x2757, 0x2757 },
+		{ 0x2795, 0x2797 }, { 0x27b0, 0x27b0 }, { 0x27bf, 0x27bf },
+		{ 0x2b1b, 0x2b1c }, { 0x2b50, 0x2b50 }, { 0x2b55, 0x2b55 },
+	};
+	int i;
+
+	for (i = 0; i < COUNT(all) && ch >= all[i][0]; i++)
+		if (ch <= all[i][1])
+			return true;
+	return false;
+}
+
+/* What follows a letter can say that it's a picture (U+FE0F) or not. */
+static int
+says(const char *s, const char *end)
+{
+	return end - s < 3 || (uint8_t)s[0] != 0xef || (uint8_t)s[1] != 0xb8 ?
+	    0 : (uint8_t)s[2] == 0x8f ? 1 : (uint8_t)s[2] == 0x8e ? -1 : 0;
+}
+
+/* Another font has to help if there's nobody else who knows it. */
+static bool
+spare_has(const struct style *st, uint32_t ch, struct glyph_of *g)
+{
+	int shape;
+	uint32_t is = find(ch, &shape);
+
+	/* The colors of people and the letters of flags, on their own */
+	if (ch >= 0x1f3fb && ch <= 0x1f3ff)
+		is = ch;
+	return is != 0 && shape < 0 && !has(is) && letters_spare(ch, st->weight
+	    != 0 ? st->weight : st->bold ? 700 : 400, st->italic, false, g);
+}
+
 /* The next letter, or what several become. False if the page has none for it:
  * then it's one letter. */
 static bool
@@ -219,8 +267,32 @@ page_next(const struct style *st, const char **s, const char *end,
 	int more[63], n;
 
 	*ch = utf8_get(s, end);
-	if (!page_has(st, *ch, g))
-		return false;
+	n = says(*s, end);
+	if (((n > 0 && *ch > ' ') || (n == 0 && *ch > 0x2300 && *ch < 0x2c00 &&
+	    is_picture(*ch))) && letters_spare(*ch, 400, false, true, g))
+		n = 2;
+	if (n == 2 || !page_has(st, *ch, g)) {
+		if (n < 2 && (*ch < 0xa0 || !spare_has(st, *ch, g)))
+			return false;
+		if (typeface_pictures(g->font)) {
+			/* A family is made of people, and a flag of letters. */
+			for (n = 0, p = *s; n < COUNT(more) && p < end;) {
+				uint32_t c = utf8_get(&p, end);
+				int k = typeface_find(g->font, c);
+
+				if (c == 0xfe0f)
+					continue;
+				if (k == 0)
+					break;
+				more[n] = k;
+				after[n++] = p;
+			}
+			n = typeface_join(g->font, &g->glyph, more, n);
+			if (n > 0)
+				*s = after[n - 1];
+		}
+		return true;
+	}
 	if (st->letter.word == W_length && st->letter.px != 0)
 		return true;
 	if (!typeface_joins(g->font, g->glyph))
@@ -305,6 +377,52 @@ cut_make(struct cut *c, const struct glyph_of *g, float size, int shift)
 	free(im.px);
 }
 
+/* One that's a picture, of several sizes */
+static void
+picture_one(struct image *im, const struct glyph_of *g, float size, float x,
+    float y)
+{
+	static struct kept {
+		unsigned font;
+		int glyph, size;
+		struct pictured is;
+		struct picture *pic;	/* scaled */
+	} cache[256];
+	unsigned id = typeface_id(g->font);
+	int want = (int)roundf(size), w, h, i, k, px, py;
+	struct kept *c = &cache[(id * 31 + (unsigned)g->glyph * 7 + (unsigned)
+	    want * 101) % COUNT(cache)];
+	const uint32_t *from;
+	float by;
+
+	if (c->font != id || c->glyph != g->glyph || c->size != want) {
+		picture_free(c->pic);
+		*c = (struct kept){ .font = id, .glyph = g->glyph, .size =
+		    want };
+		if (typeface_picture(g->font, g->glyph, &c->is))
+			c->pic = picture_decode(c->is.data, c->is.n);
+	}
+	if (c->pic == NULL || c->pic->w <= 0 || c->pic->h <= 0)
+		return;
+	by = size / (float)c->is.size;
+	w = (int)roundf((float)c->pic->w * by);
+	h = (int)roundf((float)c->pic->h * by);
+	from = w > 0 && h > 0 && w < 2000 && h < 2000 ? picture_at(c->pic, 0, w,
+	    h, 0) : NULL;
+	if (from == NULL)
+		return;
+	px = (int)roundf(x + (float)c->is.x * by);
+	py = (int)roundf(y - (float)c->is.y * by);
+	for (k = py < 0 ? -py : 0; k < h && py + k < im->h; k++)
+		for (i = px < 0 ? -px : 0; i < w && px + i < im->w; i++) {
+			uint32_t *to = im->px + (size_t)(py + k) * (size_t)
+			    im->stride + px + i;
+
+			*to = over(*to, from[(size_t)k * (size_t)w + (size_t)
+			    i], 255);
+		}
+}
+
 static void
 page_draw_one(struct image *im, const struct glyph_of *g, float size, float x,
     float y, uint32_t color)
@@ -318,6 +436,10 @@ page_draw_one(struct image *im, const struct glyph_of *g, float size, float x,
 
 	if (x > (float)im->w + size * 3 || x < -size * 6)
 		return;
+	if (typeface_pictures(g->font)) {
+		picture_one(im, g, size, x, y);
+		return;
+	}
 	c = &cache[(id * 31 + (unsigned)g->glyph * 61 +
 	    (unsigned)(size * 16) * 733 + (unsigned)shift * 7 + g->bold * 3 +
 	    g->slant * 5) % COUNT(cache)];
@@ -536,8 +658,13 @@ font_draw(struct image *im, float x, float y, const char *s, int n,
 	float size = page_size(st);
 
 	if (st->faces == NULL) {
-		own_draw(im, x, y, s, n, st, color);
-		return;
+		while (p < end && (uint8_t)*p < 0x80)
+			p++;
+		if (p == end) {
+			own_draw(im, x, y, s, n, st, color);
+			return;
+		}
+		p = s;
 	}
 	if (size_of(st) == 0 || (color >> 24) == 0 || y < -size * 3 || y - 3 *
 	    size > (float)im->h)

@@ -32,6 +32,23 @@ bool faces_find(const struct faces *f, uint32_t ch, struct glyph_of *g);
 /* The one that says how high lines are, or NULL */
 const struct typeface *faces_first(const struct faces *f);
 
+/* ---- Fonts that are installed ----
+ * The names that there's something for, as sorted lines; "" is none: then all
+ * text that a page brings no font for has the desktop's letters. */
+void letters_installed(const char *names);
+/* The page's language, like "ja": some letters look different. */
+void letters_tongue(const char *lang);
+/* Somebody else has the files: the answer to what's asked (see fonts.h) is a
+ * file that's closed here, how large that is, and which font in there. Or it's
+ * -1, or FONT_LATER: then letters_came() tells. */
+enum { FONT_LATER = -2 };
+extern int (*letters_ask)(int ticket, const char *what, size_t *size, int *at);
+void letters_came(int ticket, int fd, size_t size, int at);
+/* A letter that the font for a text doesn't have; or only one that's a picture,
+ * in colors */
+bool letters_spare(uint32_t ch, int weight, bool italic, bool picture,
+    struct glyph_of *g);
+
 /* It's another number whenever a letter could look different. */
 int letters_turn(void);
 

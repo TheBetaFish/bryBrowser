@@ -38,6 +38,5 @@ void tab_text(struct tab *t, const char *url, const char *type,
     const char *text, size_t n, const char *from, const char *base,
     const char *rules);
 void tab_stop_loading(struct tab *t);
-bool tab_in_use(const struct tab *t);	/* the tab is the one in front */
 
 #endif

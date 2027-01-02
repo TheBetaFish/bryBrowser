@@ -2,8 +2,12 @@
 /* From CSS Fonts: which font a letter comes from */
 #include "letters.h"
 
+#include <sys/mman.h>
+
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 struct face {
 	struct face *next;		/* of all there ever were */
@@ -18,6 +22,7 @@ struct face {
 	bool wanted;
 	const void *who;
 	const struct typeface *font;
+	int ticket;			/* of an installed one; or 0 */
 };
 
 struct use {
@@ -54,9 +59,20 @@ hex_value(char c)
 	    lower(c) - 'a' + 10 : -1;
 }
 
-static struct typecase *here;
+static struct typecase *here, plain;	/* before the page has any rules */
 static int came = 1;			/* goes up with each new font */
 static bool wants;
+
+enum { INSTALLED_MOST = 400, SPARES_MOST = 48 };
+int (*letters_ask)(int ticket, const char *what, size_t *size, int *at);
+static char *names_all;			/* of installed ones */
+static const char **names;
+static int nnames, names_turn;
+static char tongue[24];
+static struct face *asked[INSTALLED_MOST];	/* by ticket, from 1 */
+static int nasked;
+static struct spare { struct face *f; bool bold, italic; } spare[SPARES_MOST];
+static int nspares;
 
 /* ---- The rules ---- */
 
@@ -189,7 +205,7 @@ typecase_use(struct typecase *t)
 int
 typecase_turn(void)
 {
-	return here != NULL ? here->turn : 0;
+	return (here != NULL ? here->turn : 0) + names_turn * 1000000;
 }
 
 static void
@@ -256,6 +272,197 @@ typecase_rules(struct typecase *t, struct sheet *const *sheets, int n,
 
 /* ---- Finding ---- */
 
+/* ---- What's installed ---- */
+
+void
+letters_tongue(const char *lang)
+{
+	size_t i;
+
+	for (i = 0; i + 1 < sizeof(tongue) && lang != NULL && (is_digit(lang[i])
+	    || (lower(lang[i]) >= 'a' && lower(lang[i]) <= 'z') || lang[i] ==
+	    '-'); i++)
+		tongue[i] = (char)lower(lang[i]);
+	tongue[i] = '\0';
+}
+
+static int
+name_order(const void *a, const void *b)
+{
+	return strcmp(*(const char *const *)a, *(const char *const *)b);
+}
+
+void
+letters_installed(const char *list)
+{
+	int room = 0;
+	char *s;
+
+	if (strcmp(list, names_all != NULL ? names_all : "") == 0)
+		return;
+	free(names_all);
+	names_all = xstrdup(list);
+	free(names);
+	names = NULL;
+	nnames = 0;
+	s = xstrdup(list);		/* until the end */
+	while (*s != '\0') {
+		if (nnames == room) {
+			room = room > 0 ? room * 2 : 64;
+			names = xrealloc(names, sizeof(*names) * (size_t)room);
+		}
+		names[nnames++] = s;
+		s += strcspn(s, "\n");
+		if (*s != '\0')
+			*s++ = '\0';
+	}
+	if (nnames > 0)
+		qsort(names, (size_t)nnames, sizeof(*names), name_order);
+	names_turn++;
+	came++;
+}
+
+static bool
+installed(const char *name)
+{
+	return nnames > 0 && bsearch(&name, names, (size_t)nnames,
+	    sizeof(*names), name_order) != NULL;
+}
+
+static void
+file_put(struct face *f, int fd, size_t size, int at)
+{
+	void *p = fd >= 0 && size > 0 ? mmap(NULL, size, PROT_READ, MAP_PRIVATE,
+	    fd, 0) : MAP_FAILED;
+
+	if (fd >= 0)
+		close(fd);
+	f->at = 1;
+	if (p == MAP_FAILED)
+		return;
+	f->font = typeface_open(p, size, at);
+	if (f->font == NULL)
+		munmap(p, size);
+	else
+		f->italic = typeface_italic(f->font);
+}
+
+void
+letters_came(int ticket, int fd, size_t size, int at)
+{
+	if (ticket < 1 || ticket > nasked || asked[ticket - 1]->font != NULL) {
+		if (fd >= 0)
+			close(fd);
+		return;
+	}
+	file_put(asked[ticket - 1], fd, size, at);
+	came++;
+}
+
+/* The one that is the answer to this, which is asked when it's needed */
+static struct face *
+face_ask(const char *what, const char *name, int weight, bool italic)
+{
+	char *q = xprintf("%s\n%s\n%d\n%d\n%s", what, name, weight, italic,
+	    tongue);
+	struct face *f;
+	int i;
+
+	for (i = 0; i < nasked; i++)
+		if (strcmp(asked[i]->key, q) == 0) {
+			free(q);
+			return asked[i];
+		}
+	if (nasked == INSTALLED_MOST || letters_ask == NULL) {
+		free(q);
+		return NULL;
+	}
+	f = xcalloc(1, sizeof(*f));
+	f->key = q;
+	f->nurls = 1;
+	f->italic = italic;
+	asked[nasked++] = f;
+	f->ticket = nasked;
+	return f;
+}
+
+/* True if it's there by now */
+static bool
+face_here(struct face *f)
+{
+	size_t size = 0;
+	int at = 0, fd;
+
+	if (!f->wanted && f->font == NULL) {
+		f->wanted = true;
+		fd = letters_ask(f->ticket, f->key, &size, &at);
+		if (fd != FONT_LATER)
+			file_put(f, fd, size, at);
+	}
+	return f->font != NULL;
+}
+
+bool
+letters_spare(uint32_t ch, int weight, bool italic, bool picture,
+    struct glyph_of *g)
+{
+	static struct { uint32_t ch; int turn, spare, glyph; } known[1024];
+	/* How often nobody had one of these, to ask no more some day */
+	static uint8_t none[0x400][2];
+	bool bold = weight >= 600 && !picture;
+	unsigned k;
+	int i, glyph = 0;
+	struct face *f;
+	char text[16];
+
+	if (nnames == 0 || ch > 0x3ffff)
+		return false;
+	italic = italic && !picture;
+	k = ((ch * 2 + bold) * 2 + italic) * 2 + picture;
+	if (known[k % COUNT(known)].ch == k && known[k % COUNT(known)].turn ==
+	    came) {
+		i = known[k % COUNT(known)].spare;
+		glyph = known[k % COUNT(known)].glyph;
+	} else {
+		for (i = 0; i < nspares; i++)
+			if (spare[i].bold == bold && spare[i].italic == italic
+			    && spare[i].f->font != NULL && (!picture ||
+			    typeface_pictures(spare[i].f->font)) && (glyph =
+			    typeface_find(spare[i].f->font, ch)) != 0)
+				break;
+		if (glyph == 0 && nspares < SPARES_MOST && none[ch >> 8]
+		    [picture] < 4) {
+			snprintf(text, sizeof(text), "%x", ch);
+			f = face_ask(picture ? "picture" : "letter", text,
+			    bold ? 700 : 400, italic);
+			if (f != NULL && !f->wanted) {
+				if (face_here(f))
+					glyph = typeface_find(f->font, ch);
+				i = nspares;
+				/* Later, it's a letter of that one. */
+				if (glyph != 0 || f->at == 0)
+					spare[nspares++] = (struct spare){ f,
+					    bold, italic };
+				else
+					none[ch >> 8][picture]++;
+			}
+		}
+		known[k % COUNT(known)].ch = k;
+		known[k % COUNT(known)].turn = came;
+		known[k % COUNT(known)].spare = i;
+		known[k % COUNT(known)].glyph = glyph;
+	}
+	if (glyph == 0)
+		return false;
+	g->font = spare[i].f->font;
+	g->glyph = glyph;
+	g->bold = bold && !typeface_bold(g->font) && !typeface_pictures(
+	    g->font);
+	g->slant = italic && !typeface_italic(g->font) && !typeface_pictures(
+	    g->font);
+	return true;
+}
+
 /* How far off it is: the smaller, the better */
 static int
 off_by(const struct face *f, int weight, bool italic)
@@ -277,7 +484,8 @@ off_by(const struct face *f, int weight, bool italic)
 	    f->heavy);
 }
 
-/* The desktop's own letters are meant: nothing after this counts. */
+/* The desktop's own letters are meant: nothing after this counts. If there are
+ * others that fit the name better, those are used. */
 static bool
 ends(const char *name)
 {
@@ -294,30 +502,73 @@ ends(const char *name)
 	return false;
 }
 
+static void
+use_add(struct faces *g, struct face *f, bool bold, bool slant)
+{
+	if (g->n == g->room) {
+		g->room = g->room > 0 ? g->room * 2 : 4;
+		g->use = xrealloc(g->use, sizeof(*g->use) * (size_t)g->room);
+	}
+	g->use[g->n++] = (struct use){ f, bold, slant };
+}
+
+/* One that no rule of the page is about. True if nothing after it counts */
+static bool
+installed_add(struct faces *g, const char *said, int weight, bool italic)
+{
+	static const char *const last[] = { "serif", "sans-serif", "monospace",
+	    "cursive", "fantasy", "math", "emoji", "ui-serif",
+	    "ui-monospace", "ui-rounded", "ui-sans-serif", "system-ui" };
+	char *name = xstrdup(said);
+	struct face *f = NULL;
+	int i, kind = -1;
+	char *p;
+
+	for (p = name; *p != '\0'; p++)
+		*p = (char)lower(*p);
+	for (i = 0; i < COUNT(last); i++)
+		if (strcmp(name, last[i]) == 0)
+			kind = i;
+	/* The last ones are the desktop's. */
+	if (kind < 8 && installed(kind == 3 || kind == 4 ? "sans-serif" :
+	    name))
+		f = face_ask("name", kind == 3 || kind == 4 ? "sans-serif" :
+		    name, (weight + 50) / 100 * 100, italic);
+	if (f != NULL)
+		use_add(g, f, weight >= 600, italic);
+	free(name);
+	return kind >= 0;
+}
+
 const struct faces *
 faces_for(const char *family, int weight, bool italic)
 {
 	struct faces *g;
 	struct span all, one;
+	bool last = false;
 
-	if (here == NULL || here->n == 0 || family == NULL)
+	if (here == NULL)
+		here = &plain;
+	if (nnames == 0 && (here->n == 0 || family == NULL))
 		return NULL;
+	if (family == NULL)
+		family = "serif";
 	for (g = here->made; g != NULL; g = g->next)
-		if (g->turn == here->turn && g->weight == weight && g->italic ==
+		if (g->turn == typecase_turn() && g->weight == weight &&
+		    g->italic ==
 		    italic && strcmp(g->family, family) == 0)
 			return g->n > 0 ? g : NULL;
 	g = xcalloc(1, sizeof(*g));
 	g->family = xstrdup(family);
 	g->weight = weight;
 	g->italic = italic;
-	g->turn = here->turn;
+	g->turn = typecase_turn();
 	g->next = here->made;
 	here->made = g;
 	all = (struct span){ family, strlen(family) };
-	while (span_next(&all, &one, ',')) {
+	while (!last && span_next(&all, &one, ',')) {
 		char *name = css_string(one);
 		int i, best = 1 << 30, off;
-		bool last;
 
 		for (i = 0; i < here->n; i++)
 			if (here->now[i]->nurls > 0 && same(here->now[i]->
@@ -331,19 +582,15 @@ faces_for(const char *family, int weight, bool italic)
 			if (f->nurls == 0 || !same(f->family, name) ||
 			    off_by(f, weight, italic) != best)
 				continue;
-			if (g->n == g->room) {
-				g->room = g->room > 0 ? g->room * 2 : 4;
-				g->use = xrealloc(g->use, sizeof(*g->use) *
-				    (size_t)g->room);
-			}
-			g->use[g->n++] = (struct use){ f, weight >= 600,
-			    italic && !f->italic };
+			use_add(g, f, weight >= 600, italic && !f->italic);
 		}
-		last = best == 1 << 30 && ends(name);
+		if (best == 1 << 30)
+			last = nnames > 0 ? installed_add(g, name, weight,
+			    italic) : ends(name);
 		free(name);
-		if (last)
-			break;
 	}
+	if (!last && nnames > 0)
+		installed_add(g, "serif", weight, italic);
 	return g->n > 0 ? g : NULL;
 }
 
@@ -371,8 +618,10 @@ faces_find(const struct faces *f, uint32_t ch, struct glyph_of *g)
 
 			if (!covers(k, ch))
 				continue;
-			if (k->font == NULL) {
-				if (!k->wanted && k->at < k->nurls)
+			if (k->font == NULL && !(k->ticket != 0 &&
+			    face_here(k))) {
+				if (k->ticket == 0 && !k->wanted && k->at <
+				    k->nurls)
 					k->wanted = wants = true;
 				continue;
 			}
@@ -391,7 +640,8 @@ faces_find(const struct faces *f, uint32_t ch, struct glyph_of *g)
 	g->font = f->use[i].f->font;
 	g->glyph = f->hit[at].glyph;
 	g->bold = f->use[i].bold && !typeface_bold(g->font);
-	g->slant = f->use[i].slant;
+	g->slant = f->use[i].slant && !(f->use[i].f->ticket != 0 &&
+	    f->use[i].f->italic);
 	return true;
 }
 
@@ -401,7 +651,8 @@ faces_first(const struct faces *f)
 	int i;
 
 	for (i = 0; i < f->n; i++)
-		if (f->use[i].f->font != NULL && covers(f->use[i].f, ' '))
+		if ((f->use[i].f->font != NULL || (f->use[i].f->ticket != 0 &&
+		    face_here(f->use[i].f))) && covers(f->use[i].f, ' '))
 			return f->use[i].f->font;
 	return NULL;
 }

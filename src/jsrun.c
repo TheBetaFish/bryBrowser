@@ -2682,8 +2682,24 @@ static jsv
 get_slow(js *J, struct js_obj *o, jsv key, jsv self, struct js_cache *c)
 {
 	struct js_obj *p;
+	struct js_way *w = &J->ways[((uintptr_t)o->shape / 32 ^ key / 16 ^
+	    key / 8192) % COUNT(J->ways)];
 	int slot;
 
+	if (w->shape == o->shape && w->key == key && !(o->c.flags &
+	    OBJ_LAZY) && (w->age == J->age ||
+	    (w->holder == NULL && !w->none))) {
+		if (w->none)
+			return JS_UNDEF;
+		c->shape = o->shape;
+		c->holder = w->holder;
+		c->slot = w->slot;
+		c->age = J->age;
+		c->flags = 0;
+		c->own = w->holder == NULL ? o->shape : NULL;
+		c->from = w->holder != NULL ? o->shape : NULL;
+		return (w->holder != NULL ? w->holder : o)->slot[w->slot];
+	}
 	if (c->shape == o->shape && c->flags == PG && (c->holder == NULL ||
 	    c->age == J->age)) {
 		jsv f = ((struct js_pair *)js_ptr((c->holder != NULL ?
@@ -2716,6 +2732,9 @@ get_slow(js *J, struct js_obj *o, jsv key, jsv self, struct js_cache *c)
 			c->from = p != o && c->flags == 0 ? o->shape : NULL;
 			if (p != o)
 				p->c.flags |= OBJ_IS_PROTO;
+			if (c->flags == 0)
+				*w = (struct js_way){ o->shape, key, c->holder,
+				    c->slot, c->age, false };
 		}
 		if (js_flags(p, slot) & PG) {
 			jsv f = ((struct js_pair *)js_ptr(p->slot[slot]))->
@@ -2725,6 +2744,11 @@ get_slow(js *J, struct js_obj *o, jsv key, jsv self, struct js_cache *c)
 			    NULL);
 		}
 		return p->slot[slot];
+	}
+	if (!o->shape->c.more) {
+		for (p = o->shape->proto; p != NULL; p = p->shape->proto)
+			p->c.flags |= OBJ_IS_PROTO;
+		*w = (struct js_way){ o->shape, key, NULL, 0, J->age, true };
 	}
 	return JS_UNDEF;
 }

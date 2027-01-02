@@ -662,7 +662,8 @@ js_collect(js *J)
 	mark_all(J);
 	mark_weak(J);
 	sweep(J);
-	J->limit = J->used * 2 + ((size_t)64 << 20);
+	memset(J->ways, 0, sizeof(J->ways));
+	J->limit = J->used * 2 + ((size_t)128 << 20);
 	if (J->limit > J->most)
 		J->limit = J->used + (J->most - J->used) / 2;
 	J->collecting = false;
@@ -1596,7 +1597,7 @@ js_new_at(const void *base, size_t most)
 		J->c_most = limit.rlim_cur;
 	J->c_most -= J->c_most / 4;
 	J->most = most;
-	J->limit = (size_t)64 << 20;
+	J->limit = (size_t)128 << 20;
 	J->registry = J->regexps = J->regexp_ctor = J->error = J->target = JS_UNDEF;
 	J->eval_fn = J->direct_fn = J->eval_out = JS_UNDEF;
 	J->throw_type_error = J->array_values = J->promise_ctor =

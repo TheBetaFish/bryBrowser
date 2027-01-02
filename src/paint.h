@@ -36,6 +36,21 @@ struct seen;
 struct image;
 struct effect;
 
+/* The window can scroll a page by itself, without waiting for it. For that what
+ * stays where it is in the window is drawn on a picture of its own, which is
+ * see-through elsewhere, and goes on top of the rest. */
+enum layer { LAYER_ALL, LAYER_PAGE, LAYER_TOP };
+
+/* A part of the page that's as wide as the window, but can be much higher. Row
+ * y of the page is the row y % rows of the picture, so that nothing in there
+ * has to move when the page is scrolled. */
+struct reel {
+	uint32_t *px;
+	int w, rows;
+	int y0, y1;		/* what's in it */
+	unsigned stamp;		/* from seen.c: which picture that was */
+};
+
 struct sight {
 	struct layout *l;
 	struct doc *d;
@@ -63,6 +78,12 @@ struct sight {
 	struct places *places;	/* out, or NULL: no holes */
 	struct holes *holes;	/* those of the part that's drawn now */
 	bool clear;		/* without white below it */
+	enum layer layer;
+	/* For LAYER_TOP: what can be seen through frosted glass. Its first row
+	 * is row below_y of that. */
+	const struct reel *below;
+	int below_y;
+	unsigned below_id;	/* another one when that has changed */
 	float view_w, view_h;	/* of all, if this is only a part; or 0 */
 	struct seen *seen;	/* what to keep from one time to the next, or
 				 * NULL */
@@ -75,6 +96,10 @@ struct box *paint_bar(const struct sight *s, float x, float y, bool *aside);
 /* None of the items from i to i + FAR_ITEMS is in r, which is a part of the
  * page, and none of them is fixed or begins or ends a group. */
 bool paint_far(struct layout *l, int i, const float *r);
+/* Can it be drawn in layers, and look the same? */
+bool paint_layers(struct layout *l);
+/* Where the glass is that this one begins, in the window, or false */
+bool paint_glass(const struct layout *l, int item, float *r);
 struct item *paint_at(const struct sight *s, float x, float y);
 /* The place in the text that's nearest to a point */
 bool paint_spot(const struct sight *s, float x, float y, struct spot *spot);

@@ -73,6 +73,8 @@ struct node {
 	 * it doesn't fit any more. The hash is of what it's made from. */
 	uint32_t styled, remade;
 	uint64_t made_from;
+	const struct style *like;	/* its style is the same as this one,
+					 * see make(); or NULL */
 	uint8_t marked;			/* other rules can fit: REACH_ITSELF, or
 					 * REACH_INSIDE for what's in it, too */
 	int index;			/* its place among elements around it */
@@ -91,6 +93,8 @@ struct node {
 	bool in_order;			/* a <script> that waits its turn */
 	bool held;			/* there's other room in it now */
 	bool custom;			/* scripts want to know about it */
+	bool wheels;			/* and when the wheel is turned there */
+	bool in_focus;			/* only while marks_extra() looks */
 	bool hovered, pressed, focused;	/* for :hover and the like */
 	bool moves;			/* it has transitions or animations */
 	bool picked, listed;		/* an <option>: chosen; its <select>

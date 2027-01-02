@@ -7,6 +7,10 @@
 
 #include "base.h"
 
+/* For FROM_REEL, at most: parts with something on top, and those where the
+ * wheel is for the page */
+enum { REEL_PARTS = 8, REEL_KEEPS = 64 };
+
 /* From the window to a page */
 enum {
 	TO_LOOK = 1,		/* dark, accent, scripts, talks, compat,
@@ -31,9 +35,14 @@ enum {
 	TO_DO,			/* a command, or an option's number */
 	TO_FIND,		/* text, scroll there */
 	TO_NEXT,		/* by: the next one that was found */
-	TO_SCROLL,		/* y */
+	TO_SCROLL,		/* y; and the window did it already */
+	TO_GLIDE,		/* y: it was on its way there, but has to leave
+				 * that to the page now */
 	TO_STOP,
 	TO_STAY,		/* nothing came of where it wanted to go */
+	TO_FONTS,		/* the names of those that are installed */
+	TO_FONT,		/* id, size, which one in there, and a file if
+				 * there is one: for FROM_FONT */
 	TO_ANSWER,		/* text or NULL: of FROM_SAY, FROM_COOKIES and
 				 * FROM_LOOK; or bytes of FROM_ZONE */
 	TO_PING,
@@ -56,7 +65,9 @@ enum {
 
 /* From a page to the window */
 enum {
-	FROM_FRAME = 100,	/* which, w, h */
+	FROM_FRAME = 100,	/* which, w, h, what's new in it */
+	FROM_REEL,		/* more than can be seen: see reel_tell() */
+	FROM_GLIDE,		/* by: scroll it, as a key was pressed */
 	FROM_STATE,		/* see state_tell() */
 	FROM_MOVED,		/* url, state, replace, pushed, x, y */
 	FROM_GO,		/* url, has a body, body, type, replace, where, id,
@@ -87,7 +98,8 @@ enum {
 	FROM_LOADED,		/* all is there */
 	FROM_INNER,		/* a frame or worker: see kin_inner() */
 	FROM_DROP,		/* id: it's not wanted any more */
-	FROM_PLACES,		/* where frames are, before FROM_FRAME: (id, x,
+	FROM_PLACES,		/* are they on the page, and not in the window;
+				 * where frames are, before FROM_FRAME: (id, x,
 				 * y, w, h, the part that's seen, color, mouse,
 				 * zoom * 10000) for each one */
 	FROM_FAILED,		/* text: a worker's script went wrong */
@@ -99,6 +111,7 @@ enum {
 	FROM_CLOSE,		/* who, id: that window */
 	FROM_SOCK,		/* id, one of LIVE_..., and what it needs */
 	FROM_KEEP,		/* for IndexedDB: see vault.h */
+	FROM_FONT,		/* id, what: see fonts.h */
 	FROM_LOGIN,		/* name, password or NULL: that was sent */
 	FROM_LOGINS,		/* the user could sign in here */
 	FROM_ICON,		/* 32x32 pixels: the site's small picture */
@@ -179,6 +192,7 @@ bool wire_waits(const struct wire *w);		/* there's more to send */
 void wire_read(struct wire *w, bool wait);
 struct msg *wire_next(struct wire *w);		/* free() it; or NULL */
 int wire_file(struct wire *w);			/* one that came, or -1 */
+int wire_file_from(struct wire *w, int i);	/* not the first, but that one */
 void wire_close(struct wire *w);
 
 #endif

@@ -57,10 +57,17 @@ struct typeface {
 	size_t map_n;
 	int map_kind;
 	unsigned id;
-	bool bold;
+	bool bold, italic;
 	bool signs;			/* its letters are at 0xf000 */
 	float up, down, gap;
 	size_t size;
+	/* Of a file that stays: */
+	const uint8_t *glyf, *loca;	/* glyphs are read when needed */
+	size_t glyf_n, loca_n;
+	bool wide_loca;
+	uint8_t *read;			/* which ones were */
+	const uint8_t *places, *pictures;	/* CBLC and CBDT, or NULL */
+	size_t places_n, pictures_n;
 };
 
 /* ---- Reading ---- */
@@ -587,6 +594,47 @@ joins_part(struct typeface *f, uint32_t *last, struct from s, int *work)
 	}
 }
 
+/* A file that stays: only remember where things are. */
+static bool
+glyphs_later(struct typeface *f, const struct tables *all, bool wide)
+{
+	struct from glyf = table(all, TAG('g', 'l', 'y', 'f'), NULL), loca =
+	    table(all, TAG('l', 'o', 'c', 'a'), NULL);
+
+	if (glyf.bad || loca.bad)
+		return false;
+	f->glyf = glyf.p;
+	f->glyf_n = (size_t)(glyf.end - glyf.p);
+	f->loca = loca.p;
+	f->loca_n = (size_t)(loca.end - loca.p);
+	f->wide_loca = wide;
+	f->read = xcalloc((size_t)f->count, 1);
+	return true;
+}
+
+static void
+glyph_need(const struct typeface *is, int glyph)
+{
+	/* It's only what's known about it that changes. */
+	struct typeface *f = (struct typeface *)(uintptr_t)is;
+	struct from loca = { f->loca, f->loca + f->loca_n, false }, s;
+	int bytes = f->wide_loca ? 4 : 2;
+	size_t at, next;
+
+	if (f->read == NULL || f->read[glyph])
+		return;
+	f->read[glyph] = 1;
+	loca = rest(loca, (size_t)glyph * (size_t)bytes);
+	at = num(&loca, bytes) * (bytes == 4 ? 1u : 2u);
+	next = num(&loca, bytes) * (bytes == 4 ? 1u : 2u);
+	if (loca.bad || next <= at)
+		return;
+	s = part((struct from){ f->glyf, f->glyf + f->glyf_n, false }, at, next -
+	    at);
+	if (s.bad || !glyph_read(f, &f->glyph[glyph], s))
+		f->glyph[glyph] = (struct glyph){ 0 };
+}
+
 /* From GSUB: only what's always on, and only what joins letters. */
 static void
 joins_read(struct typeface *f, struct from s)
@@ -610,7 +658,8 @@ joins_read(struct typeface *f, struct from s)
 		struct from one = rest(features, num(&s, 2));
 
 		if (tag != TAG('l', 'i', 'g', 'a') && tag != TAG('r', 'l', 'i',
-		    'g') && tag != TAG('c', 'l', 'i', 'g'))
+		    'g') && tag != TAG('c', 'l', 'i', 'g') && !(tag == TAG('c',
+		    'c', 'm', 'p') && f->pictures != NULL))
 			continue;
 		num(&one, 2);
 		for (i = (int)num(&one, 2); i > 0 && !one.bad && --work > 0;
@@ -673,7 +722,7 @@ too_thin(struct from s)
 }
 
 static struct typeface *
-read_tables(const struct tables *all)
+read_tables(const struct tables *all, bool stays)
 {
 	static unsigned last;
 	struct from head = table(all, TAG('h', 'e', 'a', 'd'), NULL), hhea =
@@ -706,7 +755,9 @@ read_tables(const struct tables *all)
 	s = rest(os2, 4);
 	f->bold = !os2.bad && num(&s, 2) >= 600;
 	s = rest(os2, 62);
-	if (!os2.bad && (num(&s, 2) & 128) != 0) {
+	i = os2.bad ? 0 : (int)num(&s, 2);
+	f->italic = (i & 0x201) != 0;
+	if ((i & 128) != 0) {
 		s = rest(os2, 68);
 		f->up = (float)sign(&s);
 		f->down = (float)-sign(&s);
@@ -739,11 +790,26 @@ read_tables(const struct tables *all)
 	if (s.bad) {
 		s = table(all, TAG('C', 'F', 'F', ' '), NULL);
 		if (!s.bad)
-			f->cff = cff_read(s.p, (size_t)(s.end - s.p), f->count);
+			f->cff = cff_read(s.p, (size_t)(s.end - s.p), f->count,
+			    stays);
 		changed = false;
 	}
+	s = table(all, TAG('C', 'B', 'D', 'T'), NULL);
+	if (stays && !s.bad) {
+		struct from p = table(all, TAG('C', 'B', 'L', 'C'), NULL);
+
+		if (!p.bad) {
+			f->pictures = s.p;
+			f->pictures_n = (size_t)(s.end - s.p);
+			f->places = p.p;
+			f->places_n = (size_t)(p.end - p.p);
+		}
+	}
+	s = table(all, TAG('g', 'l', 'y', 'f'), NULL);
 	ok = map_find(f, table(all, TAG('c', 'm', 'a', 'p'), NULL)) &&
-	    (f->cff != NULL || (changed ? glyphs_unpack(f, s) : glyphs_read(f, all, wide))) &&
+	    (f->cff != NULL || (changed ? glyphs_unpack(f, s) : stays ?
+	    glyphs_later(f, all, wide) : glyphs_read(f, all, wide)) ||
+	    f->pictures != NULL) &&
 	    f->up + f->down > 0 && f->up < 8 && f->down < 8 && f->down > -4;
 	if (ok)
 		joins_read(f, table(all, TAG('G', 'S', 'U', 'B'), NULL));
@@ -815,7 +881,7 @@ read_woff2(struct from s)
 	for (i = 0, at = 0; i < n; at += size[i++])
 		t.t[i].is = part(s, at, size[i]);
 	t.n = n;
-	f = read_tables(&t);
+	f = read_tables(&t, false);
 	buf_free(&out);
 	return f;
 }
@@ -857,7 +923,7 @@ read_woff(struct from s)
 	}
 	if (i == n) {
 		t.n = n;
-		f = read_tables(&t);
+		f = read_tables(&t, false);
 	}
 	for (i = 0; i < n; i++)
 		buf_free(&out[i]);
@@ -894,7 +960,63 @@ typeface_read(const uint8_t *data, size_t n)
 		t.t[i].is = part(all, at, num(&s, 4));
 	}
 	t.n = i;
-	return read_tables(&t);
+	return read_tables(&t, false);
+}
+
+/* The one in a file that's called that, if it's a collection */
+static bool
+tables_of(const uint8_t *data, size_t n, int at, struct tables *t)
+{
+	struct from all = { data, data + n, false }, s = all;
+	uint32_t kind = num(&s, 4);
+	int i, count;
+
+	t->n = 0;
+	if (kind == TAG('t', 't', 'c', 'f')) {
+		num(&s, 4);
+		count = (int)num(&s, 4);
+		if (at < 0 || at >= count || at > 1000)
+			return false;
+		s = rest(s, (size_t)at * 4);
+		s = rest(all, num(&s, 4));
+		kind = num(&s, 4);
+	}
+	if (kind != 0x00010000 && kind != TAG('t', 'r', 'u', 'e') && kind !=
+	    TAG('O', 'T', 'T', 'O'))
+		return false;
+	count = (int)num(&s, 2);
+	s = rest(s, 6);
+	for (i = 0; i < count && i < COUNT(t->t) && !s.bad; i++) {
+		uint32_t from;
+
+		t->t[i].tag = num(&s, 4);
+		t->t[i].changed = false;
+		num(&s, 4);
+		from = num(&s, 4);
+		t->t[i].is = part(all, from, num(&s, 4));
+	}
+	t->n = i;
+	return !s.bad;
+}
+
+struct typeface *
+typeface_open(const uint8_t *data, size_t n, int at)
+{
+	struct tables t;
+
+	return tables_of(data, n, at, &t) ? read_tables(&t, true) : NULL;
+}
+
+bool
+typeface_covers(const uint8_t *data, size_t n, int at, uint32_t ch)
+{
+	struct typeface f = { .count = 65536 };
+	struct tables t;
+	bool is = tables_of(data, n, at, &t) && map_find(&f, table(&t, TAG('c',
+	    'm', 'a', 'p'), NULL)) && typeface_find(&f, ch) != 0;
+
+	free(f.map);
+	return is;
 }
 
 void
@@ -904,6 +1026,7 @@ typeface_free(struct typeface *f)
 		return;
 	cff_free(f->cff);
 	free(f->glyph);
+	free(f->read);
 	free(f->wide);
 	free(f->point);
 	free(f->piece);
@@ -930,6 +1053,12 @@ bool
 typeface_bold(const struct typeface *f)
 {
 	return f->bold;
+}
+
+bool
+typeface_italic(const struct typeface *f)
+{
+	return f->italic;
 }
 
 int
@@ -1054,6 +1183,7 @@ outline(const struct typeface *f, int glyph, const float *m, struct shape *s,
 		cff_shape(f->cff, glyph, m, s);
 		return;
 	}
+	glyph_need(f, glyph);
 	g = &f->glyph[glyph];
 	if (g->made) {
 		for (i = 0; i < g->n; i++) {
@@ -1086,4 +1216,133 @@ typeface_shape(const struct typeface *f, int glyph, float size, float x,
 	int left = PIECES_MOST;
 
 	outline(f, glyph, (const float[]){ by, 0, 0, -by, x, y }, s, 0, &left);
+}
+
+/* ---- Letters that are pictures ---- */
+
+bool
+typeface_pictures(const struct typeface *f)
+{
+	return f->pictures != NULL;
+}
+
+/* Where a glyph's picture is, among those of one size. It can say there how
+ * large it is, too. */
+static bool
+picture_place(struct from all, uint32_t lists, int count, int glyph, int *how,
+    uint32_t *at, uint32_t *n, struct from *sizes)
+{
+	struct from s = rest(all, lists), t, head;
+	int first, last, kind, i, k;
+	uint32_t from, size;
+
+	for (; count > 0 && !s.bad; count--) {
+		first = (int)num(&s, 2);
+		last = (int)num(&s, 2);
+		from = num(&s, 4);
+		if (glyph < first || glyph > last)
+			continue;
+		head = t = rest(all, (size_t)lists + from);
+		kind = (int)num(&t, 2);
+		*how = (int)num(&t, 2);
+		from = num(&t, 4);
+		*sizes = (struct from){ NULL, NULL, true };
+		i = glyph - first;
+		switch (kind) {
+		case 1:
+		case 3:
+			k = kind == 1 ? 4 : 2;
+			t = rest(t, (size_t)i * (size_t)k);
+			*at = num(&t, k);
+			*n = num(&t, k) - *at;
+			break;
+		case 2:
+		case 5:
+			size = num(&t, 4);
+			*sizes = t;
+			t = rest(t, 8);
+			if (kind == 5) {
+				k = (int)num(&t, 4);
+				for (i = 0; i < k && !t.bad && (int)num(&t, 2)
+				    != glyph; i++)
+					;
+				if (i >= k)
+					return false;
+			}
+			*at = (uint32_t)i * size;
+			*n = size;
+			break;
+		case 4:
+			k = (int)num(&t, 4);
+			for (i = 0; i < k && !t.bad; i++) {
+				bool is = (int)num(&t, 2) == glyph;
+
+				*at = num(&t, 2);
+				if (is)
+					break;
+			}
+			if (i >= k)
+				return false;
+			num(&t, 2);
+			*n = num(&t, 2) - *at;
+			break;
+		default:
+			return false;
+		}
+		*at += from;
+		return !t.bad && !head.bad;
+	}
+	return false;
+}
+
+bool
+typeface_picture(const struct typeface *f, int glyph, struct pictured *p)
+{
+	struct from all = { f->places, f->places + f->places_n, false }, s, t,
+	    sizes;
+	uint32_t at, n, most, lists;
+	int i, count, how, first, last, size, parts;
+	bool found = false;
+
+	if (f->pictures == NULL)
+		return false;
+	s = rest(all, 4);
+	count = (int)num(&s, 4);
+	*p = (struct pictured){ .size = 0 };
+	for (i = 0; i < count && i < 100 && !s.bad; i++) {
+		t = rest(all, 8 + (size_t)i * 48);
+		lists = num(&t, 4);
+		num(&t, 4);
+		parts = (int)num(&t, 4);
+		t = rest(t, 28);
+		first = (int)num(&t, 2);
+		last = (int)num(&t, 2);
+		num(&t, 1);
+		size = (int)num(&t, 1);
+		/* The largest one: they're made smaller. */
+		if (t.bad || glyph < first || glyph > last || size <= p->size ||
+		    !picture_place(all, lists, parts, glyph, &how, &at, &n,
+		    &sizes))
+			continue;
+		t = part((struct from){ f->pictures, f->pictures +
+		    f->pictures_n, false }, at, n);
+		if (how == 17 || how == 18)
+			sizes = t;
+		else if (how != 19)
+			continue;
+		num(&sizes, 2);
+		p->x = (int8_t)num(&sizes, 1);
+		p->y = (int8_t)num(&sizes, 1);
+		p->wide = (int)num(&sizes, 1);
+		t = rest(t, how == 17 ? 5 : how == 18 ? 8 : 0);
+		most = num(&t, 4);
+		t = part(t, 0, most);
+		if (t.bad || sizes.bad)
+			continue;
+		p->size = size;
+		p->data = t.p;
+		p->n = most;
+		found = true;
+	}
+	return found;
 }

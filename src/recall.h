@@ -19,6 +19,7 @@ extern struct settings {
 	bool no_scripts;		/* the user doesn't want any */
 	bool fresh;			/* don't open the last tabs again */
 	bool jumps;			/* pages don't glide when scrolled */
+	bool own_letters;		/* not those that are installed */
 	int search;			/* which of searches */
 	float zoom;
 	bool private;			/* nothing stays: it's all forgotten

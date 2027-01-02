@@ -139,6 +139,8 @@ struct style {
 	float outline_width, outline_off;
 	bool turns;		/* the transform does more than moving */
 	bool stacks;		/* what's in it is one thing for the others */
+	bool slides;		/* it's on its way with opacity or transform:
+				 * so it's a group, and only that is new */
 	uint8_t mix;		/* mix-blend-mode, from blend.h */
 	bool one_sided, deep;	/* backface-visibility, transform-style */
 	bool space;		/* it's deep, and nothing makes it flat */
@@ -261,9 +263,9 @@ struct motions;
 struct kept;
 void css_kept_free(struct kept *k);
 void css_forget(struct kept *k);	/* before a sheet is freed */
-/* What came of it: nothing, what only looks different, or what can have other
- * sizes and places */
-enum { NEWS_NONE, NEWS_LOOK, NEWS_PLACE };
+/* What came of it: nothing, only other colors and the like, what looks
+ * different, or what can have other sizes and places */
+enum { NEWS_NONE, NEWS_LIGHT, NEWS_LOOK, NEWS_PLACE };
 /* Each sheet is for the page (its root is NULL) or for one shadow tree. With
  * sheets NULL only what was marked gets new ones; false if that can't be. */
 bool css_style(struct doc *d, struct sheet *const *sheets,
@@ -273,6 +275,15 @@ bool css_style(struct doc *d, struct sheet *const *sheets,
 /* What the styles are made in */
 struct arena *css_arena(struct kept *k);
 int css_news(const struct kept *k, struct node *const **nodes, int *n);
+/* For NEWS_LIGHT: whose group is another one now */
+struct light {
+	const struct style *st;
+	const struct node *n;	/* or NULL, for what's before it and the like */
+};
+int css_light(const struct kept *k, const struct light **all);
+/* Is the same drawn for both, but in other colors? 2: and its group is
+ * different, 0: no */
+int css_alike(const struct style *was, const struct style *is);
 /* Those of them that made it NEWS_PLACE. Same: if it was placed by itself, it
  * still is, and in the same way. */
 struct placed {

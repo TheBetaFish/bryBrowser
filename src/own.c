@@ -530,6 +530,7 @@ settings_page(struct buf *b, const char *url)
 		{ "scripts", &settings.no_scripts, true },
 		{ "tabs", &settings.fresh, true },
 		{ "glide", &settings.jumps, true },
+		{ "letters", &settings.own_letters, true },
 	};
 	bool done = false;
 	char *v;
@@ -581,6 +582,9 @@ settings_page(struct buf *b, const char *url)
 	    "the browser is closed.");
 	put_switch(b, "glide", !settings.jumps, "Scroll smoothly",
 	    "Pages glide instead of jumping.");
+	put_switch(b, "letters", !settings.own_letters, "Use installed fonts",
+	    "Else all text is in the desktop's letters, unless a page brings "
+	    "its own.");
 	put_switch(b, "scripts", !settings.no_scripts, "Run scripts",
 	    "Without them, pages are faster and safer, but many don't work.");
 	buf_str(b, "<h2>More</h2><div class=pick>"

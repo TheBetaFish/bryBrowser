@@ -4,6 +4,8 @@
 #include "tab.h"
 #include "speaker.h"
 #include "cell.h"
+#include "fonts.h"
+#include "letters.h"
 #include "cookies.h"
 #include "downs.h"
 #include "fetch.h"
@@ -15,6 +17,7 @@
 #include "zone.h"
 
 #include <sys/mman.h>
+#include <sys/stat.h>
 
 #include <errno.h>
 #include <math.h>
@@ -151,7 +154,7 @@ past_trim(struct tab *t)
 
 /* ---- Its process ---- */
 
-static void
+void
 room_free(struct room *r)
 {
 	if (r->px != NULL)
@@ -228,7 +231,7 @@ cell_leave(struct tab *t)
 		} else
 			room_free(&t->room);
 	}
-	t->before = -1;
+	t->before = 0;
 	t->w = t->h = 0;
 	t->shown = SHOW_NOT;
 	t->in_use = t->focused = false;
@@ -258,6 +261,134 @@ tab_do(struct tab *t, int what)
 	said_int(t, TO_DO, what);
 }
 
+/* ---- Installed fonts ---- */
+
+enum { ASKS_MOST = 64 };
+char *tabs_letters;
+/* Who waits for an answer. Tickets go up; 0 is the list, and those below it are
+ * the window's own. */
+static struct { int ticket, tab, id; } font_asks[ASKS_MOST];
+static int nfont_asks, last_ticket;
+
+static void
+font_answer(struct tab *t, int id, int fd, int at)
+{
+	struct stat st;
+	struct buf *b;
+
+	if (fd >= 0 && fstat(fd, &st) != 0) {
+		close(fd);
+		fd = -1;
+	}
+	if (t == NULL || !t->live) {
+		if (fd >= 0)
+			close(fd);
+		return;
+	}
+	b = wire_begin(&t->to, TO_FONT);
+	put_int(b, id);
+	put_int(b, fd >= 0 ? (int64_t)st.st_size : 0);
+	put_int(b, at);
+	if (fd >= 0)
+		wire_give(&t->to, fd);
+	wire_end(&t->to);
+}
+
+static struct tab *
+tab_numbered(int id)
+{
+	struct tab *t;
+	int i;
+
+	for (i = 0; i < tabs.n; i++)
+		for (t = tabs.tab[i]; t != NULL; t = tab_next_in(tabs.tab[i],
+		    t))
+			if (t->id == id)
+				return t;
+	return NULL;
+}
+
+static void
+font_wanted(struct tab *t, struct reader *r)
+{
+	int id = (int)get_int(r);
+	const char *what = get_line(r);
+
+	if (r->bad)
+		return;
+	if (fonts_fd() < 0 || nfont_asks == ASKS_MOST || settings.own_letters ||
+	    !(starts(what, "name\n") || starts(what, "letter\n") ||
+	    starts(what, "picture\n"))) {
+		font_answer(t, id, -1, 0);
+		return;
+	}
+	font_asks[nfont_asks].ticket = ++last_ticket;
+	font_asks[nfont_asks].tab = t->id;
+	font_asks[nfont_asks++].id = id;
+	fonts_ask(last_ticket, what);
+}
+
+/* The window's own words */
+static int
+font_own(int ticket, const char *what, size_t *size, int *at)
+{
+	(void)size;
+	(void)at;
+	if (fonts_fd() < 0)
+		return -1;
+	fonts_ask(-ticket, what);
+	return FONT_LATER;
+}
+
+static const char *
+letters_known(void)
+{
+	return tabs_letters != NULL && !settings.own_letters ? tabs_letters :
+	    "";
+}
+
+void
+tabs_fonts(void)
+{
+	struct fonts_answer a;
+	struct stat st;
+	int i;
+
+	letters_ask = font_own;
+	while (fonts_hear(&a)) {
+		if (a.ticket == 0) {
+			free(tabs_letters);
+			tabs_letters = a.text;
+			tabs_look();
+			continue;
+		}
+		free(a.text);
+		if (a.ticket < 0) {
+			letters_came(-a.ticket, a.fd, a.fd >= 0 && fstat(a.fd,
+			    &st) == 0 ? (size_t)st.st_size : 0, a.at);
+			tabs.changed = true;
+			continue;
+		}
+		for (i = 0; i < nfont_asks && font_asks[i].ticket != a.ticket;
+		    i++)
+			;
+		if (i == nfont_asks) {
+			if (a.fd >= 0)
+				close(a.fd);
+			continue;
+		}
+		font_answer(tab_numbered(font_asks[i].tab), font_asks[i].id,
+		    a.fd, a.at);
+		font_asks[i] = font_asks[--nfont_asks];
+	}
+	/* Nobody is there any more to answer. */
+	while (fonts_fd() < 0 && nfont_asks > 0) {
+		nfont_asks--;
+		font_answer(tab_numbered(font_asks[nfont_asks].tab),
+		    font_asks[nfont_asks].id, -1, 0);
+	}
+}
+
 static void
 look_tell(struct tab *t)
 {
@@ -265,6 +396,7 @@ look_tell(struct tab *t)
 
 	if (!t->live)
 		return;
+	said_text(t, TO_FONTS, letters_known());
 	b = wire_begin(&t->to, TO_LOOK);
 	put_int(b, tabs.dark);
 	put_int(b, tabs.accent);
@@ -282,6 +414,7 @@ tabs_look(void)
 	struct tab *t;
 	int i;
 
+	letters_installed(letters_known());
 	for (i = 0; i < tabs.n; i++)
 		for (t = tabs.tab[i]; t != NULL; t = tab_next_in(tabs.tab[i],
 		    t))
@@ -292,14 +425,21 @@ tabs_look(void)
 static void
 room_make(struct tab *t, int w, int h)
 {
-	size_t n = (size_t)w * (size_t)h * 4;
+	size_t n = (size_t)w * (size_t)h * 4, most = n;
 	struct buf *b;
 	void *px;
 	int fd;
 
+	/* More than can be seen, for the window to scroll it */
+	if (t->up == NULL && tabs.dump < 0 && n < 48 << 20) {
+		n *= 3;
+		most = n / 3 * 5;
+		most = most > 64 << 20 ? n > 64 << 20 ? n : 64 << 20 : most;
+	} else
+		most += n / 4;
 	if (t->room.px != NULL && t->room.size >= n)
 		return;
-	n += n / 4;
+	n = most;
 	n = (n + 65535) / 65536 * 65536;
 	fd = cell_share(n * 2);
 	px = fd >= 0 ? mmap(NULL, n * 2, PROT_READ, MAP_SHARED, fd, 0) :
@@ -315,7 +455,7 @@ room_make(struct tab *t, int w, int h)
 		t->front_old = true;
 	} else
 		room_free(&t->room);
-	t->before = -1;
+	t->before = 0;
 	t->room = (struct room){ px, n, ++last_room };
 	b = wire_begin(&t->to, TO_ROOM);
 	put_int(b, t->room.number);
@@ -1265,6 +1405,7 @@ hear_state(struct tab *t, struct reader *r)
 	bool busy, scripts;
 	float x, y, high;
 	int done, all, nfound, found_at;
+	bool other, title_new;
 
 	busy = get_num(r, 0, 1) != 0;
 	done = get_num(r, 0, 1 << 30);
@@ -1277,8 +1418,9 @@ hear_state(struct tab *t, struct reader *r)
 	found_at = get_num(r, 0, 1 << 30);
 	if (r->bad)
 		return;
-	if ((title == NULL) != (t->title == NULL) || (title != NULL && strcmp(
-	    title, t->title) != 0)) {
+	title_new = (title == NULL) != (t->title == NULL) || (title != NULL &&
+	    strcmp(title, t->title) != 0);
+	if (title_new) {
 		size_t n = title != NULL ? strlen(title) : 0;
 
 		while (n > TITLE_MOST || (n > 0 && title[n] != '\0' &&
@@ -1289,6 +1431,10 @@ hear_state(struct tab *t, struct reader *r)
 		if (t->title != NULL && *t->title != '\0' && t->up == NULL)
 			been_title(t->url, t->title);
 	}
+	/* The window knows how far it's scrolled, if it does that itself. */
+	other = !t->reel.on || t->busy != busy || t->done != done || t->all !=
+	    all || t->scripts != scripts || t->nfound != nfound || t->found_at
+	    != found_at || t->x != x || title_new;
 	t->busy = busy;
 	t->done = done;
 	t->all = all;
@@ -1297,10 +1443,11 @@ hear_state(struct tab *t, struct reader *r)
 		tabs_changed();
 	t->x = x;
 	t->y = y;
-	t->high = high;
+	if (!t->reel.on)
+		t->high = high;
 	t->nfound = nfound;
 	t->found_at = found_at;
-	tabs.changed = true;
+	tabs.changed = tabs.changed || other;
 }
 
 static void
@@ -1317,10 +1464,15 @@ hear_frame(struct tab *t, struct reader *r)
 	    (size_t)w * (size_t)h * 4 > t->room.size)
 		return;
 	part = t->front >= 0 && !t->front_old && t->front_w == w &&
-	    t->front_h == h && !t->crashed && t->up == NULL && t->kids == NULL;
+	    t->front_h == h && !t->crashed && t->up == NULL && !tab_frames(t);
 	/* The one before stays until this one is drawn. */
-	t->before = t->front >= 0 && !t->front_old && t->front != which ?
-	    t->front : -1;
+	if (t->front >= 0 && !t->front_old && t->front != which)
+		t->before |= 1 << t->front;
+	if (t->front >= 0 && !t->front_old && t->reel.on)
+		t->before |= 4 << t->reel.over;
+	t->before &= ~(1 << which);
+	part = part && !t->reel.on;
+	reel_end(t);
 	t->front = which;
 	t->front_old = false;
 	t->front_w = w;
@@ -1344,14 +1496,17 @@ void
 tab_drawn(struct tab *t)
 {
 	struct buf *b;
+	int i;
 
-	if (t->before < 0 || !t->live)
-		return;
-	b = wire_begin(&t->to, TO_FREE);
-	put_int(b, t->before);
-	put_int(b, t->room.number);
-	wire_end(&t->to);
-	t->before = -1;
+	for (i = 0; i < 4 && t->live; i++) {
+		if ((t->before >> i & 1) == 0)
+			continue;
+		b = wire_begin(&t->to, TO_FREE);
+		put_int(b, i);
+		put_int(b, t->room.number);
+		wire_end(&t->to);
+	}
+	t->before = 0;
 }
 
 const uint32_t *
@@ -1476,12 +1631,21 @@ hear(struct tab *t, struct msg *m)
 	struct wanted *w;
 	struct url u;
 	char *text;
+	double y;
 	size_t n;
 	int i;
 
 	switch (m->what) {
 	case FROM_FRAME:
 		hear_frame(t, r);
+		break;
+	case FROM_REEL:
+		reel_hear(t, r);
+		break;
+	case FROM_GLIDE:
+		y = get_real(r);
+		if (!r->bad)
+			reel_by(t, y);
 		break;
 	case FROM_SOUND:
 		hear_sound(t);
@@ -1538,6 +1702,9 @@ hear(struct tab *t, struct msg *m)
 		text = cookies_seen(kin_rights(t), t->within);
 		tab_answer(t, text);
 		free(text);
+		break;
+	case FROM_FONT:
+		font_wanted(t, r);
 		break;
 	case FROM_LOOK:
 		text = kin_look(t, r);
@@ -1736,7 +1903,7 @@ tab_bare(void)
 	t->url = xstrdup("about:blank");
 	t->origin = xstrdup("null");
 	t->jar = xstrdup("null");
-	t->front = t->before = -1;
+	t->front = -1;
 	t->to.fd = -1;
 	return t;
 }
@@ -1885,9 +2052,17 @@ tab_next(struct tab *t, int by)
 void
 tab_scroll(struct tab *t, float y)
 {
+	struct buf *b;
+
+	if (t->reel.on) {
+		reel_to(t, (double)y);
+		return;
+	}
 	if (!t->live)
 		return;
-	put_real(wire_begin(&t->to, TO_SCROLL), (double)y);
+	b = wire_begin(&t->to, TO_SCROLL);
+	put_real(b, (double)y);
+	put_int(b, 0);
 	wire_end(&t->to);
 }
 

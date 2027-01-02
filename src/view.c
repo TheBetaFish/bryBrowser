@@ -4,8 +4,10 @@
 #include "crypto.h"
 #include "cell.h"
 #include "font.h"
+#include "letters.h"
 #include "inner.h"
 #include "print.h"
+#include "spring.h"
 #include "view.h"
 #include "wire.h"
 #include "zone.h"
@@ -39,14 +41,33 @@ static struct {
 	uint32_t *px;			/* two pictures, one after the other */
 	size_t room;			/* bytes in each of them */
 	int which;			/* that's the memory's number */
-	bool taken[2];			/* the window looks at it */
+	bool taken[4];			/* the window looks at it; the last two
+					 * are for what's on top, in a reel */
 	int drew, drew_w, drew_h;	/* where the last picture is, or -1 */
+	/* A picture that's higher than the window, so that this can scroll it
+	 * without waiting: struct reel */
+	struct {
+		struct reel r[2];
+		int last, over;		/* the newest, or -1 */
+		int rows, w, h;
+		bool up;		/* it's scrolled that way */
+		int64_t cut, moved;	/* when some of it wasn't worth it, and
+					 * when it was last scrolled */
+		float expects;		/* where the window thinks that it is */
+		double own;		/* how far it went by itself */
+		bool waits;		/* the window scrolled it to there: */
+		float to;
+		struct buf told;	/* what was said about it last */
+	} reel;
 	bool shown;			/* the tab can be seen */
 	bool awake;			/* it can't, but has things to do */
 	bool sent;			/* there was a picture since then */
 	bool in_use, focused;		/* the window, and the page in it */
 	bool dirty;
 	int64_t blink, turn;
+	/* When someone last did something, and the last picture was there; how
+	 * long the page has worked since */
+	int64_t touched, pictured, worked;
 
 	struct request *want;		/* what's asked for */
 	int last;
@@ -80,6 +101,9 @@ static struct {
 		bool on, aside;
 		struct node *n;		/* or NULL: the page */
 		float at, to;
+		struct spring s;
+		bool fine;		/* fingers moved it: no gliding */
+		float rest;
 		int x, y, doc;
 		int64_t then;
 	} glide;
@@ -176,6 +200,50 @@ zone(const char *name, size_t *n)
 	}
 	free(m);
 	return r;
+}
+
+/* How many files belong to messages that still wait */
+static int
+files_late(void)
+{
+	const struct msg *m;
+	int n = 0;
+
+	for (m = me.late; m != NULL; m = m->next)
+		n += m->what == TO_ROOM || m->what == TO_SOUND;
+	return n;
+}
+
+/* Text needs an installed font: the window has the file. Other messages that came
+ * before it can have files, too, but they're still to be read. */
+static int
+font_ask(int ticket, const char *what, size_t *size, int *at)
+{
+	struct buf *b = wire_begin(&me.to, FROM_FONT);
+	struct msg *m;
+	int fd = -1;
+
+	put_int(b, ticket);
+	put_text(b, what);
+	wire_end(&me.to);
+	wire_flush(&me.to, true);
+	for (;;) {
+		while ((m = wire_next(&me.to)) != NULL) {
+			if (m->what == TO_FONT && get_int(&m->r) == ticket) {
+				*size = (size_t)get_int(&m->r);
+				*at = (int)get_int(&m->r);
+				if (*size > 0)
+					fd = wire_file_from(&me.to, files_late());
+				free(m);
+				return fd;
+			}
+			*me.late_end = m;
+			me.late_end = &m->next;
+		}
+		if (me.to.dead)
+			_exit(0);
+		wire_read(&me.to, true);
+	}
 }
 
 static char *
@@ -623,7 +691,8 @@ glide_on(int64_t now)
 {
 	struct glide *g = &me.glide;
 	struct node *n = NULL;
-	float at, left, by;
+	float at;
+	bool done;
 
 	if (!g->on)
 		return 0;
@@ -640,15 +709,14 @@ glide_on(int64_t now)
 		g->on = false;		/* The page went somewhere else. */
 		return 0;
 	}
-	left = g->to - at;
-	by = left * (1 - expf(-(float)(now - g->then) / 55));
-	if (fabsf(by) < 1)
-		by = left < 0 ? fmaxf(left, -1) : fminf(left, 1);
-	glide_put(n, g->aside, at + by);
+	spring_go(&g->s, (double)g->to, WHEEL_STIFF, (double)(now - g->then) /
+	    1000);
+	done = spring_there(&g->s, (double)g->to);
+	glide_put(n, g->aside, done ? g->to : (float)g->s.at);
 	g->at = glide_at(n, g->aside);
 	g->then = now;
 	/* It's there, or it can't go on. */
-	if (fabsf(g->to - g->at) < 1 || g->at == at)
+	if (done || fabs((double)g->at - g->s.at) > 2)
 		g->on = false;
 	return g->on ? now + 10 : 0;
 }
@@ -664,14 +732,24 @@ glide(struct node *n, bool aside, float by, float most)
 
 	to = page_snap(me.p, n, aside, goes ? g->to : at, to);
 	me.p->going.on = false;
-	if (to == at && !goes)
+	if (to == at && !goes && !(g->fine && at + by > 0 && at + by < most))
 		return false;
+	if (g->fine && page_snap(me.p, n, aside, at, at + by) == at + by) {
+		/* It's under their fingers. Parts of pixels are for the next
+		 * time. */
+		g->on = false;
+		at += by + g->rest;
+		glide_put(n, aside, at);
+		g->rest = fminf(fmaxf(at - glide_at(n, aside), -0.5f), 0.5f);
+		return true;
+	}
 	if (me.dump >= 0 || about.jumps) {
 		glide_put(n, aside, to);
 		return true;
 	}
 	g->to = to;
 	if (!goes) {
+		g->s = (struct spring){ (double)at, 0 };
 		g->n = n;
 		g->aside = aside;
 		g->at = at;
@@ -689,8 +767,16 @@ glide_page(bool aside, float by)
 {
 	const struct page *p = me.p;
 
-	return p->layout != NULL && glide(NULL, aside, by, aside ?
-	    p->layout->w - p->w : p->layout->h - p->h);
+	if (p->layout == NULL || (!aside && page_locked(p)))
+		return false;
+	if (!aside && me.reel.last >= 0 && !about.jumps && me.dump < 0 &&
+	    !me.glide.on && page_keeps_none(me.p)) {
+		put_real(wire_begin(&me.to, FROM_GLIDE), (double)by);
+		wire_end(&me.to);
+		return true;
+	}
+	return glide(NULL, aside, by, aside ? p->layout->w - p->w :
+	    p->layout->h - p->h);
 }
 
 /* ---- Doing things ---- */
@@ -1164,7 +1250,7 @@ use(struct node *at, bool tab)
 		    n->parent->tag == TAG_details) {
 			page_details(p, n->parent, !n->parent->open);
 			p->need_style = p->need_all = true;
-			p->later = 0;
+			p->later = p->rest = 0;
 			return true;
 		}
 		if (edit_host(n) != NULL && n->tag == TAG_a)
@@ -1902,24 +1988,30 @@ release(const struct bde_event *e)
 		login_offer(p->focus, false);
 }
 
-/* Scroll the part that the mouse is over, or else the page. */
+/* Scroll the part that the mouse is over, or else the page. done: the window
+ * did that, and only scripts have to hear of it */
 static void
-wheel(const struct bde_event *e)
+wheel(const struct bde_event *e, bool done)
 {
 	struct page *p = me.p;
 	struct node *n;
-	float by = -e->wheel * 90;
+	/* A wheel turns by whole steps, or by one and a half; fingers don't. */
+	bool fine = e->wheel * 2 != roundf(e->wheel * 2);
+	float by = -e->wheel * (fine ? 45 : 90);
 	bool aside = (e->mods & BDE_SHIFT) != 0;
 	struct buf *b;
 
 	if (p->world != NULL) {
-			struct happening ev = { .type = "wheel", .at = node_of(item_at(
-		    e->x, e->y)), .x = (float)e->x, .y = (float)e->y, .mods = e->mods, .by_x = aside ? by : 0, .by_y =
-		    aside ? 0 : by };
+		struct happening ev = { .type = "wheel", .at = node_of(item_at(
+		    e->x, e->y)), .x = (float)e->x, .y = (float)e->y, .mods =
+		    e->mods, .by_x = aside ? by : 0, .by_y = aside ? 0 : by };
 
 		if (!world_event(p->world, &ev))
 			return;
 	}
+	if (done)
+		return;
+	me.glide.fine = fine;
 	for (n = node_of(item_at(e->x, e->y)); n != NULL; n = flat_up(n)) {
 		const struct style *st = n->style;
 		struct box *b = n->box;
@@ -1962,6 +2054,7 @@ wheel(const struct bde_event *e)
 			continue;
 		}
 		glide(n, aside, by, most);
+		me.glide.fine = false;
 		return;
 	}
 	/* A frame that has no more to show leaves it to the page around. */
@@ -1972,6 +2065,7 @@ wheel(const struct bde_event *e)
 		put_int(b, e->mods);
 		wire_end(&me.to);
 	}
+	me.glide.fine = false;
 }
 
 /* The window draws a page's scroll bar, but a frame has to do it itself. */
@@ -2102,11 +2196,32 @@ bar_mouse(int what, const struct bde_event *e)
 	return true;
 }
 
+/* Go to where the window has scrolled it. If there was more than one such place
+ * since the last time, only the last one matters. */
+static void
+scroll_now(void)
+{
+	struct page *p = me.p;
+
+	if (!me.reel.waits)
+		return;
+	me.reel.waits = false;
+	if (p->layout == NULL)
+		return;
+	p->going.on = false;
+	me.reel.up = me.reel.to < p->y;
+	me.reel.moved = now_ms();
+	/* If that isn't how far it goes, reel_tell() says so. */
+	page_scroll(p, p->x, me.reel.to);
+	me.reel.expects = me.reel.to;
+}
+
 static void
 mouse_do(int what, const struct bde_event *at)
 {
 	struct bde_event e = *at;
 
+	scroll_now();
 	if (bar_mouse(what, &e))
 		return;
 	switch (what) {
@@ -2129,7 +2244,7 @@ mouse_do(int what, const struct bde_event *at)
 		release(&e);
 		break;
 	case MOUSE_WHEEL:
-		wheel(&e);
+		wheel(&e, e.button != 0);
 		break;
 	case MOUSE_LEAVE:
 		mouse_over(NULL, NULL);
@@ -2173,7 +2288,8 @@ mouse(struct reader *r)
 	e.clicks = get_num(r, 0, 1000);
 	e.mods = (unsigned)get_num(r, 0, 255);
 	e.wheel = (float)get_real(r);
-	if (me.mouse.waits && (what != me.mouse.what || e.mods != was->mods))
+	if (me.mouse.waits && (what != me.mouse.what || e.mods != was->mods ||
+	    e.button != was->button))
 		mouse_now();
 	if (what != MOUSE_MOVE && what != MOUSE_WHEEL) {
 		mouse_do(what, &e);
@@ -2359,6 +2475,14 @@ hear(struct msg *m)
 	if (inner_hear(p, m->what, r))
 		return false;
 	switch (m->what) {
+	case TO_FONTS:
+		letters_installed(get_line(r));
+		break;
+	case TO_FONT:			/* nobody waits for it */
+		if (get_int(r) > 0 && get_int(r) > 0 && (i = wire_file(
+		    &me.to)) >= 0)
+			close(i);
+		break;
 	case TO_LOOK:
 		if (me.printing)
 			paper_end(true);
@@ -2394,15 +2518,16 @@ hear(struct msg *m)
 		if (me.px == MAP_FAILED)
 			me.px = NULL;
 		close(i);
-		me.taken[0] = me.taken[1] = false;
+		memset(me.taken, 0, sizeof(me.taken));
 		me.drew = -1;
+		me.reel.last = -1;
 		me.dirty = true;
 		break;
 	case TO_SOUND:
 		media_sound(wire_file(&me.to));
 		break;
 	case TO_FREE:
-		i = get_num(r, 0, 1);
+		i = get_num(r, 0, 3);
 		if (get_int(r) == me.which)
 			me.taken[i] = false;
 		break;
@@ -2449,7 +2574,9 @@ hear(struct msg *m)
 		me.quiet = now_ms();
 		break;
 	case TO_KEY:
+		me.touched = now_ms();
 		mouse_now();
+		scroll_now();
 		on = get_int(r) != 0;
 		e.type = on ? BDE_KEY_UP : BDE_KEY;
 		e.key = (uint32_t)get_int(r);
@@ -2462,6 +2589,7 @@ hear(struct msg *m)
 			key(&e);
 		break;
 	case TO_MOUSE:
+		me.touched = now_ms();
 		mouse(r);
 		break;
 	case TO_PASTE:
@@ -2496,7 +2624,22 @@ hear(struct msg *m)
 		page_found(p, get_num(r, -1, 1));
 		break;
 	case TO_SCROLL:
-		page_scroll(p, p->x, (float)get_real(r));
+		me.touched = now_ms();
+		z = (float)get_real(r);
+		if (get_num(r, 0, 1) != 0 && !r->bad) {
+			me.reel.waits = true;
+			me.reel.to = z;
+			/* Gliding by itself would only be in the way. */
+			me.glide.on = me.glide.on && (me.glide.n != NULL ||
+			    me.glide.aside);
+		} else
+			page_scroll(p, p->x, z);
+		break;
+	case TO_GLIDE:
+		me.touched = now_ms();
+		z = (float)get_real(r);
+		if (p->layout != NULL && !me.glide.on)
+			glide(NULL, false, z - p->y, p->layout->h - p->h);
 		break;
 	case TO_STOP:
 		page_stop(p);
@@ -2644,8 +2787,10 @@ places_tell(void)
 	struct sight s = page_sight(me.p);
 	struct layout *l = me.p->layout;
 	struct buf b = { 0 };
-	int i, k;
+	int i, k, down = me.reel.last >= 0 ? (int)me.p->y : 0;
 
+	if (me.p->inner != NULL)
+		put_int(&b, me.reel.last >= 0);
 	for (i = 0; me.p->inner != NULL && i < l->nitems; i++) {
 		const struct item *t = &l->items[i];
 		struct inner *in;
@@ -2682,7 +2827,8 @@ places_tell(void)
 		for (k = 0; k < 5; k++) {
 			const struct item *o = paint_at(&s, (float)q->cut[0] +
 			    (float)(q->cut[2] - q->cut[0]) * (k == 4 ? 0.5f :
-			    k & 1 ? 0.8f : 0.2f), (float)q->cut[1] + (float)(
+			    k & 1 ? 0.8f : 0.2f), (float)(q->cut[1] - down) +
+			    (float)(
 			    q->cut[3] - q->cut[1]) * (k == 4 ? 0.5f : k & 2 ?
 			    0.8f : 0.2f));
 
@@ -2781,7 +2927,190 @@ settled(void)
 
 /* ---- Running ---- */
 
+static int64_t
+sooner(int64_t a, int64_t b)
+{
+	return a == 0 || (b != 0 && b < a) ? b : a;
+}
+
+/* ---- Pictures for the window to scroll ---- */
+
+enum {
+	REEL_STEP = 256,	/* so many rows more at a time */
+	COMES_EACH = 90,	/* in ms: pictures while a page comes */
+	REEL_RESTS = 500,	/* in ms: until it's tried again */
+};
+
+/* The memory for a picture has one that's for what's on top at its end. */
+static bool
+reel_fits(void)
+{
+	size_t n = (size_t)me.w * (size_t)me.h * 4, rows = (me.room - n) /
+	    ((size_t)me.w * 4);
+	int i;
+
+	if (me.dump >= 0 || about.kin.kind != KIN_TAB || rows < (size_t)me.h +
+	    (size_t)me.h / 2)
+		return false;
+	if (me.reel.rows != (int)rows || me.reel.w != me.w || me.reel.h !=
+	    me.h)
+		me.reel.last = -1;
+	me.reel.rows = (int)rows;
+	me.reel.w = me.w;
+	me.reel.h = me.h;
+	for (i = 0; i < 2 && me.reel.last < 0; i++)
+		me.reel.r[i] = (struct reel){ .px = me.px + (size_t)i *
+		    (me.room / 4), .w = me.w, .rows = (int)rows };
+	return true;
+}
+
+/* Which picture, how large; the rows of the page that are in it, and how many
+ * it has room for; where the page is scrolled to, how high it is, how far it
+ * went without the window, which document it is; where something's new; what's on
+ * top, where that's new, and where there is any of it; and where the wheel is
+ * for the page. */
 static void
+reel_tell(const struct reeled *o)
+{
+	const struct reel *r = &me.reel.r[me.reel.last];
+	struct page *p = me.p;
+	struct wheeled keep[REEL_KEEPS];
+	struct buf b = { 0 };
+	int i, k, n = page_keeps(p, keep);
+
+	me.reel.own += (double)p->y - (double)me.reel.expects;
+	me.reel.expects = p->y;
+	put_int(&b, me.which);
+	put_int(&b, me.reel.last);
+	put_int(&b, me.w);
+	put_int(&b, me.h);
+	put_int(&b, r->y0);
+	put_int(&b, r->y1);
+	put_int(&b, r->rows);
+	put_real(&b, (double)p->y);
+	put_real(&b, (double)fmaxf(p->layout->h, p->h));
+	put_real(&b, me.reel.own);
+	put_int(&b, p->doc_id);
+	put_int(&b, me.reel.over);
+	put_int(&b, o->nwhere);
+	for (i = 0; i < o->nwhere; i++)
+		for (k = 0; k < 4; k++)
+			put_int(&b, o->where[i][k]);
+	put_int(&b, n);
+	for (i = 0; i < n; i++) {
+		put_int(&b, keep[i].stays);
+		for (k = 0; k < 4; k++)
+			put_int(&b, (int)fminf(fmaxf(keep[i].r[k], -1e6f),
+			    1e6f));
+	}
+	if (!o->page && !o->over && b.n == me.reel.told.n && memcmp(b.p,
+	    me.reel.told.p, b.n) == 0) {
+		buf_free(&b);
+		return;
+	}
+	buf_add(wire_begin(&me.to, FROM_REEL), b.p, b.n);
+	buf_free(&me.reel.told);
+	me.reel.told = b;
+	for (k = 0; k < 4; k++)
+		put_int(&me.to.out, o->page ? o->at[k] : 0);
+	for (k = 0; k < 4; k++)
+		put_int(&me.to.out, o->over ? o->top_at[k] : 0);
+	wire_end(&me.to);
+}
+
+/* Draw what's different, or some more for the window to go on with. Returns
+ * when to go on, or 0. */
+static int64_t
+reel_draw(void)
+{
+	struct page *p = me.p;
+	struct reel *r = me.reel.r, *was = me.reel.last >= 0 ? &r[me.reel.last]
+	    : NULL;
+	struct image top[2];
+	struct reeled o = { .high = me.h };
+	int i = me.reel.last == 0, k, see = (int)p->y, all, most, ahead, first,
+	    last;
+	int64_t now = now_ms(), since = now - me.reel.cut;
+	bool blink = (now - me.blink) / BLINK % 2 == 0, more = true, goes = now
+	    - me.reel.moved < 300;
+
+	if (was == NULL) {
+		/* The window hasn't heard of any of it, or forgets it. */
+		i = me.taken[0] ? 1 : 0;
+		me.reel.over = -1;
+		me.reel.expects = p->y;
+		me.dirty = true;
+		seen_free(&p->seen);
+		seen_free(&p->seen_top);
+	}
+	k = was == NULL ? me.taken[2] : me.reel.over == 0;
+	if (me.taken[i] || me.taken[2 + k])
+		return 0;
+	/* More of where it's going, and some of where it was */
+	all = me.h + (int)roundf(fmaxf(p->layout->h - (float)me.h, 0));
+	all = all > see + me.h ? all : see + me.h;
+	most = me.reel.rows - me.h;
+	ahead = most * 2 / 3;
+	first = see - (me.reel.up ? ahead : most - ahead);
+	last = see + me.h + (me.reel.up ? most - ahead : ahead);
+	if (first < 0) {
+		last -= first;
+		first = 0;
+	}
+	if (last > all) {
+		first -= last - all;
+		first = first < 0 ? 0 : first;
+		last = all;
+	}
+	o.y0 = see;
+	o.y1 = see + me.h;
+	if (was != NULL && was->y0 <= o.y1 && was->y1 >= o.y0) {
+		o.y0 = was->y0 < first ? first : was->y0 < see ? was->y0 : see;
+		o.y1 = was->y1 > last ? last : was->y1 > o.y1 ? was->y1 : o.y1;
+		more = o.y0 > first || o.y1 < last;
+		if (more && !goes && since < REEL_RESTS)
+			;
+		else if (o.y1 < last && (!me.reel.up || o.y0 <= first))
+			o.y1 = last < o.y1 + REEL_STEP ? last : o.y1 +
+			    REEL_STEP;
+		else if (o.y0 > first)
+			o.y0 = first > o.y0 - REEL_STEP ? first : o.y0 -
+			    REEL_STEP;
+		if (!me.dirty && o.y0 == was->y0 && o.y1 == was->y1)
+			return more && since < REEL_RESTS ? me.reel.cut +
+			    REEL_RESTS : 0;
+	}
+	for (all = 0; all < 2; all++)
+		top[all] = (struct image){ me.px + (size_t)(all + 1) * (me.room
+		    / 4) - (size_t)me.w * (size_t)me.h, me.w, me.h, me.w };
+	me.dirty = false;
+	o.to = &r[i];
+	o.was = was;
+	o.top = &top[k];
+	o.top_was = me.reel.over >= 0 ? &top[me.reel.over] : NULL;
+	first = o.y0;
+	last = o.y1;
+	page_draw_reel(p, &o, blink && me.in_use && me.focused, me.focused,
+	    &me.places);
+	if (o.page) {
+		if (r[i].y0 > first || r[i].y1 < last)
+			me.reel.cut = now_ms();
+		me.reel.last = i;
+		me.taken[i] = true;
+	}
+	if (o.over) {
+		me.reel.over = k;
+		me.taken[2 + k] = true;
+	}
+	if (o.page || me.places.n > 0)
+		places_tell();
+	reel_tell(&o);
+	me.drew = -1;
+	me.sent = true;
+	return more ? 1 : 0;
+}
+
+static int64_t
 draw(void)
 {
 	size_t n = (size_t)me.w * (size_t)me.h * 4;
@@ -2790,9 +3119,18 @@ draw(void)
 	struct buf *b;
 	bool blink = (now_ms() - me.blink) / BLINK % 2 == 0;
 
-	if (me.px == NULL || n > me.room || me.taken[i] || me.p->layout ==
-	    NULL || me.done)
-		return;
+	if (me.px == NULL || n > me.room || me.p->layout == NULL || me.done)
+		return 0;
+	if (reel_fits() && page_reels(me.p))
+		return reel_draw();
+	if (me.reel.last >= 0) {	/* It was one until now. */
+		me.reel.last = me.drew = -1;
+		me.reel.told.n = 0;
+		i = me.taken[0] ? 1 : 0;
+		me.dirty = true;
+	}
+	if (me.taken[i] || !me.dirty)
+		return 0;
 	im = (struct image){ me.px + (size_t)i * (me.room / 4), me.w, me.h,
 	    me.w };
 	was = im;
@@ -2802,7 +3140,7 @@ draw(void)
 	if (!page_draw(me.p, &im, blink && me.in_use && me.focused, me.focused,
 	    &me.places, me.drew >= 0 && me.drew != i && me.drew_w == me.w &&
 	    me.drew_h == me.h ? &was : NULL, at))
-		return;
+		return 0;
 	bar_draw(&im);
 	places_tell();
 	me.taken[i] = true;
@@ -2818,13 +3156,9 @@ draw(void)
 	for (i = 0; i < 4; i++)
 		put_int(b, at[i]);
 	wire_end(&me.to);
+	return 0;
 }
 
-static int64_t
-sooner(int64_t a, int64_t b)
-{
-	return a == 0 || (b != 0 && b < a) ? b : a;
-}
 
 /* What was said to a worker before it could listen */
 static void
@@ -2841,6 +3175,15 @@ held_hear(void)
 			free(m);
 		m = next;
 	}
+}
+
+/* A page that still comes, with much to do: it's there sooner when not each
+ * little step of it is drawn. Not if someone is doing something with it. */
+static bool
+comes(const struct page *p, int64_t now)
+{
+	return now - p->since < 10000 && me.worked > 10 && now - me.touched >
+	    500 && now < me.pictured + COMES_EACH && me.p->shown;
 }
 
 /* Everything that's due. Returns when to go on, or 0 if nothing is to come. */
@@ -2869,10 +3212,14 @@ work(void)
 		if (me.p != p || p->doc == NULL)
 			return 1;
 	}
+	scroll_now();
 	glide_on(now);
 	page_goes(p, now);
 	if (me.shown) {
-		if (page_ready(p, now)) {
+		bool drawn = page_ready(p, now);
+
+		me.worked += now_ms() - now;
+		if (drawn) {
 			me.dirty = true;
 			if (me.find != NULL && *me.find != '\0' && p->found ==
 			    NULL) {
@@ -2957,8 +3304,15 @@ work(void)
 			dump();
 		else
 			when = sooner(when, now_ms() + 5);
-	} else if (me.dirty && me.shown && !me.printing)
-		draw();
+	} else if (me.shown && !me.printing && comes(p, now_ms()))
+		when = sooner(when, me.pictured + COMES_EACH);
+	else if (me.shown && !me.printing && (me.dirty || me.reel.last >= 0)) {
+		when = sooner(when, draw());
+		if (!me.dirty) {
+			me.pictured = now_ms();
+			me.worked = 0;
+		}
+	}
 	if (me.printing) {
 		page_flush(p, true);
 		if ((!page_busy(p) && now_ms() - me.print_since > 100) ||
@@ -3009,7 +3363,7 @@ view_run(int fd)
 	about.to = &me.to;
 	about.load = load;
 	me.places.there = frame_there;
-	me.drew = -1;
+	me.drew = me.reel.last = -1;
 	/* Before it's locked: afterwards there's no such memory. */
 	js_fast_room(JS_FAST_WHEN);
 	news = media_ready();
@@ -3019,6 +3373,7 @@ view_run(int fd)
 	about.unwant = unwant;
 	about.taken = taken;
 	about.ask = ask;
+	letters_ask = font_ask;
 	about.copy = copy;
 	about.wish = wish;
 	about.moved = moved;

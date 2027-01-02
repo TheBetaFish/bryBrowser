@@ -24,6 +24,9 @@ It isn't built on WebKit, Chromium or Firefox. All of this is its own code:
 - menus and dialogs over the page (popovers, `<dialog>`), and XML
 - fonts that pages bring along: TrueType, OpenType, WOFF and WOFF2, with ligatures
   and icons that are called by name
+- the fonts that are installed on the computer, for pages that ask for them and for
+  letters of other scripts and emoji ("Use installed fonts" in the settings turns
+  that off)
 - things that move: transitions, animations, turning, scaling, blur and clipping
 - SVG with its filters (`<filter>`), masks and clipping, in pictures, on pages and
   for other parts of pages
@@ -195,8 +198,8 @@ gone when you close it. The sites and your network still see that you were there
 
 - Some fonts: the few WOFF2 files that use more of Brotli's word list than
   `src/brotli.c` has (about one in thirty). Variable fonts only have their usual
-  weight. Text in those, and where pages ask for a font of the computer, is in
-  BDE's typeface.
+  weight. Text in those, and where a font isn't installed either, is in BDE's
+  typeface.
 - H.264, which most MP4 files have: of those only the sound is played. Of the AAC
   for low bitrates (HE-AAC), the highest notes are missing. Films and
   AVIF pictures with more colors or brightness than usual (HDR) look a bit pale.

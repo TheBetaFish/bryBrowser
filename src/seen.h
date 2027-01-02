@@ -15,6 +15,15 @@ struct seen;
  * is: left, top, right, bottom. */
 bool seen_paint(struct image *im, const struct image *was, struct sight *s,
     struct seen **seen, int bar, int *at);
+/* The same for the rows from y0 to y1 of the page, of which those from see0 to
+ * see1 can be seen now: the others may be left out, if they'd take long. What's
+ * in "was" has to come from the last call, and "to" says what it got then. s->x
+ * is how far the page is scrolled to the side, and s->y is 0. */
+bool seen_reel(struct reel *to, const struct reel *was, struct sight *s,
+    struct seen **seen, int y0, int y1, int see0, int see1, int *at);
+/* Where there's something at all, in a few parts. Returns how many. */
+enum { SEEN_RECTS = 8 };
+int seen_where(const struct seen *seen, int w, int h, int at[SEEN_RECTS][4]);
 void seen_free(struct seen **seen);
 
 /* ---- For paint.c: parts that were drawn for themselves ---- */

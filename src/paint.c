@@ -2292,7 +2292,7 @@ far_make(struct layout *l)
 			const struct item *t = &l->items[k];
 
 			f->round |= t->round != 0;
-			f->plain = !t->fixed && t->group == 0 && t->kind !=
+			f->plain = !t->stays && t->group == 0 && t->kind !=
 			    ITEM_OPEN && t->kind != ITEM_SHUT;
 			if (f->plain && t->box->style->outline_said)
 				more = fmaxf(more, 48 + t->box->style->
@@ -2305,6 +2305,157 @@ far_make(struct layout *l)
 		f->r[1] -= more;
 		f->r[2] += more;
 		f->r[3] += more;
+	}
+}
+
+/* A box that nothing is drawn for */
+static bool
+blank(const struct item *t)
+{
+	const struct style *st = t->box->style;
+	const float *b = t->box->border;
+
+	return t->kind == ITEM_BOX && st->bg >> 24 == 0 && st->nback == 0 &&
+	    st->shadow == NULL && t->box->rules == NULL && b[0] <= 0 && b[1] <=
+	    0 && b[2] <= 0 && b[3] <= 0 && !(st->outline_said &&
+	    st->outline_style != W_none && st->outline_width > 0);
+}
+
+/* Things that stay have to be on top of all that isn't, wherever the page is
+ * scrolled to, and nothing may mix with what's below it. */
+bool
+paint_layers(struct layout *l)
+{
+	struct { float x0, x1, y0; } on[12];
+	const struct style *st = l->canvas_box != NULL ? l->canvas_box->style :
+	    NULL;
+	int i, k, n = 0;
+
+	if (l->layers >= 0)
+		return l->layers > 0;
+	l->layers = 0;
+	if (l->h > 900000 || (st != NULL && paint_still(st)))
+		return false;
+	for (i = 0; i < l->nitems; i++) {
+		const struct item *t = &l->items[i];
+		float r[4] = { 1e9f, 1e9f, -1e9f, -1e9f };
+		int end = i;
+
+		for (k = 0; k < t->box->style->nback; k++)
+			if (t->box->style->back[k].still)
+				return false;
+		if (t->kind == ITEM_OPEN) {
+			const struct bundle *g = &l->groups[t->group - 1];
+
+			end = paint_shut(l, i);
+			if (g->mix != 0 && (t->stays || n > 0))
+				return false;
+			for (k = i + 1; k < end && t->stays; k++)
+				if (l->items[k].kind == ITEM_OPEN && l->groups[
+				    l->items[k].group - 1].box->style->behind !=
+				    NULL)
+					return false;
+			if (g->flat || g->opacity <= 0.002f) {
+				i = end;
+				continue;
+			}
+		}
+		if (!t->stays && n == 0) {
+			i = end;
+			continue;
+		}
+		for (k = i; k <= end && (blank(&l->items[k]) || l->items[k].kind
+		    == ITEM_SHUT || (l->items[k].kind == ITEM_OPEN &&
+		    l->groups[l->items[k].group - 1].box->style->behind ==
+		    NULL)); k++)
+			;
+		if (k <= end)
+			paint_space(l, i, end + 1, r);
+		i = end;
+		if (r[0] >= r[2] || r[1] >= r[3])
+			continue;
+		if (t->kind == ITEM_THING && t->stays && t->box->node->tag ==
+		    TAG_iframe)
+			return false;
+		/* What sticks can be anywhere. */
+		if (!t->fixed)
+			r[1] = -1e9f;
+		if (!t->stays) {
+			for (k = 0; k < n; k++)
+				/* The page can only go up from there. */
+				if (r[0] < on[k].x1 && r[2] > on[k].x0 && r[3] >
+				    on[k].y0)
+					return false;
+			continue;
+		}
+		for (k = 0; k < n && (on[k].x0 > r[0] + 8 || on[k].x1 < r[2] -
+		    8); k++)
+			;
+		if (k == (int)COUNT(on))
+			k--;
+		if (k == n)
+			on[n].x0 = r[0], on[n].x1 = r[2], on[n++].y0 = r[1];
+		else {
+			on[k].y0 = fminf(on[k].y0, r[1]);
+			on[k].x0 = fminf(on[k].x0, r[0]);
+			on[k].x1 = fmaxf(on[k].x1, r[2]);
+		}
+	}
+	l->layers = 1;
+	return true;
+}
+
+bool
+paint_glass(const struct layout *l, int i, float *r)
+{
+	const struct bundle *g;
+	float x, y;
+
+	if (l->items[i].kind != ITEM_OPEN || !l->items[i].stays)
+		return false;
+	g = &l->groups[l->items[i].group - 1];
+	if (g->box->style->behind == NULL)
+		return false;
+	x = g->fixed ? 0 : -l->x;
+	y = g->fixed ? 0 : -l->y;
+	r[0] = r[1] = 1e9f;
+	r[2] = r[3] = -1e9f;
+	matrix_rect(g->m, g->x, g->y, g->x + g->w, g->y + g->h, r);
+	r[0] = floorf(fmaxf(r[0], g->clip[0]) + x) - 3;
+	r[1] = floorf(fmaxf(r[1], g->clip[1]) + y) - 3;
+	r[2] = ceilf(fminf(r[2], g->clip[2]) + x) + 3;
+	r[3] = ceilf(fminf(r[3], g->clip[3]) + y) + 3;
+	return r[2] > r[0] && r[3] > r[1];
+}
+
+/* What's behind the glass is below the rest of this layer. */
+static void
+glass_below(struct image *im, const struct sight *s)
+{
+	const struct layout *l = s->l;
+	const struct reel *b = s->below;
+	float r[4];
+	int i, x0, x1, y;
+
+	for (i = 0; i < l->nitems; i++) {
+		if (l->items[i].kind != ITEM_OPEN)
+			continue;
+		if (paint_glass(l, i, r)) {
+			x0 = (int)fmaxf(r[0] - s->fixed_x, 0);
+			x1 = (int)fminf(r[2] - s->fixed_x, (float)im->w);
+			for (y = (int)fmaxf(r[1] - s->fixed_y, 0); y < im->h &&
+			    (float)y < r[3] - s->fixed_y && x1 > x0; y++) {
+				int from = y + (int)s->fixed_y + s->below_y;
+
+				if (from >= b->y0 && from < b->y1)
+					memcpy(im->px + (size_t)y * (size_t)
+					    im->stride + x0, b->px + (size_t)(
+					    from % b->rows) * (size_t)b->w + x0
+					    + (int)s->fixed_x, (size_t)(x1 - x0)
+					    * 4);
+			}
+		}
+		i = paint_shut(l, i);
 	}
 }
 
@@ -2912,6 +3063,77 @@ spots_for(const double *back, float x, float y)
 	return many > 8 ? 8 : many < 1 ? 1 : (int)many;
 }
 
+/* What came out of filters not long ago. Most of the time, what's behind a box
+ * is the same in the next picture. */
+struct filtered {
+	char *said;
+	float size;		/* of the letters: for "em" */
+	uint32_t color;
+	int w, h, more;
+	uint32_t *from, *to;
+	unsigned used;
+};
+
+static uint32_t *
+filtered(const struct style *st, const uint32_t *from, size_t stride, int w,
+    int h, int more)
+{
+	static struct filtered had[6];
+	static unsigned now;
+	struct filtered *f, *old = had;
+	struct sheet_of_paper p = { 0 };
+	size_t line = (size_t)w * 4;
+	int i, k;
+
+	now++;
+	for (f = had; f < had + COUNT(had); f++) {
+		if (f->used < old->used)
+			old = f;
+		if (f->said == NULL || f->w != w || f->h != h || f->more !=
+		    more || f->color != st->color || f->size != st->font_size ||
+		    strcmp(f->said, st->behind) != 0)
+			continue;
+		for (i = 0; i < h && memcmp(f->from + (size_t)i * (size_t)w,
+		    from + (size_t)i * stride, line) == 0; i++)
+			;
+		if (i == h) {
+			f->used = now;
+			return f->to;
+		}
+	}
+	f = old;
+	free(f->said);
+	free(f->from);
+	free(f->to);
+	*f = (struct filtered){ xstrdup(st->behind), st->font_size, st->color,
+	    w, h, more, xmalloc(line * (size_t)h), xmalloc(line * (size_t)h),
+	    now };
+	/* Around it, it goes on like at the edge. */
+	p.w = w + more * 2;
+	p.h = h + more * 2;
+	p.px = xmalloc((size_t)p.w * (size_t)p.h * 4);
+	for (i = 0; i < h; i++)
+		memcpy(f->from + (size_t)i * (size_t)w, from + (size_t)i *
+		    stride, line);
+	for (i = 0; i < p.h; i++) {
+		int at = i - more < 0 ? 0 : i - more >= h ? h - 1 : i - more;
+		const uint32_t *row = f->from + (size_t)at * (size_t)w;
+		uint32_t *to = p.px + (size_t)i * (size_t)p.w;
+
+		for (k = 0; k < more; k++) {
+			to[k] = row[0];
+			to[more + w + k] = row[w - 1];
+		}
+		memcpy(to + more, row, line);
+	}
+	filter(&p, st, st->behind, NULL, NULL);
+	for (i = 0; i < h; i++)
+		memcpy(f->to + (size_t)i * (size_t)w, p.px + (size_t)(i +
+		    more) * (size_t)p.w + more, line);
+	free(p.px);
+	return f->to;
+}
+
 /* backdrop-filter: what's behind the box gets blurred, darker or the like. */
 static void
 backdrop(struct image *im, const struct bundle *g, float x, float y,
@@ -2920,9 +3142,10 @@ backdrop(struct image *im, const struct bundle *g, float x, float y,
 	const struct style *st = g->box->style;
 	struct round r = round_of(st, x, y, g->w, g->h);
 	struct limits l = limit(im, r.x0, r.y0, r.x1, r.y1);
-	struct sheet_of_paper p = { 0 };
-	int more = (int)fminf(ceilf(filter_space(st, st->behind) / 2), 300), i,
-	    k, w, h;
+	int more = (int)fminf(ceilf(filter_space(st, st->behind)), 300), i, k,
+	    w, h;
+	const uint32_t *from;
+	float side = 0, high = 0;
 
 	l.x0 = l.x0 > cut.x0 ? l.x0 : cut.x0;
 	l.y0 = l.y0 > cut.y0 ? l.y0 : cut.y0;
@@ -2932,35 +3155,120 @@ backdrop(struct image *im, const struct bundle *g, float x, float y,
 	h = l.y1 - l.y0;
 	if (w <= 0 || h <= 0)
 		return;
-	/* Around it, it goes on like at the edge. */
-	p.w = w + more * 2;
-	p.h = h + more * 2;
-	p.px = xmalloc((size_t)p.w * (size_t)p.h * 4);
-	for (i = 0; i < p.h; i++) {
-		int at = i - more < 0 ? 0 : i - more >= h ? h - 1 : i - more;
-		const uint32_t *from = im->px + (size_t)(l.y0 + at) *
-		    (size_t)im->stride + l.x0;
-		uint32_t *to = p.px + (size_t)i * (size_t)p.w;
-
-		for (k = 0; k < more; k++) {
-			to[k] = from[0];
-			to[more + w + k] = from[w - 1];
-		}
-		memcpy(to + more, from, (size_t)w * 4);
+	from = filtered(st, im->px + (size_t)l.y0 * (size_t)im->stride + l.x0,
+	    (size_t)im->stride, w, h, more);
+	for (i = 0; i < 4; i++) {
+		side = fmaxf(side, r.any ? r.r[i] : 0);
+		high = fmaxf(high, r.any ? corner_down(&r, i) : 0);
 	}
-	filter(&p, st, st->behind, NULL, NULL);
-	for (i = 0; i < h; i++) {
-		const uint32_t *from = p.px + (size_t)(i + more) * (size_t)p.w +
-		    more;
+	for (i = 0; i < h; i++, from += w) {
 		uint32_t *to = im->px + (size_t)(l.y0 + i) *
 		    (size_t)im->stride + l.x0;
+		float y = (float)(l.y0 + i) + 0.5f;
+		/* Away from the corners, all of it is inside. */
+		bool flat = (r.x1 - r.x0 >= 1 && y > r.y0 && y < r.y1) &&
+		    (side <= 0 || (y > r.y0 + high && y < r.y1 - high));
 
-		for (k = 0; k < w; k++)
-			to[k] = blend(to[k], from[k], g->opacity * (r.any ?
-			    inside(&r, l.x0 + k, l.y0 + i) : 1));
+		if (flat && g->opacity >= 1) {
+			memcpy(to, from, (size_t)w * 4);
+			continue;
+		}
+		for (k = 0; k < w; k++) {
+			float x = (float)(l.x0 + k) + 0.5f, t = g->opacity *
+			    (flat || (r.any && x > r.x0 + side && x < r.x1 -
+			    side && y > r.y0 && y < r.y1) || !r.any ? 1 :
+			    inside(&r, l.x0 + k, l.y0 + i));
+
+			to[k] = t >= 1 ? from[k] : t <= 0 ? to[k] : blend(
+			    to[k], from[k], t);
+		}
 	}
-	free(p.px);
 }
+
+#ifdef __SSE2__
+/* The sum of the four pixels around a place, each channel up to 255 * 128 *
+ * 128. The place is in 32 bits for the pixel and 32 for what's between. */
+static inline __m128i
+around(const struct sheet_of_paper *p, int64_t x, int64_t y)
+{
+	__m128i none = _mm_setzero_si128(), up, down;
+	int ix = (int)(x >> 32), iy = (int)(y >> 32), fx = (int)(x >> 25 & 127),
+	    fy = (int)(y >> 25 & 127);
+	const uint32_t *at;
+	uint32_t c[4] = { 0 };
+	int i;
+
+	if (ix >= 0 && iy >= 0 && ix + 1 < p->w && iy + 1 < p->h) {
+		at = p->px + (size_t)iy * (size_t)p->w + ix;
+		up = _mm_loadl_epi64((const __m128i *)(const void *)at);
+		down = _mm_loadl_epi64((const __m128i *)(const void *)(at +
+		    p->w));
+	} else {
+		for (i = 0; i < 4; i++)
+			if (ix + (i & 1) >= 0 && ix + (i & 1) < p->w && iy + (i
+			    >> 1) >= 0 && iy + (i >> 1) < p->h)
+				c[i] = p->px[(size_t)(iy + (i >> 1)) * (size_t)
+				    p->w + (size_t)(ix + (i & 1))];
+		up = _mm_loadl_epi64((const __m128i *)(const void *)c);
+		down = _mm_loadl_epi64((const __m128i *)(const void *)(c + 2));
+	}
+	/* Left and right beside each other, for each channel */
+	up = _mm_unpacklo_epi8(up, _mm_srli_si128(up, 4));
+	down = _mm_unpacklo_epi8(down, _mm_srli_si128(down, 4));
+	up = _mm_madd_epi16(_mm_unpacklo_epi8(up, none), _mm_set1_epi32(fx <<
+	    16 | (128 - fx)));
+	down = _mm_madd_epi16(_mm_unpacklo_epi8(down, none), _mm_set1_epi32(fx
+	    << 16 | (128 - fx)));
+	return _mm_madd_epi16(_mm_or_si128(up, _mm_slli_epi32(down, 16)),
+	    _mm_set1_epi32(fy << 16 | (128 - fy)));
+}
+
+/* A row of a group that's turned, but not in depth. back is how it goes from
+ * the picture to the paper, and many as in spots_for(). */
+static void
+row_turned(uint32_t *to, int x0, int x1, double y, const struct sheet_of_paper
+    *p, const double *back, int many, float faint)
+{
+	const double one = 4294967296.0;
+	__m128i none = _mm_setzero_si128(), sum, c;
+	__m128 by = _mm_set1_ps(faint / (float)(many * many) / 16384), v, left;
+	int64_t at[64][2], dx = (int64_t)(back[0] * one), dy = (int64_t)(
+	    back[1] * one), w = (int64_t)p->w << 32, h = (int64_t)p->h << 32;
+	int i, k, n = many * many;
+
+	for (i = 0; i < n; i++) {
+		double u = (double)x0 + ((double)(i % many) + 0.5) / many, t =
+		    y + ((double)(i / many) + 0.5) / many;
+
+		at[i][0] = (int64_t)((back[0] * u + back[2] * t + back[4] -
+		    (double)p->x - 0.5) * one);
+		at[i][1] = (int64_t)((back[1] * u + back[3] * t + back[5] -
+		    (double)p->y - 0.5) * one);
+	}
+	for (k = x0; k < x1; k++) {
+		sum = none;
+		for (i = 0; i < n; i++) {
+			if (at[i][0] > -(1LL << 32) && at[i][1] > -(1LL << 32)
+			    && at[i][0] < w && at[i][1] < h)
+				sum = _mm_add_epi32(sum, around(p, at[i][0],
+				    at[i][1]));
+			at[i][0] += dx;
+			at[i][1] += dy;
+		}
+		if (_mm_movemask_epi8(_mm_cmpeq_epi32(sum, none)) == 0xffff)
+			continue;
+		v = _mm_mul_ps(_mm_cvtepi32_ps(sum), by);
+		c = _mm_unpacklo_epi16(_mm_unpacklo_epi8(_mm_cvtsi32_si128(
+		    (int)to[k]), none), none);
+		left = _mm_sub_ps(_mm_set1_ps(1), _mm_mul_ps(_mm_shuffle_ps(v,
+		    v, 0xff), _mm_set1_ps(1.0f / 255)));
+		v = _mm_add_ps(v, _mm_mul_ps(_mm_cvtepi32_ps(c), left));
+		c = _mm_cvttps_epi32(_mm_add_ps(v, _mm_set1_ps(0.5f)));
+		c = _mm_packs_epi32(c, c);
+		to[k] = (uint32_t)_mm_cvtsi128_si32(_mm_packus_epi16(c, c));
+	}
+}
+#endif
 
 static void
 group_draw(struct image *im, struct sight *s, int item)
@@ -2974,7 +3282,8 @@ group_draw(struct image *im, struct sight *s, int item)
 	bool deep;
 	struct limits lim;
 	struct sight own;
-	int i, k, px, py, many;
+	int i, k, px, py, many, shift = (int)floorf(fminf(fmaxf(ox, -1e8f),
+	    1e8f));
 
 	if (g->flat || g->opacity <= 0.002f)
 		return;
@@ -3025,8 +3334,8 @@ apart:
 		lim.y1 = lim.y1 < p->h + many ? lim.y1 : p->h + many;
 		for (py = lim.y0; py < lim.y1 && lim.x1 > lim.x0; py++)
 			blend_pixels((enum blend)g->mix, im->px + (size_t)py *
-			    (size_t)im->stride + lim.x0, p->px + (size_t)(py - many) * (size_t)p->w +
-			    lim.x0 - k, (unsigned)(g->opacity * 255 + 0.5f),
+			    (size_t)im->stride + lim.x0, p->px + (size_t)(py -
+			    many) * (size_t)p->w + lim.x0 - k, (unsigned)(g->opacity * 255 + 0.5f),
 			    lim.x1 - lim.x0);
 		holes_on(im, s, p, g, ox, oy, lim);
 		return;
@@ -3053,13 +3362,31 @@ apart:
 	for (py = lim.y0; py < lim.y1; py++) {
 		uint32_t *to = im->px + (size_t)py * (size_t)im->stride;
 
+#ifdef __SSE2__
+		if (!deep && g->mix == BLEND_NOT && fabs(g->back[4]) < 1e8 &&
+		    fabs(g->back[5]) < 1e8 && fabs(g->back[0]) + fabs(
+		    g->back[1]) + fabs(g->back[2]) + fabs(g->back[3]) < 1e3) {
+			double b[6];
+
+			/* From the picture's corner, not that of the page */
+			for (k = 0; k < 6; k++)
+				b[k] = g->back[k] / g->back[8];
+			b[4] -= b[0] * (double)ox + b[2] * (double)oy;
+			b[5] -= b[1] * (double)ox + b[3] * (double)oy;
+			row_turned(to, lim.x0, lim.x1, py, p, b, many,
+			    g->opacity);
+			continue;
+		}
+#endif
 		for (px = lim.x0; px < lim.x1; px++) {
 			float v[4] = { 0 }, left;
 			uint32_t c = to[px], out = 0;
 
-			if (deep && (px & 7) == 0) {
-				many = spots_for(g->back, (float)px - ox,
-				    (float)py - oy);
+			/* The same wherever this part of the picture begins */
+			k = px - shift;
+			if (deep && ((k & 7) == 0 || px == lim.x0)) {
+				many = spots_for(g->back, (float)((k & ~7) +
+				    shift) - ox, (float)py - oy);
 				down = 1 / (float)many;
 			}
 			for (i = 0; i < many * many; i++) {
@@ -3226,6 +3553,9 @@ items_draw(struct image *im, struct sight *s, int from, int to)
 	float here[4] = { s->x, s->y, s->x + (float)im->w, s->y + (float)
 	    im->h };
 
+	if (s->layer == LAYER_TOP)
+		here[0] = here[1] = 3e9f;
+
 	for (i = from; i < to; i++) {
 		const struct item *t = &s->l->items[i];
 		int want[ROUNDS], many = 0, id;
@@ -3241,6 +3571,12 @@ items_draw(struct image *im, struct sight *s, int from, int to)
 			continue;
 		}
 
+		if (s->layer != LAYER_ALL && from == 0 && t->stays != (s->layer
+		    == LAYER_TOP)) {
+			if (t->kind == ITEM_OPEN)
+				i = paint_shut(s->l, i);
+			continue;
+		}
 		if (t->round != (n > 0 ? open[n - 1].id : 0)) {
 			for (id = t->round; id != 0 && many < ROUNDS; id =
 			    s->l->rounds[id - 1].outer)
@@ -3278,6 +3614,10 @@ paint(struct image *im, struct sight *s)
 		for (i = 0; i < im->h; i++)
 			memset(im->px + (size_t)i * (size_t)im->stride, 0,
 			    (size_t)im->w * 4);
+	if (s->clear && s->below != NULL && l != NULL)
+		glass_below(im, s);
+	if (s->clear)
+		;
 	else if (l == NULL || l->canvas_box == NULL || s->bare ||
 	    l->canvas_box->style->bg >> 24 != 255 ||
 	    l->canvas_box->style->bg_clip == W_text ||
@@ -3289,7 +3629,7 @@ paint(struct image *im, struct sight *s)
 		s->places->n = 0;
 	if (l == NULL)
 		return;
-	if (l->canvas_box != NULL) {
+	if (l->canvas_box != NULL && s->layer != LAYER_TOP) {
 		const struct style *st = l->canvas_box->style;
 
 		bool still = paint_still(st);
@@ -3331,8 +3671,8 @@ paint(struct image *im, struct sight *s)
 		struct round r;
 
 		if (t->kind != ITEM_BOX || t->group != 0 || t->box->node !=
-		    s->focus ||
-		    t->box->made_up)
+		    s->focus || t->box->made_up || (s->layer != LAYER_ALL &&
+		    t->stays != (s->layer == LAYER_TOP)))
 			continue;
 		if (t->box->style->outline_said)
 			return;		/* It has its own, or wants none. */
@@ -3349,7 +3689,8 @@ paint(struct image *im, struct sight *s)
 		float ox = t->fixed ? -s->fixed_x : -s->x, oy = t->fixed ?
 		    -s->fixed_y : -s->y;
 
-		if (t->kind != ITEM_TEXT || t->group != 0)
+		if (t->kind != ITEM_TEXT || t->group != 0 || (s->layer !=
+		    LAYER_ALL && t->stays != (s->layer == LAYER_TOP)))
 			continue;
 		while (n != NULL && n != s->focus)
 			n = flat_up(n);

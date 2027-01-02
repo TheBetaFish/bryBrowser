@@ -10,6 +10,9 @@
 #include <sys/socket.h>
 #include <sys/wait.h>
 
+#ifdef __GLIBC__
+#include <malloc.h>
+#endif
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -213,6 +216,13 @@ cell_nursery(void (*run)(int fd), void (*warm)(void))
 		signal(SIGPIPE, SIG_IGN);
 		signal(SIGINT, SIG_IGN);	/* it ends with the window */
 		keeper_nobody();
+#ifdef __GLIBC__
+		/* Pages need much memory for a moment, again and again. */
+		mallopt(M_MXFAST, 0);
+		mallopt(M_MMAP_THRESHOLD, 8 << 20);
+		mallopt(M_TRIM_THRESHOLD, 64 << 20);
+		mallopt(M_TOP_PAD, 2 << 20);
+#endif
 		warm();
 		fence_nursery();
 		nursery(fd[1], run);

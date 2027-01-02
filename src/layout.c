@@ -976,8 +976,12 @@ box_shift(const struct box *b, float *dx, float *dy)
 	float w = b->from != NULL ? b->from->w : 0, h = b->from != NULL ?
 	    b->from->h : 0;
 
-	*dx = len_px(st->move_x, b->w) + len_px(st->also_x, b->w);
-	*dy = len_px(st->move_y, b->h) + len_px(st->also_y, b->h);
+	*dx = len_px(st->move_x, b->w);
+	*dy = len_px(st->move_y, b->h);
+	if (!st->slides || !st->turns) {
+		*dx += len_px(st->also_x, b->w);
+		*dy += len_px(st->also_y, b->h);
+	}
 	if (st->position == W_sticky && !nobody(b)) {
 		*dx += b->stuck_x;
 		*dy += b->stuck_y;
@@ -1500,6 +1504,8 @@ struct view {
 	float clip[4], late_clip[4];
 	float opacity;
 	bool fixed, link;
+	bool inner;			/* in something that scrolls */
+	bool stuck;			/* it sticks to the window */
 	float port[4];			/* what can be seen when something
 					 * around it is scrolled */
 	float in[4];			/* the inside of what it's in */
@@ -1553,6 +1559,7 @@ item_add(struct walk *w, enum item_kind kind, struct box *b,
 	t->kind = kind;
 	t->box = b;
 	t->fixed = v->fixed;
+	t->stays = v->fixed || v->stuck;
 	t->x = x;
 	t->y = y;
 	t->w = width;
@@ -1687,7 +1694,10 @@ draw_child(struct walk *w, struct box *b, const struct box *around,
 		}
 	}
 	if (b->style->position == W_sticky && !nobody(b))
+	{
 		stick(w, b, &k);
+		k.stuck = k.stuck || (!k.inner && b->stuck_y != 0);
+	}
 	box_shift(b, &dx, &dy);
 	k.x += b->x + dx;
 	k.y += b->y + dy;
@@ -1898,7 +1908,8 @@ makes_group(const struct box *b)
 	return !nobody(b) && b->kind != BOX_INLINE && b->kind != BOX_ROW &&
 	    b->kind != BOX_GROUP && (st->turns || st->space || st->filter !=
 	    NULL || st->behind != NULL ||
-	    st->clip_path != NULL || st->nmask > 0 || st->mix != 0 || b->mixes || (st->opacity < 1 && has_look(st) &&
+	    st->clip_path != NULL || st->nmask > 0 || st->mix != 0 ||
+	    b->mixes || st->slides || (st->opacity < 1 && has_look(st) &&
 	    b->first != NULL));
 }
 
@@ -1991,6 +2002,29 @@ flatten(struct bundle *g, const double *k)
 static const double nothing[16] = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0,
 	1 };
 
+/* How b is turned, which is at (x, y) */
+static void
+turned_by(const struct box *b, float x, float y, double *k)
+{
+	const struct style *st = b->style;
+	float also[2];
+	int i;
+
+	memcpy(k, nothing, sizeof(nothing));
+	if (!st->turns)
+		return;
+	css_matrix(st, b->w, b->h, k);
+	if (st->slides) {
+		also[0] = len_px(st->also_x, b->w);
+		also[1] = len_px(st->also_y, b->h);
+		for (i = 0; i < 16; i++)
+			if (i % 4 < 2)
+				k[i] += k[i / 4 * 4 + 3] * (double)also[i % 4];
+	}
+	/* Around the corner of the page, not that of the box */
+	matrix_around(k, x, y);
+}
+
 /* The perspective that b gives to those in it */
 static void
 eye_of(const struct box *b, const struct view *v, double *m)
@@ -2027,6 +2061,7 @@ group_open(struct walk *w, struct box *b, struct view *v, double *all)
 	g->box = b;
 	g->outer = in->group;
 	g->fixed = in->fixed;
+	g->stays = in->fixed || in->stuck;
 	g->opacity = v->opacity * (in != v ? in->opacity : 1);
 	g->own = st->opacity;
 	g->mix = st->mix;
@@ -2036,12 +2071,9 @@ group_open(struct walk *w, struct box *b, struct view *v, double *all)
 	g->y = v->y;
 	g->w = b->w;
 	g->h = b->h;
-	memcpy(k, nothing, sizeof(k));
-	if (st->turns) {
-		css_matrix(st, b->w, b->h, k);
-		/* Around the corner of the page, not that of the box */
-		matrix_around(k, v->x, v->y);
-	}
+	g->item = l->nitems;
+	g->deep = v->space != NULL || v->eye != NULL || st->space;
+	turned_by(b, v->x, v->y, k);
 	memcpy(all, nothing, sizeof(k));
 	if (v->space != NULL)
 		memcpy(all, v->turned, sizeof(k));
@@ -2159,6 +2191,7 @@ planes_sort(struct layout *l, int from)
 		    l->items[i].group - 1].space == id;
 	if (n < 2)
 		return;
+	l->sorted = true;
 	p = xcalloc((size_t)n, sizeof(*p));
 	row = xmalloc(sizeof(*row) * (size_t)n);
 	in = xmalloc(sizeof(*in) * (size_t)(many + n));
@@ -2344,6 +2377,16 @@ makes_bars(const struct walk *w, const struct box *b)
 }
 
 static void
+keep_add(struct layout *l, const float *r, int group, bool stays)
+{
+	if (l->nkeep < KEEPS)
+		l->keep[l->nkeep] = (struct wheeled){ { r[0], r[1], r[2],
+		    r[3] }, group, stays };
+	if (l->nkeep <= KEEPS)
+		l->nkeep++;
+}
+
+static void
 draw_alone(struct walk *w, struct box *b, struct view v, struct pile *outer)
 {
 	const struct style *st = b->style;
@@ -2362,6 +2405,9 @@ draw_alone(struct walk *w, struct box *b, struct view v, struct pile *outer)
 	    TAG_summary || n->tag == TAG_label || n->id != NULL))))
 		item_add(w, ITEM_BOX, b, &v, v.x, v.y, b->w, b->h);
 	if (b->kind == BOX_THING) {
+		if (seen && n != NULL && n->tag == TAG_textarea)
+			keep_add(w->l, (float[]){ v.x, v.y, v.x + b->w, v.y +
+			    b->h }, v.group, v.fixed || v.stuck);
 		if (seen)
 			item_add(w, ITEM_THING, b, &v, v.x, v.y, b->w, b->h);
 		return;
@@ -2387,6 +2433,7 @@ draw_alone(struct walk *w, struct box *b, struct view v, struct pile *outer)
 		    W_visible ? 1e9f : v.y + b->h - b->border[BOTTOM]);
 	}
 	if (n != NULL && scrolls) {
+		v.inner = true;
 		v.port[0] = v.x + b->border[LEFT];
 		v.port[1] = v.y + b->border[TOP];
 		v.port[2] = v.x + b->w - b->border[RIGHT];
@@ -2420,6 +2467,12 @@ draw_alone(struct walk *w, struct box *b, struct view v, struct pile *outer)
 			    b->padding[BOTTOM] + b->border[BOTTOM]);
 		}
 	}
+	if (scrolls && n != NULL && n->tag != TAG_html && n->tag != TAG_body &&
+	    (st->overflow_y == W_auto || st->overflow_y == W_scroll) &&
+	    b->full_h > b->h + 1)
+		keep_add(w->l, (float[]){ around.x, around.y, around.x +
+		    b->w, around.y + b->h }, around.group, around.fixed ||
+		    around.stuck);
 	if (pile == &own)
 		pile_end(w, &own, start);
 	if (scrolls && seen && n != NULL && !makes_bars(w, b))
@@ -2439,8 +2492,10 @@ layout_items(struct layout *l, float window_w, float window_h)
 	const struct box *html = l->root->first, *body;
 
 	l->nitems = l->ngroups = l->nrounds = 0;
-	l->nfar = -1;
-	l->sticks = false;
+	l->nfar = l->layers = -1;
+	l->nkeep = 0;
+	l->nkept = -1;
+	l->sticks = l->sorted = false;
 	l->texts = 0;
 	l->w = 0;
 	l->h = l->root->h;
@@ -2470,33 +2525,61 @@ layout_items(struct layout *l, float window_w, float window_h)
 }
 
 bool
-layout_faint(struct layout *l, int many)
+layout_light(struct layout *l, const struct light *which, int n)
 {
 	struct bundle *g;
-	int i, n = 0;
+	struct item *t;
+	struct box *b;
+	const struct style *st;
+	double k[16];
+	int i, j;
+	bool any, behind;
 
 	if (l->stale)
 		return true;
-	for (i = 0; i < l->ngroups; i++) {
-		g = &l->groups[i];
-		if (g->own == g->box->style->opacity)
-			continue;
-		/* It wouldn't be a group, or nothing of it would be there. */
-		if (g->own <= 0.002f || g->own >= 1 || g->space != 0 ||
-		    g->box->style->opacity <= 0.002f ||
-		    g->box->style->opacity >= 1)
-			return false;
-		n++;
-	}
-	if (n != many)
-		return false;
-	for (i = 0; i < l->ngroups; i++) {
-		g = &l->groups[i];
-		if (g->own != g->box->style->opacity) {
-			g->opacity *= g->box->style->opacity / g->own;
-			g->own = g->box->style->opacity;
+	for (i = 0; i < n; i++) {
+		for (j = 0, any = false; j < l->ngroups; j++) {
+			float r[4] = { 1e9f, 1e9f, -1e9f, -1e9f };
+
+			g = &l->groups[j];
+			b = g->box;
+			st = b->style;
+			if (st != which[i].st)
+				continue;
+			/* It wouldn't be one, or nothing of it would be there,
+			 * or its place among others is another one. */
+			if (!makes_group(b) || g->deep || l->sorted || g->own <=
+			    0.002f || st->opacity <= 0.002f)
+				return false;
+			any = true;
+			g->opacity *= st->opacity / g->own;
+			g->own = st->opacity;
+			turned_by(b, g->x, g->y, k);
+			behind = flatten(g, k);
+			g->flat = g->flat || all_cut(st->clip_path) ||
+			    (st->one_sided && behind);
+			matrix_rect(g->m, g->x, g->y, g->x + b->w, g->y + b->h,
+			    r);
+			if (r[0] > r[2] || r[1] > r[3])
+				r[0] = r[2] = g->x, r[1] = r[3] = g->y;
+			t = &l->items[g->item];
+			t->x = r[0];
+			t->y = r[1];
+			t->w = r[2] - r[0];
+			t->h = r[3] - r[1];
+			if (g->outer == 0 && !g->fixed && t->w > 0 && t->h >
+			    0) {
+				l->w = fmaxf(l->w, fminf(r[2], t->clip[2]));
+				l->h = fmaxf(l->h, fminf(r[3], t->clip[3]));
+			}
 		}
+		/* There's none if what it's in isn't to be seen. */
+		b = which[i].n != NULL ? which[i].n->box : NULL;
+		if (!any && (which[i].n == NULL || (b != NULL && !makes_group(
+		    b))))
+			return false;
 	}
+	l->layers = l->nkept = -1;
 	return true;
 }
 
@@ -2695,7 +2778,7 @@ layout_rect(const struct node *n, float *r, bool *fixed)
 			turned = true;
 			matrix_move(m, x, y);
 			x = y = 0;
-			css_matrix(st, b->w, b->h, k);
+			turned_by(b, 0, 0, k);
 			css_times(k, m);
 			memcpy(m, k, sizeof(m));
 		}

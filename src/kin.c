@@ -476,10 +476,13 @@ static void
 kin_places(struct tab *t, struct reader *r)
 {
 	struct tab *k;
-	int v[11], id, i;
+	int v[11], id, i, down = 0;
 
 	for (k = t->kids; k != NULL; k = k->next)
 		k->seen = false;
+	/* On the page, or in the window */
+	if (r->p < r->end && get_num(r, 0, 1) != 0)
+		down = t->reel.shown;
 	while (r->p < r->end && !r->bad) {
 		id = get_num(r, 1, 1 << 30);
 		for (i = 0; i < 8; i++)
@@ -492,14 +495,14 @@ kin_places(struct tab *t, struct reader *r)
 		if (r->bad || k == NULL || k->kind != KIN_FRAME)
 			continue;
 		k->px = v[0];
-		k->py = v[1];
+		k->py = v[1] - down;
 		k->pw = v[2] < 1 ? 1 : v[2] > 8000 ? 8000 : v[2];
 		k->ph = v[3] < 1 ? 1 : v[3] > 16000 ? 16000 : v[3];
 		/* Not more than a large screen has, several times */
 		if ((int64_t)k->pw * k->ph > 24000000)
 			k->ph = 24000000 / k->pw;
 		for (i = 0; i < 4; i++)
-			k->cut[i] = v[4 + i];
+			k->cut[i] = v[4 + i] - (i & 1 ? down : 0);
 		k->back = (uint32_t)v[8] | 0xff000000;
 		k->mouse = v[9] != 0;
 		k->big = v[10] < 100 ? 0.01f : (float)v[10] / 10000;
@@ -558,7 +561,7 @@ static void
 draw_in(struct tab *t, uint32_t *px, int stride, float ox, float oy, float
     zoom, const int *cut, uint32_t back)
 {
-	const uint32_t *front = tab_front(t);
+	const uint32_t *front = t->made != NULL ? t->made : tab_front(t);
 	int ax = near(ox), ay = near(oy), x0 = ax, y0 = ay, x1, y1, y, x, w, h;
 	struct tab *k;
 
@@ -646,19 +649,36 @@ tab_ready(const struct tab *t)
 }
 
 bool
+tab_frames(const struct tab *t)
+{
+	const struct tab *k;
+
+	for (k = t->kids; k != NULL && !k->seen; k = k->next)
+		;
+	return k != NULL;
+}
+
+bool
 tab_draw(struct tab *t, uint32_t *px, int w, int h, int stride)
 {
 	const uint32_t *front = tab_front(t);
 	int y, cut[4] = { 0, 0, w, h };
-	struct tab *k;
 
 	if (front == NULL)
 		return false;
-	for (k = t->kids; k != NULL && !k->seen; k = k->next)
-		;
-	if (k != NULL)
+	if (tab_frames(t)) {
+		if (t->reel.on) {
+			t->made = xmalloc((size_t)t->front_w * (size_t)
+			    t->front_h * 4);
+			reel_draw(t, t->made, t->front_w, 0, 0, t->front_w,
+			    t->front_h);
+		}
 		draw_in(t, px, stride, 0, 0, 1, cut, tabs.dark ? 0xff1c1c1e :
 		    0xffffffff);
+		free(t->made);
+		t->made = NULL;
+	} else if (t->reel.on)
+		reel_draw(t, px, stride, 0, 0, w, h);
 	else {
 		w = w < t->front_w ? w : t->front_w;
 		h = h < t->front_h ? h : t->front_h;
@@ -681,8 +701,10 @@ under(struct tab *t, int x, int y)
 		struct tab *k, *hit = NULL;
 
 		if (front == NULL || x < 0 || y < 0 || x >= t->front_w || y >=
-		    t->front_h || front[(size_t)y * (size_t)t->front_w +
-		    (size_t)x] >> 24 >= 128)
+		    t->front_h)
+			return t;
+		if ((t->reel.on ? reel_pixel(t, x, y) : front[(size_t)y *
+		    (size_t)t->front_w + (size_t)x]) >> 24 >= 128)
 			return t;
 		for (k = t->kids; k != NULL; k = k->next)
 			if (k->seen && k->mouse && k->live && x >= k->cut[0] &&
@@ -778,6 +800,10 @@ tab_mouse(struct tab *top, int what, int x, int y, int button, int clicks,
 		keys_to(top, t);
 	} else if (what == MOUSE_UP && button == 1)
 		top->held = NULL;
+	/* The window does it itself, and the page only hears of it. */
+	if (what == MOUSE_WHEEL && t == top && mods == 0 && reel_wheel(t, x, y,
+	    wheel))
+		button = 1;
 	mouse_say(t, what, x, y, button, clicks, mods, wheel);
 }
 

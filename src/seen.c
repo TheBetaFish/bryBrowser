@@ -58,6 +58,11 @@ struct seen {
 	int nbefore, before_room;
 	uint64_t all;		/* what matters for the whole page */
 	bool good;
+	float here[4];		/* the part of the page that matters */
+	/* For a reel: what's in the last picture and not in the other one */
+	struct rect last[RECTS + 2];
+	int nlast;
+	unsigned stamp;
 	struct kept kept[KEPT];
 	unsigned now, began;	/* began: when this picture did */
 	/* While it's made: styles that come more than once */
@@ -79,8 +84,19 @@ static uint64_t
 stir_bytes(uint64_t h, const void *p, size_t n)
 {
 	const uint8_t *b = p;
-	uint64_t v;
+	uint64_t v, four[4] = { h, h + 1, h + 2, h + 3 };
+	int i;
 
+	/* Four at a time: none of them waits for the one before. */
+	if (n >= 64) {
+		for (; n >= 32; n -= 32, b += 32)
+			for (i = 0; i < 4; i++) {
+				memcpy(&v, b + i * 8, 8);
+				four[i] = stir(four[i], v);
+			}
+		for (i = 0; i < 4; i++)
+			h = stir(h, four[i]);
+	}
 	for (; n >= 8; n -= 8, b += 8) {
 		memcpy(&v, b, 8);
 		h = stir(h, v);
@@ -186,6 +202,31 @@ style_key(struct seen *s, const struct sight *q, const struct style *st)
 	return h;
 }
 
+/* A field that nobody is typing in, or 0 for one that isn't that simple */
+static uint64_t
+field_key(struct seen *s, const struct sight *q, struct node *n, uint64_t h)
+{
+	const struct style *hint = n->looks[LOOK_HINT], *chosen =
+	    n->looks[LOOK_CHOSEN];
+	enum field_kind kind = field_kind(n);
+	const struct field *f;
+
+	if (kind != FIELD_TEXT && kind != FIELD_AREA && kind != FIELD_CHECK &&
+	    kind != FIELD_RADIO)
+		return 0;
+	f = field_get(n);
+	h = stir(h, (uint64_t)kind << 4 | (uint64_t)f->checked << 3 |
+	    (uint64_t)field_off(n) << 2 | (uint64_t)f->edit.lines << 1 |
+	    f->edit.secret);
+	h = stir_bytes(h, f->edit.text.p, f->edit.text.p != NULL ?
+	    f->edit.text.n : 0);
+	h = stir_real(stir(stir(h, f->edit.at), f->edit.from),
+	    f->edit.scroll);
+	h = stir_text(h, node_attr(n, "placeholder"));
+	h = stir(h, hint != NULL ? style_key(s, q, hint) : 1);
+	return stir(h, chosen != NULL ? style_key(s, q, chosen) : 1) | 1;
+}
+
 static uint64_t
 item_key(struct seen *s, const struct sight *q, const struct item *t)
 {
@@ -274,8 +315,13 @@ item_key(struct seen *s, const struct sight *q, const struct item *t)
 		/* What's in a form can change in many ways. */
 		else if ((n->tag != TAG_img && n->tag != TAG_svg && (n->tag !=
 		    TAG_canvas || n->pic == NULL)) || n->pic_failed || q->focus
-		    == n)
-			return stir(h, ++odd);
+		    == n) {
+			uint64_t f = q->focus == n ? 0 : field_key(s, q, n, h);
+
+			if (f == 0)
+				return stir(h, ++odd);
+			h = f;
+		}
 		h = stir_bytes(h, b->border, sizeof(b->border));
 		h = stir_bytes(h, b->padding, sizeof(b->padding));
 		return n->pic != NULL ? stir_picture(h, n->pic) : h;
@@ -479,8 +525,6 @@ marks_make(struct seen *s, const struct sight *q, int from, int to, float x,
     float y, struct rect cut, uint64_t with)
 {
 	struct layout *l = q->l;
-	float here[4] = { q->x, q->y, q->x + (float)cut.x1, q->y + (float)
-	    cut.y1 };
 	int i, k;
 
 	for (i = from; i < to; i++) {
@@ -489,7 +533,8 @@ marks_make(struct seen *s, const struct sight *q, int from, int to, float x,
 		float r[4] = { 1e9f, 1e9f, -1e9f, -1e9f }, ox, oy, mx, my;
 		struct rect c, in;
 
-		if (i % FAR_ITEMS == 0 && from == 0 && paint_far(l, i, here)) {
+		if (i % FAR_ITEMS == 0 && from == 0 && paint_far(l, i,
+		    s->here)) {
 			/* They still have their places in the row. */
 			for (k = i + FAR_ITEMS; i < k && i < to; i++) {
 				if (l->far[i / FAR_ITEMS].round &&
@@ -503,6 +548,13 @@ marks_make(struct seen *s, const struct sight *q, int from, int to, float x,
 		}
 		if (t->kind == ITEM_SHUT)
 			continue;
+		if (q->layer != LAYER_ALL && from == 0 && t->stays != (q->layer
+		    == LAYER_TOP)) {
+			mark_add(s);
+			if (t->kind == ITEM_OPEN)
+				i = paint_shut(l, i);
+			continue;
+		}
 		marks_round(s, q, t->round, x, y, cut, with);
 		if (t->kind == ITEM_OPEN) {
 			const struct bundle *g = &l->groups[t->group - 1];
@@ -542,6 +594,7 @@ marks_make(struct seen *s, const struct sight *q, int from, int to, float x,
 			    r[2] + ox + 3, r[3] + oy + 3));
 			if (st->behind != NULL) {
 				m->behind = true;
+				m->key = stir(m->key, q->below_id) | 1;
 				matrix_rect(g->m, g->x, g->y, g->x + g->w,
 				    g->y + g->h, r);
 				m->at = both(c, rect_of(r[0] + ox - 3, r[1] +
@@ -666,7 +719,8 @@ went(const struct mark *a, const struct mark *b, int *x, int *y)
 
 /* What most of the picture did, if something was scrolled */
 static bool
-move_find(const struct mark *a, const struct mark *b, int n, struct move *mv)
+move_find(const struct mark *a, const struct mark *b, int n, struct move *mv,
+    struct rect view)
 {
 	struct { int x, y; int64_t size; struct rect in; } t[8];
 	int64_t all = 0;
@@ -686,7 +740,7 @@ move_find(const struct mark *a, const struct mark *b, int n, struct move *mv)
 			t[many].size = 0;
 			t[many++].in = (struct rect){ 0 };
 		}
-		t[k].size += size_of(b[i].at);
+		t[k].size += size_of(both(b[i].at, view));
 		t[k].in = either(t[k].in, either(a[i].clip, b[i].clip));
 	}
 	for (k = 0; k < many; k++) {
@@ -729,14 +783,16 @@ compare(struct change *c, const struct mark *a, const struct mark *b,
     const struct move *mv, struct rect view)
 {
 	bool same = a->key == b->key;
-	struct rect to, seen_a, seen_b;
+	struct rect to, seen_a, seen_b, at_a, at_b;
 	int x = 0, y = 0;
 
 	if (a->key == 0 && b->key == 0)
 		return;
+	at_a = both(a->at, view);
+	at_b = both(b->at, view);
 	if (same && a->x == b->x && a->y == b->y && memcmp(&a->clip, &b->clip,
 	    sizeof(a->clip)) == 0) {
-		if (mv == NULL || (none(both(a->at, mv->in))))
+		if (mv == NULL || (none(both(at_a, mv->in))))
 			return;
 		/* It stayed, but the pixels there didn't. */
 		if (within(mv->in, a->even)) {
@@ -745,7 +801,7 @@ compare(struct change *c, const struct mark *a, const struct mark *b,
 			return;
 		}
 	} else if (same && mv != NULL && went(a, b, &x, &y) && x == mv->x && y
-	    == mv->y && within(a->at, mv->in) && within(b->at, mv->in)) {
+	    == mv->y && within(at_a, mv->in) && within(at_b, mv->in)) {
 		/* It went along. Was it cut off somewhere else? */
 		to = both(mv->in, moved(mv->in, x, y));
 		seen_a = both(moved(both(a->clip, mv->in), x, y), to);
@@ -754,10 +810,10 @@ compare(struct change *c, const struct mark *a, const struct mark *b,
 		    sizeof(seen_a)) == 0)
 			return;
 	}
-	change_add(c, a->at, view);
-	change_add(c, b->at, view);
-	if (mv != NULL && !none(both(a->at, mv->in)))
-		change_add(c, both(moved(both(a->at, mv->in), mv->x, mv->y),
+	change_add(c, at_a, view);
+	change_add(c, at_b, view);
+	if (mv != NULL && !none(both(at_a, mv->in)))
+		change_add(c, both(moved(both(at_a, mv->in), mv->x, mv->y),
 		    mv->in), view);
 }
 
@@ -779,9 +835,10 @@ extras(struct seen *s, const struct sight *q, struct rect view)
 {
 	const struct layout *l = q->l;
 	struct rect r = { 0 };
+	struct node *in;
 	int i;
 
-	if (l->canvas_box != NULL) {
+	if (l->canvas_box != NULL && q->layer != LAYER_TOP) {
 		const struct style *st = l->canvas_box->style;
 		struct mark *m = mark_add(s);
 		bool still = paint_still(st);
@@ -799,6 +856,9 @@ extras(struct seen *s, const struct sight *q, struct rect view)
 	extra(s, rect_of(q->caret[0] - 1, q->caret[1] - 1, q->caret[2] > 0 ?
 	    q->caret[0] + q->caret[2] + 1 : q->caret[0] - 2, q->caret[1] +
 	    q->caret[3] + 1), view, stir(q->caret_color, 1));
+	for (in = (struct node *)(uintptr_t)q->focus; in != NULL; in =
+	    flat_next(in, q->focus))
+		in->in_focus = true;
 	for (i = 0; q->focus != NULL && i < l->nitems; i++) {
 		const struct item *t = &l->items[i];
 		const struct node *n = t->box->node;
@@ -806,14 +866,17 @@ extras(struct seen *s, const struct sight *q, struct rect view)
 		    t->fixed ? q->fixed_y : q->y);
 
 		if (t->group != 0 || (t->kind != ITEM_BOX && t->kind !=
-		    ITEM_TEXT))
+		    ITEM_TEXT) || (q->layer != LAYER_ALL && t->stays !=
+		    (q->layer == LAYER_TOP)))
 			continue;
-		while (n != NULL && n != q->focus)
-			n = flat_up(n);
-		if (n != NULL && (t->kind == ITEM_TEXT || n == t->box->node))
+		if (n != NULL && n->in_focus && (t->kind == ITEM_TEXT || n ==
+		    q->focus))
 			r = either(r, rect_of(x - 5, y - 5, x + t->w + 5, y +
 			    t->h + 5));
 	}
+	for (in = (struct node *)(uintptr_t)q->focus; in != NULL; in =
+	    flat_next(in, q->focus))
+		in->in_focus = false;
 	extra(s, r, view, stir((uintptr_t)q->focus, stir_text(r.x1 > 0,
 	    q->focus != NULL ? q->focus->name : NULL)));
 }
@@ -832,13 +895,20 @@ rows_copy(struct image *im, const struct image *was, struct rect to, int x,
 		    (size_t)(to.x1 - to.x0) * 4);
 }
 
-/* Draw one part of it. */
+static struct rect
+rect_from(const int *at)
+{
+	return (struct rect){ at[0], at[1], at[2], at[3] };
+}
+
+/* Draw one part of it. The picture begins with the row "top". */
 static void
-part_paint(struct image *im, struct sight *s, struct rect r, int64_t *next)
+rows_paint(struct image *im, struct sight *s, struct rect r, int top,
+    int64_t *next)
 {
 	struct sight q = *s;
-	struct image part = { im->px + (size_t)r.y0 * (size_t)im->stride +
-	    r.x0, r.x1 - r.x0, r.y1 - r.y0, im->stride };
+	struct image part = { im->px + (size_t)(r.y0 - top) * (size_t)im->stride
+	    + r.x0, r.x1 - r.x0, r.y1 - r.y0, im->stride };
 	float x = (float)r.x0, y = (float)r.y0;
 	struct places *all = s->places, *here = NULL;
 	int i, k;
@@ -851,8 +921,10 @@ part_paint(struct image *im, struct sight *s, struct rect r, int64_t *next)
 	q.caret[1] -= y;
 	for (i = 0; i < 4; i++)
 		q.caret_cut[i] -= i & 1 ? y : x;
-	q.view_w = (float)im->w;
-	q.view_h = (float)im->h;
+	if (q.view_h <= 0) {
+		q.view_w = (float)im->w;
+		q.view_h = (float)im->h;
+	}
 	if (all != NULL) {
 		here = xcalloc(1, sizeof(*here));
 		here->there = all->there;
@@ -869,7 +941,17 @@ part_paint(struct image *im, struct sight *s, struct rect r, int64_t *next)
 		p->y += r.y0;
 		for (k = 0; k < 4; k++)
 			p->cut[k] += k & 1 ? r.y0 : r.x0;
-		all->p[all->n++] = *p;
+		/* Part of it may have been drawn before. */
+		for (k = 0; k < all->n && all->p[k].node != p->node; k++)
+			;
+		if (k == all->n)
+			all->p[all->n++] = *p;
+		else {
+			struct rect one = either(rect_from(all->p[k].cut),
+			    rect_from(p->cut));
+
+			memcpy(all->p[k].cut, &one, sizeof(one));
+		}
 	}
 	free(here);
 }
@@ -885,31 +967,45 @@ page_key(const struct image *im, const struct sight *s, int bar)
 	return stir(h, (uint64_t)bar);
 }
 
-bool
-seen_paint(struct image *im, const struct image *was, struct sight *s,
-    struct seen **keep, int bar, int *at)
+static void
+marks_swap(struct seen *k)
 {
-	struct rect view = { 0, 0, im->w, im->h }, all = { 0 };
-	struct seen *k = *keep;
 	struct mark *swap;
-	struct change c = { .n = 0 };
-	struct move mv;
-	bool same, moves = false;
-	uint64_t key;
-	int64_t size = 0, next = 0;
-	int i, n, m, head, tail;
+	int i;
 
-	at[0] = at[1] = 0;
-	at[2] = im->w;
-	at[3] = im->h;
-	if (s->l == NULL) {
-		seen_free(keep);
-		paint(im, s);
-		return true;
+	swap = k->mark;
+	k->mark = k->next;
+	k->next = swap;
+	i = k->room;
+	k->room = k->room_next;
+	k->room_next = i;
+	k->n = k->nnext;
+}
+
+/* For the next time */
+static void
+groups_keep(struct seen *k)
+{
+	int i;
+
+	if (k->before_room < k->ngroups) {
+		k->before_room = k->ngroups + 16;
+		k->before = xrealloc(k->before, sizeof(*k->before) * (size_t)
+		    k->before_room);
 	}
-	if (k == NULL)
-		k = *keep = xcalloc(1, sizeof(*k));
-	/* What was, and what is */
+	k->nbefore = k->ngroups;
+	for (i = 0; i < k->ngroups; i++)
+		k->before[i] = k->group[i].key;
+}
+
+/* What it's made of now. Only what's near "here" counts, as left, top, right
+ * and bottom on the page. */
+static void
+marks_all(struct seen *k, const struct sight *s, struct rect view,
+    const float *here)
+{
+	int i;
+
 	if (k->groups_room < s->l->ngroups) {
 		k->groups_room = s->l->ngroups + 16;
 		k->group = xrealloc(k->group, sizeof(*k->group) * (size_t)
@@ -926,79 +1022,305 @@ seen_paint(struct image *im, const struct image *was, struct sight *s,
 		memset(k->round, 0, (size_t)s->l->nrounds);
 	memset(k->style, 0, sizeof(k->style));
 	k->nnext = 0;
+	memcpy(k->here, here, sizeof(k->here));
+	if (s->layer == LAYER_TOP)
+		k->here[0] = k->here[1] = 3e9f;	/* only what stays */
 	extras(k, s, view);
 	marks_make(k, s, 0, s->l->nitems, -s->x, -s->y, view, 0);
+}
+
+/* What's different in the part that's in view. True if something was moved. */
+static bool
+differences(const struct seen *k, struct change *c, struct move *mv,
+    struct rect view)
+{
+	bool moves;
+	int i, n, m, head, tail;
+
+	c->n = 0;
+	n = k->n;
+	m = k->nnext;
+	/* If something came or went, what's before and after it is
+	 * still the same. */
+	head = tail = 0;
+	if (n == m)
+		head = n;
+	else {
+		while (head < n && head < m && k->mark[head].key ==
+		    k->next[head].key)
+			head++;
+		while (tail < n - head && tail < m - head &&
+		    k->mark[n - 1 - tail].key == k->next[m - 1 -
+		    tail].key)
+			tail++;
+	}
+	moves = move_find(k->mark, k->next, head, mv, view) || move_find(
+	    k->mark + n - tail, k->next + m - tail, tail, mv, view);
+	if (moves)
+		mv->in = both(mv->in, view);
+	for (i = 0; i < head; i++)
+		compare(c, &k->mark[i], &k->next[i], moves ? mv :
+		    NULL, view);
+	for (i = 0; i < tail; i++)
+		compare(c, &k->mark[n - 1 - i], &k->next[m - 1 - i],
+		    moves ? mv : NULL, view);
+	for (i = head; i < n - tail; i++)
+		compare(c, &k->mark[i], &(struct mark){ 0 }, moves ?
+		    mv : NULL, view);
+	for (i = head; i < m - tail; i++)
+		compare(c, &(struct mark){ 0 }, &k->next[i], moves ?
+		    mv : NULL, view);
+	if (moves) {
+		struct rect in = mv->in, to = both(in, moved(in, mv->x,
+		    mv->y));
+
+		/* What came in at the edges */
+		if (none(to))
+			change_add(c, in, view);
+		else {
+			change_add(c, (struct rect){ in.x0, in.y0,
+			    in.x1, to.y0 }, view);
+			change_add(c, (struct rect){ in.x0, to.y1,
+			    in.x1, in.y1 }, view);
+			change_add(c, (struct rect){ in.x0, to.y0,
+			    to.x0, to.y1 }, view);
+			change_add(c, (struct rect){ to.x1, to.y0,
+			    in.x1, to.y1 }, view);
+		}
+	}
+	/* What changes what's behind it has to be drawn whole. */
+	for (i = 0; i < m; i++) {
+		const struct mark *q = &k->next[i];
+
+		if (!q->behind || q->key == 0)
+			continue;
+		for (n = 0; n < c->n; n++)
+			if (!none(both(c->r[n], q->at)) && !within(
+			    both(q->at, view), c->r[n]))
+				break;
+		if (n < c->n) {
+			change_add(c, q->at, view);
+			i = -1;
+		}
+	}
+	return moves;
+}
+
+/* ---- Pictures that are higher than the window ---- */
+
+static uint32_t *
+reel_row(const struct reel *r, int y)
+{
+	return r->px + (size_t)(y % r->rows) * (size_t)r->w;
+}
+
+/* These pixels from another reel, where they are y further up */
+static void
+reel_copy(struct reel *to, const struct reel *was, struct rect r, int x, int y)
+{
+	int i;
+
+	for (i = r.y0; i < r.y1 && r.x1 > r.x0; i++)
+		memcpy(reel_row(to, i) + r.x0, reel_row(was, i - y) + (r.x0 -
+		    x), (size_t)(r.x1 - r.x0) * 4);
+}
+
+static void
+reel_paint(struct reel *to, struct sight *s, struct rect r, int64_t *next)
+{
+	while (r.y0 < r.y1 && r.x0 < r.x1) {
+		/* Up to where the picture begins again */
+		int top = r.y0 - r.y0 % to->rows, end = top + to->rows < r.y1 ?
+		    top + to->rows : r.y1;
+		struct image im = { to->px, to->w, to->rows, to->w };
+
+		rows_paint(&im, s, (struct rect){ r.x0, r.y0, r.x1, end }, top,
+		    next);
+		r.y0 = end;
+	}
+}
+
+static int64_t
+out_of(struct rect r, int y0, int y1)
+{
+	return size_of(r) - size_of(both(r, (struct rect){ r.x0, y0, r.x1, y1 }
+	    ));
+}
+
+bool
+seen_reel(struct reel *to, const struct reel *was, struct sight *s,
+    struct seen **keep, int y0, int y1, int see0, int see1, int *at)
+{
+	const int far = 1 << 28;
+	struct rect wide = { 0, -far, to->w, far }, view = { 0, y0, to->w, y1 },
+	    part = { 0 }, all = { 0 }, r;
+	struct seen *k = *keep;
+	struct change c = { .n = 0 };
+	struct move mv = { 0 };
+	bool moves = false, same, mine;
+	int64_t next = 0, more;
+	uint64_t key;
+	int i, a, b;
+
+	y0 = y0 < see0 ? y0 : see0;
+	y1 = y1 > see1 ? y1 : see1;
+	view.y0 = y0;
+	view.y1 = y1;
+	if (k == NULL)
+		k = *keep = xcalloc(1, sizeof(*k));
+	marks_all(k, s, wide, (float[]){ s->x, (float)y0, s->x + (float)to->w,
+	    (float)y1 });
+	k->began = k->now;
+	key = stir(stir_real(page_key(&(struct image){ .w = to->w, .h =
+	    to->rows }, s, 0), s->x), (uint64_t)s->view_h);
+	same = k->good && was != NULL && was->px != to->px && was->stamp ==
+	    k->stamp && k->all == key;
+	s->seen = k;
+	if (same) {
+		r = both(view, (struct rect){ 0, was->y0, to->w, was->y1 });
+		if (r.y0 >= r.y1 || r.y0 > see1 || r.y1 < see0)
+			same = false;
+	}
+	if (same) {
+		part = r;
+		moves = differences(k, &c, &mv, part);
+		/* What can't be seen yet is only kept up to date if that's
+		 * little work. */
+		for (i = 0, more = 0; i < c.n; i++)
+			more += out_of(c.r[i], see0, see1);
+		if (more > (int64_t)to->w * (see1 - see0) / 8) {
+			for (i = 0; i < c.n; i++) {
+				if (c.r[i].y1 > see1 && part.y1 > see1)
+					part.y1 = c.r[i].y0 > see1 && c.r[i].y0
+					    < part.y1 ? c.r[i].y0 : c.r[i].y0 >
+					    see1 ? part.y1 : see1;
+				if (c.r[i].y0 < see0 && part.y0 < see0)
+					part.y0 = c.r[i].y1 < see0 && c.r[i].y1
+					    > part.y0 ? c.r[i].y1 : c.r[i].y1 <
+					    see0 ? part.y0 : see0;
+			}
+			y0 = part.y0 < see0 ? part.y0 : see0;
+			y1 = part.y1 > see1 ? part.y1 : see1;
+			moves = differences(k, &c, &mv, part);
+		}
+	} else {
+		part = (struct rect){ 0, see0, to->w, see0 };
+		y0 = see0;
+		y1 = see1;
+	}
+	marks_swap(k);
+	k->all = key;
+	k->good = true;
+	at[0] = at[1] = at[2] = at[3] = 0;
+	if (same && c.n == 0 && !moves && y0 == was->y0 && y1 == was->y1) {
+		groups_keep(k);
+		s->seen = NULL;
+		return false;
+	}
+	if (s->places != NULL)
+		s->places->n = 0;
+	if (same) {
+		/* It has what the one before that one had. */
+		mine = to->stamp + 1 == was->stamp && to->y0 < to->y1;
+		a = mine ? to->y0 > part.y0 ? to->y0 : part.y0 : part.y1;
+		b = mine ? to->y1 < part.y1 ? to->y1 : part.y1 : part.y1;
+		if (a >= b)
+			a = b = part.y1;
+		for (i = 0; i < k->nlast && a < b; i++)
+			reel_copy(to, was, both(k->last[i], (struct rect){ 0, a,
+			    to->w, b }), 0, 0);
+		reel_copy(to, was, (struct rect){ 0, part.y0, to->w, a }, 0, 0);
+		reel_copy(to, was, (struct rect){ 0, b, to->w, part.y1 }, 0, 0);
+		k->nlast = 0;
+		if (moves) {
+			r = mv.in;
+			reel_copy(to, was, both(r, moved(r, mv.x, mv.y)), mv.x,
+			    mv.y);
+			all = r;
+			k->last[k->nlast++] = r;
+		}
+		for (i = 0; i < c.n; i++) {
+			all = either(all, c.r[i]);
+			k->last[k->nlast++] = c.r[i];
+		}
+	} else
+		k->nlast = 0;
+	to->y0 = y0;
+	to->y1 = y1;
+	/* Two further on: nothing of the one before that is in this one. */
+	k->stamp += same ? 1 : 2;
+	to->stamp = k->stamp;
+	for (i = 0; i < c.n; i++)
+		reel_paint(to, s, c.r[i], &next);
+	reel_paint(to, s, (struct rect){ 0, y0, to->w, part.y0 }, &next);
+	reel_paint(to, s, (struct rect){ 0, part.y1, to->w, y1 }, &next);
+	if (!same)
+		all = (struct rect){ 0, y0, to->w, y1 };
+	all = either(all, both((struct rect){ 0, y0, to->w, part.y0 },
+	    (struct rect){ 0, see0, to->w, see1 }));
+	all = either(all, both((struct rect){ 0, part.y1, to->w, y1 },
+	    (struct rect){ 0, see0, to->w, see1 }));
+	at[0] = all.x0;
+	at[1] = all.y0;
+	at[2] = all.x1;
+	at[3] = all.y1;
+	s->next = next;
+	groups_keep(k);
+	s->seen = NULL;
+	return true;
+}
+
+int
+seen_where(const struct seen *k, int w, int h, int at[SEEN_RECTS][4])
+{
+	struct change c = { .n = 0 };
+	int i;
+
+	for (i = 0; k != NULL && i < k->n; i++)
+		if (k->mark[i].key != 0)
+			change_add(&c, k->mark[i].at, (struct rect){ 0, 0, w,
+			    h });
+	for (i = 0; i < c.n; i++) {
+		at[i][0] = c.r[i].x0;
+		at[i][1] = c.r[i].y0;
+		at[i][2] = c.r[i].x1;
+		at[i][3] = c.r[i].y1;
+	}
+	return c.n;
+}
+
+bool
+seen_paint(struct image *im, const struct image *was, struct sight *s,
+    struct seen **keep, int bar, int *at)
+{
+	struct rect view = { 0, 0, im->w, im->h }, all = { 0 };
+	struct seen *k = *keep;
+	struct change c = { .n = 0 };
+	struct move mv;
+	bool same, moves = false;
+	uint64_t key;
+	int64_t size = 0, next = 0;
+	int i, m;
+
+	at[0] = at[1] = 0;
+	at[2] = im->w;
+	at[3] = im->h;
+	if (s->l == NULL) {
+		seen_free(keep);
+		paint(im, s);
+		return true;
+	}
+	if (k == NULL)
+		k = *keep = xcalloc(1, sizeof(*k));
+	marks_all(k, s, view, (float[]){ s->x, s->y, s->x + (float)im->w, s->y +
+	    (float)im->h });
 	k->began = k->now;
 	key = page_key(im, s, bar);
 	same = k->good && was != NULL && was->px != im->px && was->w == im->w &&
 	    was->h == im->h && k->all == key;
 	s->seen = k;
 	if (same) {
-		n = k->n;
-		m = k->nnext;
-		/* If something came or went, what's before and after it is
-		 * still the same. */
-		head = tail = 0;
-		if (n == m)
-			head = n;
-		else {
-			while (head < n && head < m && k->mark[head].key ==
-			    k->next[head].key)
-				head++;
-			while (tail < n - head && tail < m - head &&
-			    k->mark[n - 1 - tail].key == k->next[m - 1 -
-			    tail].key)
-				tail++;
-		}
-		moves = move_find(k->mark, k->next, head, &mv) || move_find(
-		    k->mark + n - tail, k->next + m - tail, tail, &mv);
-		if (moves)
-			mv.in = both(mv.in, view);
-		for (i = 0; i < head; i++)
-			compare(&c, &k->mark[i], &k->next[i], moves ? &mv :
-			    NULL, view);
-		for (i = 0; i < tail; i++)
-			compare(&c, &k->mark[n - 1 - i], &k->next[m - 1 - i],
-			    moves ? &mv : NULL, view);
-		for (i = head; i < n - tail; i++)
-			compare(&c, &k->mark[i], &(struct mark){ 0 }, moves ?
-			    &mv : NULL, view);
-		for (i = head; i < m - tail; i++)
-			compare(&c, &(struct mark){ 0 }, &k->next[i], moves ?
-			    &mv : NULL, view);
-		if (moves) {
-			struct rect in = mv.in, to = both(in, moved(in, mv.x,
-			    mv.y));
-
-			/* What came in at the edges */
-			if (none(to))
-				change_add(&c, in, view);
-			else {
-				change_add(&c, (struct rect){ in.x0, in.y0,
-				    in.x1, to.y0 }, view);
-				change_add(&c, (struct rect){ in.x0, to.y1,
-				    in.x1, in.y1 }, view);
-				change_add(&c, (struct rect){ in.x0, to.y0,
-				    to.x0, to.y1 }, view);
-				change_add(&c, (struct rect){ to.x1, to.y0,
-				    in.x1, to.y1 }, view);
-			}
-		}
-		/* What changes what's behind it has to be drawn whole. */
-		for (i = 0; i < m; i++) {
-			const struct mark *q = &k->next[i];
-
-			if (!q->behind || q->key == 0)
-				continue;
-			for (n = 0; n < c.n; n++)
-				if (!none(both(c.r[n], q->at)) && !within(
-				    both(q->at, view), c.r[n]))
-					break;
-			if (n < c.n) {
-				change_add(&c, q->at, view);
-				i = -1;
-			}
-		}
+		moves = differences(k, &c, &mv, view);
 		if (bar > 0 && (c.n > 0 || moves))
 			change_add(&c, (struct rect){ im->w - bar, 0, im->w,
 			    im->h }, view);
@@ -1007,13 +1329,7 @@ seen_paint(struct image *im, const struct image *was, struct sight *s,
 		if (size > size_of(view) * 7 / 10)
 			same = false;
 	}
-	swap = k->mark;
-	k->mark = k->next;
-	k->next = swap;
-	i = k->room;
-	k->room = k->room_next;
-	k->room_next = i;
-	k->n = k->nnext;
+	marks_swap(k);
 	k->all = key;
 	k->good = true;
 	if (!same)
@@ -1047,7 +1363,7 @@ seen_paint(struct image *im, const struct image *was, struct sight *s,
 		if (s->places != NULL)
 			s->places->n = 0;
 		for (i = 0; i < c.n; i++) {
-			part_paint(im, s, c.r[i], &next);
+			rows_paint(im, s, c.r[i], 0, &next);
 			part = either(part, c.r[i]);
 		}
 		s->next = next;
@@ -1057,15 +1373,7 @@ seen_paint(struct image *im, const struct image *was, struct sight *s,
 		at[2] = all.x1;
 		at[3] = all.y1;
 	}
-	/* For the next time */
-	if (k->before_room < k->ngroups) {
-		k->before_room = k->ngroups + 16;
-		k->before = xrealloc(k->before, sizeof(*k->before) * (size_t)
-		    k->before_room);
-	}
-	k->nbefore = k->ngroups;
-	for (i = 0; i < k->ngroups; i++)
-		k->before[i] = k->group[i].key;
+	groups_keep(k);
 	s->seen = NULL;
 	return !same || c.n > 0 || moves;
 }
