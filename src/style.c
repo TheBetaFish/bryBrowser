@@ -5664,6 +5664,7 @@ css_mark(struct node *n, int reach)
 	reach = reach > REACH_INSIDE ? REACH_INSIDE : reach;
 	if (n->marked < reach)
 		n->marked = (uint8_t)reach;
+	node_look(n);
 	return true;
 }
 
@@ -5852,10 +5853,9 @@ css_style(struct doc *d, struct sheet *const *sheets,
 	struct kept *kept;
 	struct chosen chosen = { 0 };
 	const struct style *start;
-	struct node *n;
+	struct node *n, *next;
 	const char *v;
-	uint32_t last;
-	bool fresh, all = sheets != NULL, asks;
+	bool fresh, all = sheets != NULL, asks, each;
 	int up = 0, crowded = 0, nmarks = 0, marks_room = 0;
 	struct node **marks = NULL;
 
@@ -5926,9 +5926,12 @@ css_style(struct doc *d, struct sheet *const *sheets,
 		free(j);
 		return false;
 	}
-	last = kept->run;
+	/* Or else only where something was marked. */
+	each = all || d->slots_new;
+	d->slots_new = false;
+	page_dark = kept->dark_said;
 	kept->run = runs = runs == UINT32_MAX ? 1 : runs + 1;
-	for (n = d->root; n != NULL; n = flat_next(n, NULL)) {
+	for (n = d->root; n != NULL; n = next) {
 		const struct style *parent;
 		const struct node *over, *root;
 		int nusual, nfound, i;
@@ -5937,11 +5940,14 @@ css_style(struct doc *d, struct sheet *const *sheets,
 		    *was_after = n->after, *was_backdrop = NULL;
 		struct style *was_looks[LOOKS] = { NULL };
 		const struct crowd none = { 0 };
-		bool looks[LOOKS] = { false };
+		bool looks[LOOKS] = { false }, below;
 		uint64_t from, seed = (uint64_t)typecase_turn() << 1 |
 		    j->c.dark;
 		int k;
 
+		next = flat_next(n, NULL);
+		below = n->below;
+		n->below = false;
 		if (n->type != NODE_ELEMENT) {
 			n->style = n->before = n->after = n->backdrop = NULL;
 			memset(n->looks, 0, sizeof(n->looks));
@@ -5949,6 +5955,7 @@ css_style(struct doc *d, struct sheet *const *sheets,
 		}
 		over = flat_up(n);
 		parent = over->style != NULL ? over->style : &first_style;
+		j->c.dark = over->style != NULL ? over->dark : kept->dark_said;
 		while (up > 0 && kept->above[up - 1].n != over)
 			up--;
 		root = up > 0 ? kept->above[up - 1].root : NULL;
@@ -5980,11 +5987,12 @@ css_style(struct doc *d, struct sheet *const *sheets,
 			n->styled = kept->run;
 			up++;
 			crowded = crowded < up ? crowded : up;
-			j->c.dark = n->dark;
 			if (n->tag == TAG_html) {
 				j->c.root_size = root_size = was->font_size;
-				last_around.dark = n->dark;
+				page_dark = last_around.dark = n->dark;
 			}
+			if (!each && !below)
+				next = flat_past(n, NULL);
 			continue;
 		}
 		if (!all)
@@ -6009,7 +6017,7 @@ css_style(struct doc *d, struct sheet *const *sheets,
 		/* There may be frames for an animation now. */
 		if (!fresh && was != NULL && !n->moves && was->anim_names ==
 		    NULL && n->styled != 0 &&
-		    n->styled == last && n->made_from == from &&
+		    n->made_from == from &&
 		    over->remade != kept->run &&
 		    (was_before == NULL || was_before->anim_names == NULL) &&
 		    (was_after == NULL || was_after->anim_names == NULL)) {
@@ -6017,10 +6025,9 @@ css_style(struct doc *d, struct sheet *const *sheets,
 			if (n->held)
 				n->remade = kept->run;
 			n->held = false;
-			j->c.dark = n->dark;
 			if (n->tag == TAG_html) {
 				j->c.root_size = root_size = was->font_size;
-				last_around.dark = n->dark;
+				page_dark = last_around.dark = n->dark;
 			}
 			continue;
 		}
@@ -6057,6 +6064,8 @@ css_style(struct doc *d, struct sheet *const *sheets,
 		n->style = make(j, n, parent, nusual, nfound, 0, start != NULL
 		    && start->display != W_none ? start : was);
 		n->dark = j->c.dark;
+		if (n->tag == TAG_html)
+			page_dark = n->dark;
 		any_holders = any_holders || n->style->holder != W_normal;
 		for (i = 0; i < nusual; i++) {
 			before = before || j->usual_found[i].pseudo == 'b';
@@ -6148,7 +6157,6 @@ css_style(struct doc *d, struct sheet *const *sheets,
 	if (fresh)
 		kept->size = kept->a.total;
 	arena_free(&old);
-	page_dark = j->c.dark;
 	known = NULL;
 	free(j);
 	return true;
@@ -7168,6 +7176,7 @@ css_holders(struct doc *d)
 		n->hold_w = w;
 		n->hold_h = h;
 		n->held = other = true;
+		node_look(n);
 	}
 	return other;
 }

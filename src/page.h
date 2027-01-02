@@ -106,6 +106,9 @@ struct page {
 	bool in_time;		/* it has seen what moves */
 	int64_t moved;		/* when that was */
 	bool need_svg;		/* some <svg> has no colors yet */
+	struct node **svgs;	/* all that had a picture of their own; some
+				 * have gone since then, and have no style */
+	int nsvgs;
 	bool shown;		/* it was laid out before */
 	bool dark;
 	bool scripts;		/* it's empty without JavaScript */

@@ -77,6 +77,8 @@ struct node {
 					 * see make(); or NULL */
 	uint8_t marked;			/* other rules can fit: REACH_ITSELF, or
 					 * REACH_INSIDE for what's in it, too */
+	bool below;			/* something that's shown in it has to
+					 * be looked at: see node_look() */
 	uint8_t asked;			/* ASKED_...: what rules wanted to know
 					 * when they were tried here */
 	uint32_t had;			/* :has() can have another answer now:
@@ -90,6 +92,7 @@ struct node {
 	bool open;			/* <details> */
 	bool pic_failed;
 	bool pic_own;			/* the picture is an <svg> here */
+	bool pic_listed;		/* page->svgs has it */
 	bool own_attrs;			/* no other has the same list */
 	bool counted;			/* the index of what's in it is right */
 	bool ran;			/* a <script> that has begun */
@@ -152,6 +155,7 @@ struct doc {
 	struct node **slots;		/* that have something in them */
 	int nslots, slots_room;
 	bool slots_full;		/* slots_fill() was the last one */
+	bool slots_new;			/* not looked at since then */
 	bool named;			/* a form or picture has had a name */
 	struct called **called;		/* who has which id, see node_called */
 	size_t ncalled, called_room;
@@ -186,6 +190,9 @@ struct node *node_next_all(const struct node *n, const struct node *within);
 /* The same as it's shown: shadow trees in place of what's in their hosts, and
  * that in its slots */
 struct node *flat_next(const struct node *n, const struct node *within);
+struct node *flat_past(const struct node *n, const struct node *within);
+/* Its style has to be looked at: those around it know the way then. */
+void node_look(struct node *n);
 struct node *flat_up(const struct node *n);
 static inline struct node *
 flat_first(const struct node *n)

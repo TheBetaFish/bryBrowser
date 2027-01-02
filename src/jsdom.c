@@ -461,6 +461,21 @@ inside_changed(struct world *w, struct node *n, const struct node *came)
 		world_script(w, n, false);
 }
 
+/* n comes into to, or goes: are things in other <slot>s then? */
+static void
+slots_in(struct world *w, const struct node *to, const struct node *n)
+{
+	const struct node *k;
+	bool other = to != NULL && to->shadow != NULL;
+
+	if (w->d->shadows == 0 || !w->d->slots_full)
+		return;
+	for (k = n; k != NULL && !other; k = node_next_all(k, n))
+		other = k->shadow != NULL || k->tag == TAG_slot;
+	if (other)
+		slots_clear(w->d);
+}
+
 static void
 take_out(struct world *w, struct node *n)
 {
@@ -471,7 +486,7 @@ take_out(struct world *w, struct node *n)
 		return;
 	there = dom_connected(w, n);
 	choose_out(w->p, n);
-	slots_clear(w->d);
+	slots_in(w, from, n);
 	node_take(n);
 	gone(w, n, there);
 	inside_changed(w, from, n);
@@ -514,7 +529,7 @@ put_in(struct world *w, struct node *to, struct node *n, struct node *before)
 		if (n->first == NULL)
 			return;
 		all = js_arr_new(J, 0);
-		slots_clear(w->d);
+		slots_in(w, to, n);
 		prev = before != NULL ? before->prev : to->last;
 		while (n->first != NULL) {
 			struct node *m = n->first;
@@ -543,7 +558,7 @@ put_in(struct world *w, struct node *to, struct node *n, struct node *before)
 	if (before != NULL && before->parent != to)
 		before = NULL;		/* a script has moved it just now */
 	prev = before != NULL ? before->prev : to->last;
-	slots_clear(w->d);
+	slots_in(w, to, n);
 	node_put(to, n, before);
 	choose_in(w->p, n);
 	inside_changed(w, to, n);
@@ -570,7 +585,7 @@ empty(struct world *w, struct node *n)
 		if (out != NULL)
 			js_push(J, out, dom_wrap(w, k));
 		choose_out(w->p, k);
-		slots_clear(w->d);
+		slots_in(w, n, k);
 		node_take(k);
 		gone(w, k, there);
 		if (there)

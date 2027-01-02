@@ -376,6 +376,9 @@ doc_drop(struct page *p)
 		if (n->pic_own)
 			picture_free(n->pic);
 	}
+	free(p->svgs);
+	p->svgs = NULL;
+	p->nsvgs = 0;
 	for (i = 0; i < p->nslots; i++) {
 		css_free(p->slot[i].sheet);
 		free(p->slot[i].layer);
@@ -1003,6 +1006,13 @@ svg_in(struct page *p, struct node *n)
 	svg_other(p, n);
 	n->pic = svg_read(n->text, n->text_len, NULL, NULL);
 	n->pic_own = n->pic != NULL;
+	if (n->pic_own && !n->pic_listed) {
+		n->pic_listed = true;
+		if (p->nsvgs % 64 == 0)
+			p->svgs = xrealloc(p->svgs, sizeof(*p->svgs) * (size_t)(
+			    p->nsvgs + 64));
+		p->svgs[p->nsvgs++] = n;
+	}
 }
 
 /* The page's own style sheets, or those that it links to */
@@ -1908,11 +1918,12 @@ style_some(struct page *p)
 		if (top != n || i == 0 || top != all[i - 1])
 			looked(p, top);
 	}
-	for (n = p->doc->root; n != NULL && (nids > 0 || p->need_svg); n =
-	    flat_next(n, NULL))
-		if (n->tag == TAG_svg && (n->pic_said == NULL || (nids > 0 &&
+	for (i = 0; i < p->nsvgs && (nids > 0 || p->need_svg); i++) {
+		n = p->svgs[i];
+		if (n->style != NULL && (n->pic_said == NULL || (nids > 0 &&
 		    uses_one(n, ids, nids))))
 			looked(p, n);
+	}
 	p->need_svg = false;
 	if (p->layout == NULL)
 		page_layout(p, NULL);

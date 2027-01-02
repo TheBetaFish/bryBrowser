@@ -100,14 +100,28 @@ flat_next(const struct node *n, const struct node *within)
 {
 	struct node *k = flat_first(n);
 
-	if (k != NULL)
-		return k;
+	return k != NULL ? k : flat_past(n, within);
+}
+
+/* The one after n and all in it */
+struct node *
+flat_past(const struct node *n, const struct node *within)
+{
+	struct node *k;
+
 	while (n != within && n != NULL) {
 		if ((k = flat_beside(n)) != NULL)
 			return k;
 		n = flat_up(n);
 	}
 	return NULL;
+}
+
+void
+node_look(struct node *n)
+{
+	while ((n = flat_up(n)) != NULL && !n->below)
+		n->below = true;
 }
 
 void
@@ -191,7 +205,7 @@ slots_fill(struct doc *d)
 	struct node *n;
 
 	slots_clear(d);
-	d->slots_full = true;
+	d->slots_full = d->slots_new = true;
 	if (d->shadows == 0)
 		return;
 	for (n = d->root; n != NULL; n = node_next_all(n, NULL))
@@ -1881,6 +1895,7 @@ node_set(struct doc *d, struct node *n, const char *name, const char *value)
 	int i;
 
 	n->styled = 0;
+	node_look(n);
 	for (i = 0; i < n->nattrs && strcmp(n->attrs[i].name, name) != 0; i++)
 		;
 	if (value == NULL) {
