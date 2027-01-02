@@ -231,6 +231,8 @@ void page_stop(struct page *p);
 bool page_busy(const struct page *p);
 /* Something came from the network. */
 void page_got(struct request *r, struct page *p, bool more);
+/* Pictures that other threads are done with. media_wake() is told of them. */
+void page_unpacked(struct page *p);
 /* Style and lay out what changed. True if it has to be drawn. */
 void page_moves(struct page *p, int64_t now);
 /* Make the layout's items, if it isn't done yet: what's drawn, how far things

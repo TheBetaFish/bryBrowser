@@ -71,6 +71,14 @@ picture_decode(const uint8_t *data, size_t n)
 	return NULL;
 }
 
+bool
+picture_slow(const uint8_t *data, size_t n)
+{
+	return n > 2000 && (data[0] == 0x89 || data[0] == 0xff || memcmp(data,
+	    "GIF8", 4) == 0 || memcmp(data, "RIFF", 4) == 0 || avif_is(data,
+	    n));
+}
+
 /* The average of all the pixels that one covers, or of its neighbors when it's
  * made bigger. One direction at a time. */
 struct share {

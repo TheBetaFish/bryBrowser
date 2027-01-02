@@ -3441,7 +3441,9 @@ view_run(int fd)
 		js_fast_rest();
 		wait = rest(now, wait);
 		poll(p, 2, wait);
-		if (p[1].revents != 0)
+		if (p[1].revents != 0) {
 			media_heard();
+			page_unpacked(me.p);
+		}
 	}
 }

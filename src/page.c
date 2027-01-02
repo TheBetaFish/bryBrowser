@@ -4,13 +4,16 @@
 #include "choose.h"
 #include "hands.h"
 #include "inner.h"
+#include "jsaudio.h"
 #include "svgint.h"
 
 #include <limits.h>
 #include <math.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 enum {
 	CACHE_MOST = 128 * 1024 * 1024,		/* of what isn't in use */
@@ -1459,13 +1462,156 @@ page_open(struct page *p, struct request *r)
 	}
 }
 
+/* What's in e is there, or won't ever be. */
+static void
+entry_came(struct entry *e, struct page *p)
+{
+	struct node *d;
+	bool uses = false;
+	int k;
+
+	e->loading = false;
+	if (e->what == WHAT_PICTURE) {
+		e->failed = e->pic == NULL;
+		if (e->pic != NULL)
+			e->size = e->pic->svg != NULL ? 10000 : (size_t)
+			    e->pic->w * (size_t)e->pic->h * 4 *
+			    (size_t)e->pic->frames;
+	}
+	entries_size += e->size;
+	for (k = 0; k < p->nused; k++)
+		uses = uses || p->used[k] == e;
+	if (!uses || p->doc == NULL)
+		return;
+	if (e->what == WHAT_FONT) {
+		typecase_came(p->letters, e, e->font);
+		seen_free(&p->seen);
+		seen_free(&p->seen_top);
+		page_layout(p, NULL);
+		return;
+	}
+	if (e->what == WHAT_CSS) {
+		int was = p->nslots;
+
+		for (k = 0; k < was; k++)
+			if (p->slot[k].entry == e && p->slot[k].sheet ==
+			    NULL)
+				slot_fill(p, k, e->text, e->len,
+				    e->base);
+		if (p->world != NULL)
+			world_entry(p->world, e);
+		for (d = p->doc->root; d != NULL; d =
+		    node_next_all(d, NULL))
+			if (d->pic_other != NULL && strcmp(
+			    d->pic_other, e->url) == 0 && d->style !=
+			    NULL) {
+				svg_colors(p, d);
+				p->need_draw = true;
+			}
+		return;
+	}
+	p->need_draw = true;
+	for (d = p->doc->root; d != NULL; d = node_next_all(d, NULL)) {
+		const struct style *st = d->style;
+		const char *alt;
+
+		if (d->pic_url == NULL || strcmp(d->pic_url, e->url) !=
+		    0)
+			continue;
+		d->pic = e->pic;
+		d->pic_failed = e->failed;
+		alt = node_attr(d, "alt");
+		/* Nothing moves if its size was known, and isn't some
+		 * share of what may depend on it. But unless both
+		 * sides were given, its text has stood in for it, and
+		 * has to go. */
+		if (st == NULL || !len_is(st->width) ||
+		    len_has_pct(st->width) || len_has_pct(st->height) ||
+		    (!len_is(st->height) && (st->ratio == 0 ||
+		    (alt != NULL && *alt != '\0'))) || e->failed)
+			page_layout(p, d);
+	}
+}
+
+/* ---- Pictures are unpacked by other threads, so that the page goes on ---- */
+
+struct pack {
+	struct entry *e;	/* it stays for as long as it's loading */
+	struct buf data;
+	struct picture *pic;
+	struct pack *next;
+};
+
+static struct {
+	pthread_mutex_t lock;
+	struct pack *first, *last, *done;
+	int threads;
+} packs = { .lock = PTHREAD_MUTEX_INITIALIZER };
+
+static void *
+unpack(void *unused)
+{
+	struct pack *k;
+	ssize_t sent;
+
+	(void)unused;
+	pthread_mutex_lock(&packs.lock);
+	while ((k = packs.first) != NULL) {
+		packs.first = k->next;
+		pthread_mutex_unlock(&packs.lock);
+		k->pic = picture_decode((const uint8_t *)k->data.p, k->data.n);
+		buf_free(&k->data);
+		pthread_mutex_lock(&packs.lock);
+		k->next = packs.done;
+		packs.done = k;
+		sent = write(media_wake(), "", 1);
+		(void)sent;
+	}
+	packs.threads--;
+	pthread_mutex_unlock(&packs.lock);
+	return NULL;
+}
+
+/* False if it has to be done right here. */
+static bool
+unpack_add(struct entry *e, struct request *r)
+{
+	struct pack *k = xcalloc(1, sizeof(*k));
+	pthread_attr_t apart;
+	pthread_t t;
+	bool ok = true;
+
+	k->e = e;
+	k->data = r->data;
+	pthread_mutex_lock(&packs.lock);
+	if (packs.threads < 2) {
+		pthread_attr_init(&apart);
+		pthread_attr_setdetachstate(&apart, PTHREAD_CREATE_DETACHED);
+		pthread_attr_setstacksize(&apart, 8 << 20);
+		if (pthread_create(&t, &apart, unpack, NULL) == 0)
+			packs.threads++;
+		pthread_attr_destroy(&apart);
+		ok = packs.threads > 0;
+	}
+	if (ok) {
+		memset(&r->data, 0, sizeof(r->data));
+		if (packs.first == NULL)
+			packs.first = k;
+		else
+			packs.last->next = k;
+		packs.last = k;
+	}
+	pthread_mutex_unlock(&packs.lock);
+	if (!ok)
+		free(k);
+	return ok;
+}
+
 static void
 got_entry(struct entry *e, struct request *r, struct page *p)
 {
-	int k;
 	bool ok = r->error == NULL && r->status < 400;
 
-	e->loading = false;
 	if (e->what == WHAT_CSS) {
 		/* Strictly it has to be text/css; errors come as HTML. */
 		if (r->type != NULL && strstr(r->type, "html") != NULL)
@@ -1489,73 +1635,36 @@ got_entry(struct entry *e, struct request *r, struct page *p)
 		if (e->font != NULL)
 			e->size = typeface_size(e->font);
 	} else {
-		e->pic = ok && r->data.n > 0 && r->status >= 200 && r->status <
-		    300 ? picture_decode((const uint8_t *)r->data.p,
-		    r->data.n) : NULL;
+		ok = ok && r->data.n > 0 && r->status >= 200 && r->status < 300;
 		e->base = xstrdup(r->final != NULL ? r->final : r->url);
-		e->failed = e->pic == NULL;
-		if (e->pic != NULL)
-			e->size = e->pic->svg != NULL ? 10000 : (size_t)
-			    e->pic->w * (size_t)e->pic->h * 4 *
-			    (size_t)e->pic->frames;
+		if (ok && picture_slow((const uint8_t *)r->data.p, r->data.n) &&
+		    unpack_add(e, r))
+			return;
+		e->pic = ok ? picture_decode((const uint8_t *)r->data.p,
+		    r->data.n) : NULL;
 	}
-	entries_size += e->size;
-	{
-		struct node *d;
-		bool uses = false;
+	entry_came(e, p);
+}
 
-		for (k = 0; k < p->nused; k++)
-			uses = uses || p->used[k] == e;
-		if (!uses || p->doc == NULL)
-			return;
-		if (e->what == WHAT_FONT) {
-			typecase_came(p->letters, e, e->font);
-			seen_free(&p->seen);
-			seen_free(&p->seen_top);
-			page_layout(p, NULL);
-			return;
-		}
-		if (e->what == WHAT_CSS) {
-			int was = p->nslots;
+void
+page_unpacked(struct page *p)
+{
+	struct pack *k, *next, *all = NULL;
 
-			for (k = 0; k < was; k++)
-				if (p->slot[k].entry == e && p->slot[k].sheet ==
-				    NULL)
-					slot_fill(p, k, e->text, e->len,
-					    e->base);
-			if (p->world != NULL)
-				world_entry(p->world, e);
-			for (d = p->doc->root; d != NULL; d =
-			    node_next_all(d, NULL))
-				if (d->pic_other != NULL && strcmp(
-				    d->pic_other, e->url) == 0 && d->style !=
-				    NULL) {
-					svg_colors(p, d);
-					p->need_draw = true;
-				}
-			return;
-		}
-		p->need_draw = true;
-		for (d = p->doc->root; d != NULL; d = node_next_all(d, NULL)) {
-			const struct style *st = d->style;
-			const char *alt;
-
-			if (d->pic_url == NULL || strcmp(d->pic_url, e->url) !=
-			    0)
-				continue;
-			d->pic = e->pic;
-			d->pic_failed = e->failed;
-			alt = node_attr(d, "alt");
-			/* Nothing moves if its size was known, and isn't some
-			 * share of what may depend on it. But unless both
-			 * sides were given, its text has stood in for it, and
-			 * has to go. */
-			if (st == NULL || !len_is(st->width) ||
-			    len_has_pct(st->width) || len_has_pct(st->height) ||
-			    (!len_is(st->height) && (st->ratio == 0 ||
-			    (alt != NULL && *alt != '\0'))) || e->failed)
-				page_layout(p, d);
-		}
+	pthread_mutex_lock(&packs.lock);
+	k = packs.done;
+	packs.done = NULL;
+	pthread_mutex_unlock(&packs.lock);
+	for (; k != NULL; k = next) {		/* the first ones first */
+		next = k->next;
+		k->next = all;
+		all = k;
+	}
+	for (k = all; k != NULL; k = next) {
+		next = k->next;
+		k->e->pic = k->pic;
+		entry_came(k->e, p);
+		free(k);
 	}
 }
 

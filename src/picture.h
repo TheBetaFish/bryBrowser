@@ -34,6 +34,9 @@ struct picture {
 
 struct picture *picture_new(int w, int h);	/* see-through, or NULL */
 struct picture *picture_decode(const uint8_t *data, size_t n);
+/* It's made of pixels, and there are so many bytes that it can take a while:
+ * any thread can do it. */
+bool picture_slow(const uint8_t *data, size_t n);
 void picture_free(struct picture *p);
 /* A frame at another size. It belongs to the picture. The color is what an SVG
  * calls currentColor. */
