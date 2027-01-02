@@ -67,7 +67,7 @@ static struct {
 	int64_t blink, turn;
 	/* When someone last did something, and the last picture was there; how
 	 * long the page has worked since */
-	int64_t touched, pictured, worked;
+	int64_t touched, pictured, worked, busy;
 
 	struct request *want;		/* what's asked for */
 	int last;
@@ -2937,6 +2937,7 @@ sooner(int64_t a, int64_t b)
 
 enum {
 	REEL_STEP = 256,	/* so many rows more at a time */
+	REST_AFTER = 1500,	/* in ms: without anything to do */
 	COMES_EACH = 90,	/* in ms: pictures while a page comes */
 	REEL_RESTS = 500,	/* in ms: until it's tried again */
 };
@@ -3348,6 +3349,24 @@ view_warm(void)
 	font_width("a", 1, &some);
 }
 
+/* When nothing happens for a while, scripts' memory is looked through, so that
+ * this isn't due while something does. Returns how long to wait. */
+static int
+rest(int64_t now, int wait)
+{
+	struct page *p = me.p;
+	int64_t since = me.touched > me.busy ? me.touched : me.busy;
+
+	if (p->world == NULL || !me.loaded || (wait >= 0 && wait < 20) ||
+	    media_plays(p->world) || !world_rest(p->world, true))
+		return wait;
+	if (now < since + REST_AFTER)
+		return wait < 0 || wait > since + REST_AFTER - now ? (int)(
+		    since + REST_AFTER - now) : wait;
+	world_rest(p->world, false);
+	return 0;
+}
+
 void
 view_run(int fd)
 {
@@ -3401,7 +3420,10 @@ view_run(int fd)
 		}
 		if (me.to.dead)
 			_exit(0);
+		now = now_ms();
 		when = work();
+		if (now_ms() - now > 15)
+			me.busy = now_ms();
 		wire_flush(&me.to, false);
 		if (me.to.dead)
 			_exit(0);
@@ -3416,6 +3438,7 @@ view_run(int fd)
 		if (wire_waits(&me.to))
 			p[0].events |= POLLOUT;
 		js_fast_rest();
+		wait = rest(now, wait);
 		poll(p, 2, wait);
 		if (p[1].revents != 0)
 			media_heard();

@@ -93,7 +93,8 @@ struct js_shape {
 	struct js_table *t;
 	uint32_t n;			/* as many of the table are its own */
 	uint32_t nkids, kids_room;
-	struct js_shape **kids;		/* with one more property */
+	struct js_shape **kids;		/* with one more property: a list of
+					 * up to KIDS_LIST, or a hash table */
 	jsv kid_key;			/* what it has more than its parent */
 	uint32_t kid_flags;
 };
@@ -145,6 +146,13 @@ struct js_fn {
 	uint8_t bound, derived, is_class, magic;
 	uint8_t quick;			/* see enum in jsint.h */
 };
+
+/* Most keep what they see of the outside right behind them. */
+static inline struct js_box **
+js_fn_own(struct js_fn *f)
+{
+	return (struct js_box **)(void *)(f + 1);
+}
 
 struct js_wrap { OBJ_HEAD; jsv v; double t; };	/* of a primitive, a Date */
 
@@ -386,6 +394,13 @@ enum proto {
 struct js {
 	/* Memory */
 	struct heap_block *blocks[17];
+	struct cell *fresh[17], *fresh_end[17];	/* never used yet */
+	struct heap_block *empty;	/* for any size */
+	char *region, *region_end;	/* of what becomes blocks */
+	char **regions;
+	int nregions, regions_room;
+	size_t step;			/* collect after so much more */
+	size_t left;			/* so much was left the last time */
 	struct cell *free[17];
 	struct heap_block **block_set;
 	uint32_t block_set_size, nblocks;
@@ -404,6 +419,7 @@ struct js {
 	jsv letters[256];		/* strings of one unit */
 	jsv pairs[128][128];		/* names of two, or 0 */
 	struct js_shape *args_shape[2];	/* of arguments */
+	struct js_shape *result_shape;	/* of { value, done } */
 	jsv words[80];
 	jsv keep[32];			/* the last large js_bytes */
 	int keep_at;
@@ -548,6 +564,10 @@ void js_free(js *J);
 void *js_cell(js *J, enum cell_kind kind, size_t size);
 void *js_memory(js *J, void *p, size_t was, size_t size);	/* counted */
 void js_collect(js *J);
+/* Collect if it's worth it, as nothing else has to be done. True: it will be,
+ * but that's only a question. */
+bool js_rest(js *J, bool ask);
+void js_measure(void);		/* the machine, before a page is locked in */
 void js_mark(js *J, jsv v);
 void js_mark_cell(js *J, void *p);
 void js_mark_maybe(js *J, uint64_t word);	/* it may be anything */

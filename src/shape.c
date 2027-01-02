@@ -374,14 +374,13 @@ shape_stroke(const struct shape *s, struct shape *out, float width,
     bool round_caps, bool square_caps, bool round_joins)
 {
 	float r = width / 2;
-	int i, from = 0;
+	int i, from = 0, end = -1;
 
 	for (i = 0; i < s->n; i++) {
 		const struct corner *a, *b = &s->p[i], *next = NULL;
 		struct corner c[4];
 		float dx, dy, len, ex, ey;
 		bool last, first, closed;
-		int end;
 
 		if (b->up) {
 			from = i;
@@ -395,7 +394,8 @@ shape_stroke(const struct shape *s, struct shape *out, float width,
 		dx = b->x - a->x;
 		dy = b->y - a->y;
 		len = sqrtf(dx * dx + dy * dy);
-		for (end = i; end + 1 < s->n && !s->p[end + 1].up; end++)
+		for (end = end < i ? i : end; end + 1 < s->n && !s->p[end +
+		    1].up; end++)
 			;
 		closed = s->p[from].x == s->p[end].x && s->p[from].y ==
 		    s->p[end].y;
@@ -471,7 +471,7 @@ by_x(const void *a, const void *b)
 }
 
 struct edge {
-	float x0, y0, x1, y1;
+	float x0, y0, y1, lean;	/* lean: how far right for each down */
 	int way, row;		/* the first row of samples that it's in */
 };
 
@@ -479,7 +479,7 @@ struct edge {
 static float
 sample_y(int row)
 {
-	return (float)(row / ROWS) + ((float)(row % ROWS) + 0.5f) / ROWS;
+	return ((float)row + 0.5f) * (1.0f / ROWS);
 }
 
 /* In the order they begin in, going down from pixel y0: they're counted. */
@@ -542,6 +542,7 @@ shape_fill(struct image *im, const struct shape *s, bool evenodd,
 
 	for (i = 0; i <= s->n; i++) {
 		struct corner a, b;
+		float lean;
 
 		if (i == s->n || s->p[i].up) {
 			/* Back to where this part began */
@@ -558,12 +559,15 @@ shape_fill(struct image *im, const struct shape *s, bool evenodd,
 		}
 		if (a.y == b.y)
 			continue;
-		e[n] = a.y < b.y ? (struct edge){ a.x, a.y, b.x, b.y, 1, 0 } :
-		    (struct edge){ b.x, b.y, a.x, a.y, -1, 0 };
-		top = fminf(top, e[n].y0);
-		bottom = fmaxf(bottom, e[n].y1);
-		left = fminf(left, fminf(a.x, b.x));
-		right = fmaxf(right, fmaxf(a.x, b.x));
+		lean = (b.x - a.x) / (b.y - a.y);
+		e[n] = a.y < b.y ? (struct edge){ a.x, a.y, b.y, lean, 1, 0 } :
+		    (struct edge){ b.x, b.y, a.y, lean, -1, 0 };
+		top = e[n].y0 < top ? e[n].y0 : top;
+		bottom = e[n].y1 > bottom ? e[n].y1 : bottom;
+		left = a.x < left ? a.x : left;
+		left = b.x < left ? b.x : left;
+		right = a.x > right ? a.x : right;
+		right = b.x > right ? b.x : right;
 		n++;
 	}
 	if (n == 0 || bottom <= 0 || top >= (float)im->h || im->w <= 0 || right
@@ -598,8 +602,7 @@ shape_fill(struct image *im, const struct shape *s, bool evenodd,
 				if (q->y1 <= sy)
 					continue;
 				c[k].edge = active[i];
-				c[k].x = q->x0 + (q->x1 - q->x0) * (sy -
-				    q->y0) / (q->y1 - q->y0);
+				c[k].x = q->x0 + q->lean * (sy - q->y0);
 				c[k++].way = q->way;
 			}
 			/* They're nearly in the order of the row before, so
@@ -624,8 +627,10 @@ shape_fill(struct image *im, const struct shape *s, bool evenodd,
 				wind += c[i].way;
 				if (evenodd ? (i & 1) != 0 : wind == 0)
 					continue;
-				a = fmaxf(c[i].x, (float)x0);
-				b = fminf(c[i + 1].x, (float)x1);
+				a = c[i].x;
+				b = c[i + 1].x;
+				a = a > (float)x0 ? a : (float)x0;
+				b = b < (float)x1 ? b : (float)x1;
 				if (b <= a)
 					continue;
 				/* Steps up at a and down at b, added up below */
@@ -652,6 +657,16 @@ shape_fill(struct image *im, const struct shape *s, bool evenodd,
 
 				sum += cover[x];
 				v = (int)(sum * 255 * opacity / ROWS + 0.5f);
+				/* Much of it changes nothing: four at once */
+				while (x + more + 4 <= hi) {
+					uint64_t four[2];
+
+					memcpy(four, &cover[x + more],
+					    sizeof(four));
+					if ((four[0] | four[1]) != 0)
+						break;
+					more += 4;
+				}
 				while (x + more < hi && cover[x + more] == 0)
 					more++;
 				if (v > 0 && more > 1 && (f->steps == NULL ||

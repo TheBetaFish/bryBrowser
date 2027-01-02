@@ -851,6 +851,7 @@ tab_load(struct tab *t, const char *url, const char *body, size_t len,
 		r->body_type = copy_of(type);
 	}
 	r->who = t;
+	r->peeks = t->up == NULL && !starts(t->going, "view-source:");
 	t->loading = r;
 	tabs.changed = true;
 	net_ask(r);
@@ -1037,6 +1038,41 @@ file_came(struct request *q)
 	down_piece(q);
 }
 
+/* The page is still on its way, but this is what it will ask for. */
+static void
+page_needs(struct tab *t, struct request *part)
+{
+	char *at = part->data.p, *end, *base = xstrdup(part->url);
+
+	for (; at != NULL && (end = strchr(at, '\n')) != NULL; at = end + 1) {
+		struct request *r;
+		char *url;
+
+		*end = '\0';
+		url = url_join(base, at + 1);
+		if (url == NULL)
+			continue;
+		if (*at == '<') {
+			free(base);
+			base = url;
+			continue;
+		}
+		if (!starts(url, "http") || !page_allowed(part->url, url) ||
+		    ads_blocked(part->url, url) || settings.no_scripts) {
+			free(url);
+			continue;
+		}
+		r = xcalloc(1, sizeof(*r));
+		r->url = url;
+		r->referrer = xstrdup(part->url);
+		r->what = WHAT_CSS;
+		r->early = true;
+		r->newer = t->renew ? t->loading->since : 0;
+		net_ask(r);
+	}
+	free(base);
+}
+
 /* The page itself */
 static void
 tab_got(struct tab *t, struct request *r)
@@ -1066,7 +1102,7 @@ tab_got(struct tab *t, struct request *r)
 	t->at += t->step;
 	t->step = 0;
 	t->again = t->replace = false;
-	t->newer = t->renew ? now_ms() : 0;
+	t->newer = t->renew ? r->since : 0;
 	t->renew = false;
 	if (new || t->npast == 0)
 		q = past_add(t, final);
@@ -1182,7 +1218,13 @@ tabs_network(void)
 	struct wanted *w;
 
 	while ((r = net_done()) != NULL) {
-		if (r->part && r->whole != NULL)
+		if (r->part && r->early) {
+			/* The page comes after it, so that's there still. */
+			struct tab *t = r->whole->who;
+
+			if (t != NULL && t->loading == r->whole)
+				page_needs(t, r);
+		} else if (r->part && r->whole != NULL)
 			file_came(r);
 		else if (down_end(r))
 			;

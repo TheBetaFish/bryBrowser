@@ -2134,9 +2134,18 @@ jsv
 js_result(js *J, jsv v, bool done)
 {
 	struct js_obj *o = js_obj_new(J, P_OBJECT);
+	struct js_shape *s = J->result_shape;
 
+	/* They all look the same. */
+	if (s != NULL && s->proto == J->protos[P_OBJECT]) {
+		o->slot[0] = v;
+		o->slot[1] = js_bool(done);
+		o->shape = s;
+		return js_from_obj(o);
+	}
 	js_add(J, o, NAME(value), v, PW | PE | PC);
 	js_add(J, o, NAME(done), js_bool(done), PW | PE | PC);
+	J->result_shape = o->shape;
 	return js_from_obj(o);
 }
 
@@ -2242,7 +2251,11 @@ js_closure(js *J, struct js_code *code, struct js_box **up)
 {
 	enum proto p = code->async ? code->generator ? P_ASYNC_GEN_FN :
 	    P_ASYNC_FN : code->generator ? P_GEN_FN : P_FUNCTION;
-	struct js_fn *f = js_obj_make(J, OBJ_FN, sizeof(*f), J->protos[p]);
+	/* What it sees of the outside is right behind it. */
+	size_t n = up != NULL && code->nup < 400 ? sizeof(*up) *
+	    (size_t)code->nup : 0;
+	struct js_fn *f = js_obj_make(J, OBJ_FN, sizeof(*f) + n,
+	    J->protos[p]);
 
 	f->c.flags |= OBJ_CALLS | OBJ_LAZY;
 	if (!code->arrow && !code->method && !code->async && !code->generator)
@@ -2251,7 +2264,8 @@ js_closure(js *J, struct js_code *code, struct js_box **up)
 	f->data = JS_UNDEF;
 	f->name = code->name == JS_UNDEF ? NAME(empty) : code->name;
 	if (code->nup > 0 && up != NULL) {
-		f->up = xmalloc(sizeof(*up) * (size_t)code->nup);
+		f->up = n > 0 ? js_fn_own(f) : xmalloc(sizeof(*up) *
+		    (size_t)code->nup);
 		memcpy(f->up, up, sizeof(*up) * (size_t)code->nup);
 	}
 	return f;

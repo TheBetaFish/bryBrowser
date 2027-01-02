@@ -226,6 +226,32 @@ const order = [];
 	    ...[1, 2], ...new Set([3])), "2,3,9/3", "arguments");
 }
 
+{
+	/* Many kinds of objects, which are found again, also after some of them
+	 * are gone */
+	const all = [];
+
+	for (let round = 0; round < 3; round++) {
+		for (let i = 0; i < 300; i++) {
+			const o = { };
+
+			o["key" + i] = i;
+			o["key" + (i * 7 % 300)] = round;
+			o.end = i + round;
+			if (i % 3 === round)
+				all.push(o);
+		}
+		if (typeof $262 === "object")
+			$262.gc();
+	}
+	is(all.length + " " + all.every((o, i) => {
+		const n = o.end - Math.floor(i / 100);
+
+		return Object.keys(o).length === (n * 7 % 300 === n ? 2 : 3) &&
+		    o["key" + n * 7 % 300] === Math.floor(i / 100);
+	}), "300 true", "many shapes");
+}
+
 (async () => {
 	order.push(1);
 	await null;

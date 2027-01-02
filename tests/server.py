@@ -16,6 +16,7 @@ import urllib.parse
 import zlib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+EARLY = []     # what was asked for while /early was on its way
 LOG = open(sys.argv[2], 'w') if len(sys.argv) > 2 else None
 HOME = '''<!DOCTYPE html><title>Test home</title>
 <style>body{font:16px sans-serif;margin:20px}.box{border:1px solid #99a;
@@ -175,6 +176,44 @@ a.onseeked = async () => {
         elif p == '/slow':
             time.sleep(1)
             self.answer('slow works')
+        elif p in ('/early', '/early-zip'):
+            # The rest comes only once its scripts have been asked for: '&'
+            # and another one in a comment aren't to be mixed up.
+            EARLY.clear()
+            head = (b'<title>Early</title><!-- <script src="/early.js?no">'
+                    b'</script> --><base href="/early-base/"><script src='
+                    b'"early.js?a=1&amp;b=2"></script><script src=early.js?c '
+                    b'nomodule></script>' + b'<p>' * 40 + b'<link rel='
+                    b'stylesheet href="early.css">' + b' ' * 20)
+            zipped = zlib.compressobj(wbits=31) if p[-1] == 'p' else None
+            self.send_response(200)
+            self.send_header('Content-Type', 'text/html')
+            if zipped:
+                self.send_header('Content-Encoding', 'gzip')
+            self.end_headers()
+            self.close_connection = True
+
+            def more(text, last):
+                if zipped:
+                    text = zipped.compress(text) + zipped.flush(
+                        zlib.Z_FINISH if last else zlib.Z_SYNC_FLUSH)
+                self.wfile.write(text)
+                self.wfile.flush()
+            more(head, False)
+            until = time.time() + 3
+            while len(EARLY) < 2 and time.time() < until:
+                time.sleep(0.01)
+            more(b'<p>early: %s<script>document.write(" ran " + ran)'
+                 b'</script>' % ' '.join(sorted(EARLY)).encode(), True)
+        elif p.startswith('/early-base/'):
+            EARLY.append(self.path[12:])
+            if p.endswith('.js'):
+                time.sleep(0.3)
+                self.answer('var ran = (window.ran || 0) + 1 + "/%d"' %
+                            len(EARLY), 'text/javascript',
+                            Cache_Control='no-store')
+            else:
+                self.answer('p{color:red}', 'text/css')
         elif p == '/late':
             self.answer('<title>Late</title><style>body{margin:0}img{display:'
                         'block;width:100px;height:auto}</style>'

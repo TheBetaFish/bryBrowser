@@ -468,26 +468,47 @@ soften(uint32_t *px, int w, int h, float by)
 	free(row);
 }
 
-/* A color between four: a and b, and below them d and e. u and v are how far it
- * is from a, of 256. All four parts of the color are worked out at once. */
-static inline uint32_t
-between(uint32_t a, uint32_t b, uint32_t d, uint32_t e, unsigned u, unsigned v)
-{
-	const uint64_t odd = 0x00ff00ff00ff00ff;
-	uint64_t up, low, x, y;
+/* A row of a picture, made as wide as it's drawn: 256 times each part of its
+ * colors, so nothing is lost before the rows above and below are mixed */
+struct column {
+	int at[8];		/* where to look */
+	unsigned part;		/* of the second one, of 256 */
+	float cover;
+};
 
-#define APART(c) (((uint64_t)(c) | (uint64_t)(c) << 24) & odd)
-	up = APART(a) * (256 - u) + APART(b) * u;
-	low = APART(d) * (256 - u) + APART(e) * u;
-#undef APART
-	/* Now 16 bits for each: two at a time, so that there's room for 24 */
-	x = (up & 0x0000ffff0000ffff) * (256 - v) + (low & 0x0000ffff0000ffff) *
-	    v + 0x0000800000008000;
-	y = (up >> 16 & 0x0000ffff0000ffff) * (256 - v) + (low >> 16 &
-	    0x0000ffff0000ffff) * v + 0x0000800000008000;
-	x = x >> 16 & 0x000000ff000000ff;
-	y = y >> 16 & 0x000000ff000000ff;
-	return (uint32_t)(x | y << 16 | x >> 24 | y >> 8);
+/* The four parts of a color, 16 bits for each */
+static inline uint64_t
+apart(uint32_t c)
+{
+	uint64_t x = ((uint64_t)c | (uint64_t)c << 16) & 0x0000ffff0000ffff;
+
+	return (x | x << 8) & 0x00ff00ff00ff00ff;
+}
+
+static void
+widen(uint16_t *out, const uint32_t *line, const struct column *col, int n)
+{
+	int i;
+
+	for (i = 0; i < n; i++, out += 4) {
+		uint64_t both = apart(line[col[i].at[0]]) * (256 - col[i].part)
+		    + apart(line[col[i].at[1]]) * col[i].part;
+
+		memcpy(out, &both, sizeof(both));
+	}
+}
+
+/* The colors between two such rows, v of 256 of the way down */
+__attribute__((optimize("O3"))) static void
+rows_mix(uint32_t *restrict out, const uint16_t *restrict up,
+    const uint16_t *restrict low, unsigned v, int n)
+{
+	uint8_t *restrict to = (uint8_t *)out;
+	int i;
+
+	for (i = 0; i < n * 4; i++)
+		to[i] = (uint8_t)((up[i] * (256 - v) + low[i] * v + 0x8000) >>
+		    16);
 }
 
 /* A whole picture that isn't turned nor anything else: most are like that, and
@@ -498,13 +519,10 @@ put_upright(struct canvas *c, const struct shape *in, const struct paint *p,
 {
 	const struct state *s = now(c);
 	float x0, y0, x1, y1, step;
-	int n = in->n, i, k, x, y, ax, ay, bx, by, many;
-	struct column {
-		int at[8];		/* where to look */
-		unsigned part;		/* of the second one, of 256 */
-		float cover;
-	} *col, row = { .part = 0 };
+	int n = in->n, i, k, x, y, ax, ay, bx, by, many, made[2] = { -1, -1 };
+	struct column *col, row = { .part = 0 };
 	uint32_t *got;
+	uint16_t *wide[2] = { NULL, NULL };	/* of the rows made[] */
 	bool as_is = true;	/* pixel by pixel */
 
 	if (n == 5 && in->p[4].x == in->p[0].x && in->p[4].y == in->p[0].y)
@@ -566,7 +584,30 @@ put_upright(struct canvas *c, const struct shape *in, const struct paint *p,
 			line[k] = p->px + (size_t)row.at[k] * (size_t)p->w;
 		if (as_is && row.part == 0)
 			from = line[0] + col[0].at[0];
-		for (x = from == got ? ax : bx; x < bx; x++) {
+		if (from == got && many <= 1 && p->smooth) {
+			if (wide[0] == NULL) {
+				wide[0] = xmalloc(sizeof(**wide) * 8 *
+				    (size_t)(bx - ax));
+				wide[1] = wide[0] + (size_t)(bx - ax) * 4;
+			}
+			/* Going down, the lower one is the next one's upper. */
+			if (made[1] == row.at[0]) {
+				uint16_t *w = wide[0];
+
+				wide[0] = wide[1];
+				wide[1] = w;
+				made[1] = made[0];
+				made[0] = row.at[0];
+			}
+			for (k = 0; k < 2; k++)
+				if (made[k] != row.at[k]) {
+					widen(wide[k], line[k], col, bx - ax);
+					made[k] = row.at[k];
+				}
+			rows_mix(got, wide[0], wide[1], row.part, bx - ax);
+		}
+		for (x = from == got && (many > 1 || !p->smooth) ? ax : bx; x <
+		    bx; x++) {
 			const struct column *l = &col[x - ax];
 			uint32_t q;
 
@@ -587,19 +628,8 @@ put_upright(struct canvas *c, const struct shape *in, const struct paint *p,
 					    | ((rb >> 16) + all / 2) / all << 16
 					    | ((ag >> 16) + all / 2) / all <<
 					    24;
-			} else if (l->part == 0 && row.part == 0)
+			} else
 				q = line[0][l->at[0]];
-			else {
-				uint32_t a = line[0][l->at[0]], b = line[0][
-				    l->at[1]], d = line[1][l->at[0]], e =
-				    line[1][l->at[1]];
-
-				if (a == b && a == d && a == e)
-					q = a;
-				else
-					q = between(a, b, d, e, l->part,
-					    row.part);
-			}
 			got[x - ax] = q;
 		}
 		/* All between the first and the last are covered the same. */
@@ -620,6 +650,7 @@ put_upright(struct canvas *c, const struct shape *in, const struct paint *p,
 		}
 	}
 #undef LOOK
+	free(wide[0] < wide[1] ? wide[0] : wide[1]);
 	free(col);
 	free(got);
 	return true;
@@ -679,10 +710,12 @@ put(struct canvas *c, const struct shape *in, bool evenodd,
 		l = *mask;
 	else {
 		for (i = 0; i < in->n; i++) {
-			x0 = fminf(x0, in->p[i].x);
-			y0 = fminf(y0, in->p[i].y);
-			x1 = fmaxf(x1, in->p[i].x);
-			y1 = fmaxf(y1, in->p[i].y);
+			const struct corner *a = &in->p[i];
+
+			x0 = a->x < x0 ? a->x : x0;
+			y0 = a->y < y0 ? a->y : y0;
+			x1 = a->x > x1 ? a->x : x1;
+			y1 = a->y > y1 ? a->y : y1;
 		}
 		/* A shadow can fall into it from outside. */
 		more = 1 + (shadow ? s->v[N_BLUR] * 2 + fmaxf(fabsf(

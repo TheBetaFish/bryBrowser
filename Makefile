@@ -19,7 +19,7 @@ MEDIA	= src/box.o src/webm.o src/mp4.o src/sound.o src/wave.o src/flac.o \
 	  src/film.o src/av1.o src/av1read.o src/av1move.o \
 	  src/av1make.o src/av1tx.o src/av1after.o src/av1grain.o src/crew.o src/vp8.o src/vp9.o src/vp9pix.o src/player.o src/tone.o \
 	  src/spectrum.o src/graph.o src/sounds.o src/soundfile.o src/speaker.o
-OBJS	= src/base.o src/url.o src/inflate.o src/net.o src/shelf.o src/h2.o src/h3.o src/quic.o src/qpack.o src/lane.o src/sock.o \
+OBJS	= src/base.o src/url.o src/inflate.o src/ahead.o src/net.o src/shelf.o src/h2.o src/h3.o src/quic.o src/qpack.o src/lane.o src/sock.o \
 	  src/tls.o src/cert.o \
 	  src/hash.o src/cipher.o src/public.o src/picture.o src/jpeg.o \
 	  src/webp.o src/avif.o src/bmp.o src/shape.o src/blend.o src/svg.o src/effect.o src/brotli.o src/typeface.o src/cff.o src/letters.o src/html.o src/css.o src/style.o src/boxes.o \

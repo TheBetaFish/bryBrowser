@@ -32,6 +32,7 @@ void
 world_warm(void)
 {
 	js_date_ready();
+	js_measure();
 }
 
 void
@@ -753,6 +754,12 @@ world_asks(const struct world *w)
 	while (k != NULL && k->flows)	/* That one may never end. */
 		k = k->next;
 	return !w->dead && k != NULL;
+}
+
+bool
+world_rest(struct world *w, bool ask)
+{
+	return !w->dead && js_rest(w->J, ask);
 }
 
 const char *

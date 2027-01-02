@@ -43,6 +43,9 @@ struct request {
 	bool inside;		/* it's for a frame: heads are wanted */
 	bool live;		/* the connection stays: through a proxy, too */
 	bool flow;		/* it's wanted as it comes: see part */
+	bool peeks;		/* what the page needs is told while it comes:
+				 * see part, and ahead.h */
+	bool early;		/* asked for before the page does */
 	void *who;		/* for the one who asked */
 	int what;
 	int id;
@@ -70,7 +73,8 @@ struct request {
 	char *etag, *changed;	/* to ask later if it's still the same */
 	/* Not the request itself, but a piece of what came for it: the first one
 	 * has all of the above, and others only data. What came last is in the
-	 * request then. */
+	 * request then. Or, for a page that's read ahead: lines about what it
+	 * needs. */
 	bool part;
 	struct request *whole;	/* of a piece of a file to save */
 	/* What the one who asked didn't use yet. If it's too much, the rest
@@ -83,6 +87,8 @@ struct request {
 	struct shelved *old;	/* it's there, but may have changed */
 	_Atomic bool stop;
 	struct request *next;
+	struct request *joined;	/* others that want the same */
+	struct request *mate;	/* the next one of those, or that's on its way */
 };
 
 void net_start(void);

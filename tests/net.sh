@@ -32,6 +32,9 @@ try /refresh "After a redirect"
 try /until-close "ended by closing"
 try /cut "only a part"
 try /slow "slow works"
+# What a page needs is asked for while the rest of it is on its way, and once.
+try /early "early: early.css early.js?a=1&b=2 ran 1/2"
+try /early-zip "early: early.css early.js?a=1&b=2 ran 1/2"
 try /sneaky "sneaky"
 try /nothing "Nothing here"
 # Fonts of other sites have to be meant for everyone.

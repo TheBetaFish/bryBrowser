@@ -21,6 +21,7 @@
 #include "cookies.h"
 #include "h2.h"
 #include "h3.h"
+#include "ahead.h"
 #include "netint.h"
 #include "hands.h"
 #include "page.h"
@@ -36,6 +37,7 @@ enum {
 	WAIT_NEW = 300,
 	WAIT_READ = 30000,
 	WAIT_FLOW = 300000,	/* for somebody who thinks before he answers */
+	PEEK_MOST = 16 * 1024,
 	FLOW_MOST = 256 * 1024,		/* at once */
 	AHEAD_MOST = 4 * 1024 * 1024,
 	IDLE_MOST = 16,		/* connections kept for later */
@@ -341,7 +343,37 @@ struct flow {
 	struct buf out;			/* what it made, for what comes */
 	bool begun;
 	bool pieces;			/* of a file to save */
+	struct ahead ahead;		/* of a page */
+	size_t seen;			/* so much of it */
+	bool bad;
 };
+
+/* Look at what came of a page already. */
+static void
+flow_peek(struct request *r)
+{
+	struct flow *f = r->now;
+	struct buf found = { 0 };
+	struct request *q;
+
+	if (f->z != NULL && !f->bad)
+		f->bad = !gunzip_more(f->z, r->data.p + f->seen, r->data.n -
+		    f->seen, &f->out, BODY_MOST);
+	f->seen = r->data.n;
+	if (f->z != NULL)
+		ahead_look(&f->ahead, f->out.p, f->out.n, &found);
+	else
+		ahead_look(&f->ahead, r->data.p, r->data.n, &found);
+	if (found.n == 0)
+		return;
+	q = xcalloc(1, sizeof(*q));
+	q->part = q->early = true;
+	q->whole = r;
+	q->what = r->what;
+	q->url = xstrdup(f->url);
+	q->data = found;
+	hand_over(q);
+}
 
 /* What there is now, as it's meant */
 static bool
@@ -376,6 +408,12 @@ flow_on(struct conn *c, struct request *r)
 	int64_t since = now_ms();
 	bool ok;
 
+	if (f != NULL && r->peeks) {
+		if (r->data.n > f->seen && (r->data.n - f->seen >= PEEK_MOST ||
+		    !(conn_more(c) || poll(&p, 1, 0) > 0)))
+			flow_peek(r);
+		return true;
+	}
 	if (f == NULL || (r->data.n < FLOW_MOST && (conn_more(c) || poll(&p, 1,
 	    0) > 0)) || (r->data.n == 0 && f->begun))
 		return true;
@@ -1040,6 +1078,11 @@ ask_once(struct request *r, const char *url, bool post, bool fresh,
 		flow.z = packed != NULL ? gunzip_new() : NULL;
 		flow.pieces = pieces;
 		r->now = &flow;
+	} else if (r->peeks && ok && r->status == 200 && !r->save && r->type !=
+	    NULL && starts(r->type, "text/html") && (packed == NULL ||
+	    same(packed, "gzip"))) {
+		flow.z = packed != NULL ? gunzip_new() : NULL;
+		r->now = &flow;
 	}
 	if (chunked) {
 		for (;;) {
@@ -1094,6 +1137,14 @@ ask_once(struct request *r, const char *url, bool post, bool fresh,
 		ok = flow_take(r, &rest);
 		buf_free(&r->data);
 		r->data = rest;
+	} else if (flow.seen > 0 && flow.z != NULL) {
+		/* Much of it is unpacked already. */
+		ok = (!flow.bad && gunzip_more(flow.z, r->data.p + flow.seen,
+		    r->data.n - flow.seen, &flow.out, BODY_MOST)) ||
+		    flow.out.n > 0;
+		buf_free(&r->data);
+		r->data = flow.out;
+		memset(&flow.out, 0, sizeof(flow.out));
 	} else
 		ok = packed == NULL || unpack(r, packed);
 	if (!ok) {
@@ -1484,6 +1535,7 @@ struct again {
 	int64_t until, when, came;
 	int status;
 	bool secure;
+	bool once;		/* only for the page that it came early for */
 };
 
 enum { KEPT_MOST = 96 << 20, KEPT_ONE = 12 << 20 };
@@ -1546,8 +1598,9 @@ kept_add(const struct request *r)
 {
 	struct again *k, **at, **old;
 
-	if (r->key == NULL || r->turn != shelf_turn() || r->status != 200 || r->error != NULL || r->stop ||
-	    r->keeps <= 0 || r->data.n > KEPT_ONE || r->data.n == 0)
+	if (r->key == NULL || r->turn != shelf_turn() || r->status != 200 ||
+	    r->error != NULL || r->stop || (r->keeps <= 0 && !r->early) ||
+	    r->data.n > KEPT_ONE || r->data.n == 0)
 		return;
 	if ((at = kept_find(r->key)) != NULL) {
 		k = *at;
@@ -1564,7 +1617,9 @@ kept_add(const struct request *r)
 	k->status = r->status;
 	k->secure = r->secure;
 	k->when = k->came = now_ms();
-	k->until = k->when + (r->keeps < 1000000 ? r->keeps : 1000000) * 1000;
+	k->once = r->keeps <= 0;
+	k->until = k->when + (k->once ? 30 : r->keeps < 1000000 ? r->keeps :
+	    1000000) * 1000;
 	k->next = kept;
 	kept = k;
 	kept_size += k->data.n;
@@ -1596,6 +1651,19 @@ net_forget(const char *host)
 	h3_forget(host);
 }
 
+static void
+kept_use(const struct again *k, struct request *r)
+{
+	r->final = text_or(k->final);
+	r->type = text_or(k->type);
+	r->charset = text_or(k->charset);
+	r->heads = text_or(k->heads);
+	buf_add(&r->data, k->data.p, k->data.n);
+	r->status = k->status;
+	r->secure = k->secure;
+	r->keeps = 0;
+}
+
 static bool
 kept_get(struct request *r)
 {
@@ -1610,15 +1678,62 @@ kept_get(struct request *r)
 		return false;
 	}
 	k->when = now_ms();
-	r->final = text_or(k->final);
-	r->type = text_or(k->type);
-	r->charset = text_or(k->charset);
-	r->heads = text_or(k->heads);
-	buf_add(&r->data, k->data.p, k->data.n);
-	r->status = k->status;
-	r->secure = k->secure;
-	r->keeps = 0;
+	kept_use(k, r);
+	if (k->once && !r->early) {
+		*at = k->next;
+		kept_free(k);
+	}
 	return true;
+}
+
+/* ---- Those that are on their way ----
+ * Two that want the same get it at once. Only the main thread looks at these. */
+
+static struct request *asked;
+
+static bool
+join(struct request *r)
+{
+	struct request *q;
+
+	for (q = asked; q != NULL; q = q->mate)
+		if (!q->stop && q->since >= r->newer && strcmp(q->key, r->key)
+		    == 0) {
+			r->mate = q->joined;
+			q->joined = r;
+			return true;
+		}
+	r->mate = asked;
+	asked = r;
+	return false;
+}
+
+/* It came, so the others have it, too. */
+static void
+joined_give(struct request *r)
+{
+	struct request **at, *q;
+
+	for (at = &asked; *at != r; at = &(*at)->mate)
+		if (*at == NULL)
+			return;
+	*at = r->mate;
+	while ((q = r->joined) != NULL) {
+		r->joined = q->mate;
+		q->mate = NULL;
+		if (r->status != 0 && r->error == NULL && !r->stop) {
+			kept_use(&(struct again){ .final = r->final, .type =
+			    r->type, .charset = r->charset, .heads = r->heads,
+			    .data = r->data, .status = r->status, .secure =
+			    r->secure }, q);
+			hand_over(q);
+		} else if (r->stop || r->early || r->error == NULL)
+			net_ask(q);
+		else {
+			q->error = xstrdup(r->error);
+			hand_over(q);
+		}
+	}
 }
 
 void
@@ -1641,6 +1756,8 @@ net_ask(struct request *r)
 		hand_over(r);
 		return;
 	}
+	if (r->key != NULL && join(r))
+		return;
 	pthread_mutex_lock(&lock);
 	*todo_end = r;
 	todo_end = &r->next;
@@ -1670,15 +1787,18 @@ net_done(void)
 			done_end = &done;
 	}
 	pthread_mutex_unlock(&lock);
-	if (r != NULL)
+	if (r != NULL && !r->part && r->key != NULL) {
 		kept_add(r);
+		joined_give(r);
+	}
 	return r;
 }
 
 void
 net_stop(struct request *r)
 {
-	r->stop = true;
+	/* Others may still want it. */
+	r->stop = r->joined == NULL;
 }
 
 void

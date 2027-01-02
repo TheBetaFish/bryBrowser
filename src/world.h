@@ -19,6 +19,8 @@ int64_t world_when(const struct world *w);	/* what's due next, or 0 */
 bool world_loading(const struct world *w);	/* scripts are to come */
 bool world_asks(const struct world *w);		/* fetch() has begun */
 /* Why the scripts were stopped, or NULL */
+/* Tidy up, as there's time; or ask if that's worth it. */
+bool world_rest(struct world *w, bool ask);
 const char *world_dead(const struct world *w);
 
 /* Something happens to an element, or with NULL to the window. False if a

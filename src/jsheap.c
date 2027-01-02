@@ -4,7 +4,9 @@
  * similar objects share. */
 #include <errno.h>
 #include <stdlib.h>
+#include <sys/mman.h>
 #include <sys/resource.h>
+#include <unistd.h>
 
 #include "jsint.h"
 
@@ -14,11 +16,14 @@
 
 /* Blocks of cells of the same size. They're aligned to their size, so a pointer
  * tells which block it's in. */
-enum { BLOCK = 1 << 16 };
+enum { BLOCK = 1 << 16, REGION = 1 << 21 };
+
+/* More than that of a shape's with one more property are in a hash table. */
+enum { KIDS_LIST = 8, KIDS_MOST = 1 << 14 };
 
 struct heap_block {
 	struct heap_block *next;
-	uint32_t size, count, which;
+	uint32_t size, count, which;	/* count: 0 while it's empty */
 	char pad[12];
 };
 
@@ -70,27 +75,59 @@ block_cell(struct heap_block *b, uint32_t i)
 	return (struct cell *)((char *)(b + 1) + (size_t)i * b->size);
 }
 
+/* Blocks come from the system in large parts. After the first few, those are
+ * asked for as large pages, which cost much less to come by. */
+static void
+region_add(js *J)
+{
+	char *p = mmap(NULL, REGION * 2, PROT_READ | PROT_WRITE, MAP_PRIVATE |
+	    MAP_ANON, -1, 0), *from;
+
+	if (p == MAP_FAILED)
+		js_out_of_memory(J);
+	from = (char *)(((uintptr_t)p + REGION - 1) & ~(uintptr_t)(REGION - 1));
+	if (from > p)
+		munmap(p, (size_t)(from - p));
+	if (from + REGION < p + REGION * 2)
+		munmap(from + REGION, (size_t)(p + REGION * 2 - from -
+		    REGION));
+#ifdef MADV_HUGEPAGE
+	if (J->nregions >= 4)
+		madvise(from, REGION, MADV_HUGEPAGE);
+#endif
+	if (J->nregions == J->regions_room) {
+		J->regions_room = J->regions_room * 2 + 16;
+		J->regions = xrealloc(J->regions, sizeof(*J->regions) *
+		    (size_t)J->regions_room);
+	}
+	J->regions[J->nregions++] = from;
+	J->region = from;
+	J->region_end = from + REGION;
+}
+
 static void
 block_add(js *J, int which)
 {
 	struct heap_block *b;
-	uint32_t i;
 
-	if (posix_memalign((void **)&b, BLOCK, BLOCK) != 0)
-		js_out_of_memory(J);
-	memset(b, 0, BLOCK);
+	if (J->empty != NULL) {
+		b = J->empty;
+		J->empty = b->next;
+		memset(b, 0, BLOCK);
+	} else {
+		if (J->region == J->region_end)
+			region_add(J);
+		b = (struct heap_block *)(void *)J->region;
+		J->region += BLOCK;
+		block_note(J, b);
+	}
 	b->size = sizes[which];
 	b->which = (uint32_t)which;
 	b->count = (uint32_t)((BLOCK - sizeof(*b)) / b->size);
 	b->next = J->blocks[which];
 	J->blocks[which] = b;
-	block_note(J, b);
-	for (i = b->count; i-- > 0;) {
-		struct cell *c = block_cell(b, i);
-
-		*(struct cell **)(void *)(c + 1) = J->free[which];
-		J->free[which] = c;
-	}
+	J->fresh[which] = block_cell(b, 0);
+	J->fresh_end[which] = block_cell(b, b->count);
 }
 
 void *
@@ -111,13 +148,19 @@ js_cell(js *J, enum cell_kind kind, size_t size)
 	for (i = size <= 128 ? (int)((size + 15) / 16) - 1 : 8;
 	    sizes[i] < size; i++)
 		;
-	if (J->free[i] == NULL)
-		block_add(J, i);
 	c = J->free[i];
-	J->free[i] = *(struct cell **)(void *)(c + 1);
-	/* They're all made of 16 bytes at a time. */
-	for (p = (uint64_t *)(void *)c, n = sizes[i]; n > 0; n -= 16, p += 2)
-		p[0] = p[1] = 0;
+	if (c != NULL) {
+		J->free[i] = *(struct cell **)(void *)(c + 1);
+		/* They're all made of 16 bytes at a time. */
+		for (p = (uint64_t *)(void *)c, n = sizes[i]; n > 0; n -= 16,
+		    p += 2)
+			p[0] = p[1] = 0;
+	} else {
+		if (J->fresh[i] == J->fresh_end[i])
+			block_add(J, i);
+		c = J->fresh[i];
+		J->fresh[i] = (struct cell *)(void *)((char *)c + sizes[i]);
+	}
 	c->kind = (uint8_t)kind;
 	J->used += sizes[i];
 	return c;
@@ -181,7 +224,7 @@ js_mark_maybe(js *J, uint64_t word)
 	uintptr_t at;
 
 	if ((word >> 48 != 0 && word >> 48 <= JT_WORD) || p < 65536 ||
-	    (b = block_find(J, p)) == NULL)
+	    (b = block_find(J, p)) == NULL || b->count == 0)
 		return;
 	at = p - (uintptr_t)(b + 1);
 	if (p < (uintptr_t)(b + 1) || at / b->size >= b->count)
@@ -482,7 +525,8 @@ cell_drop(js *J, struct cell *c)
 		case OBJ_FN: {
 			struct js_fn *f = (struct js_fn *)o;
 
-			free(f->up);
+			if (f->up != js_fn_own(f))
+				free(f->up);
 			break;
 		}
 		case OBJ_MAP: case OBJ_SET: case OBJ_WEAKMAP: case OBJ_WEAKSET:
@@ -533,6 +577,41 @@ cell_drop(js *J, struct cell *c)
 	}
 }
 
+static uint32_t
+hash_key(jsv key)
+{
+	uint64_t h = key * 0x9e3779b97f4a7c15u;
+
+	return (uint32_t)(h >> 32) ^ (uint32_t)(h >> 47);
+}
+
+/* Put it into the hash table, where there's room. */
+static void
+kid_put(struct js_shape *s, struct js_shape *k)
+{
+	uint32_t i = hash_key(k->kid_key) & (s->kids_room - 1);
+
+	while (s->kids[i] != NULL)
+		i = (i + 1) & (s->kids_room - 1);
+	s->kids[i] = k;
+	s->nkids++;
+}
+
+/* Those that nobody uses any more aren't there much longer. */
+static void
+kids_sweep(struct js_shape *s)
+{
+	struct js_shape **old = s->kids;
+	uint32_t i, room = s->kids_room;
+
+	s->kids = xcalloc(room, sizeof(*old));
+	s->nkids = 0;
+	for (i = 0; i < room; i++)
+		if (old[i] != NULL && old[i]->c.mark)
+			kid_put(s, old[i]);
+	free(old);
+}
+
 static void
 sweep(js *J)
 {
@@ -549,6 +628,10 @@ sweep(js *J)
 
 			if (s->c.kind != CELL_SHAPE || !s->c.mark)
 				continue;
+			if (s->kids_room > KIDS_LIST) {
+				kids_sweep(s);
+				continue;
+			}
 			for (m = 0; m < s->nkids; m++)
 				if (s->kids[m]->c.mark)
 					s->kids[n++] = s->kids[m];
@@ -561,15 +644,19 @@ sweep(js *J)
 		    !J->atoms[i]->c.mark)
 			J->atoms[i] = (struct js_str *)1;
 	for (k = 0; k < COUNT(sizes); k++) {
-		struct heap_block *b;
+		struct heap_block *b, **at = &J->blocks[k];
 
-		J->free[k] = NULL;
-		for (b = J->blocks[k]; b != NULL; b = b->next)
+		J->free[k] = J->fresh[k] = J->fresh_end[k] = NULL;
+		while ((b = *at) != NULL) {
+			struct cell *was = J->free[k];
+			bool any = false;
+
 			for (i = b->count; i-- > 0;) {
 				struct cell *c = block_cell(b, i);
 
 				if (c->mark) {
 					c->mark = 0;
+					any = true;
 					continue;
 				}
 				if (c->kind != CELL_FREE) {
@@ -580,6 +667,17 @@ sweep(js *J)
 				*(struct cell **)(void *)(c + 1) = J->free[k];
 				J->free[k] = c;
 			}
+			if (any) {
+				at = &b->next;
+				continue;
+			}
+			/* Others can have this one. */
+			J->free[k] = was;
+			*at = b->next;
+			b->count = 0;
+			b->next = J->empty;
+			J->empty = b;
+		}
 	}
 }
 
@@ -637,6 +735,7 @@ js_collect(js *J)
 	js_mark(J, J->error);
 	js_mark_cell(J, J->args_shape[0]);
 	js_mark_cell(J, J->args_shape[1]);
+	js_mark_cell(J, J->result_shape);
 	js_mark(J, J->target);
 	js_mark_cell(J, J->callee);
 	if (J->wasm_mark != NULL)
@@ -663,12 +762,40 @@ js_collect(js *J)
 	mark_weak(J);
 	sweep(J);
 	memset(J->ways, 0, sizeof(J->ways));
-	J->limit = J->used * 2 + ((size_t)128 << 20);
+	J->left = J->used;
+	J->limit = J->used * 2 + J->step;
 	if (J->limit > J->most)
 		J->limit = J->used + (J->most - J->used) / 2;
 	J->collecting = false;
 	if (J->used > J->most)
 		js_out_of_memory(J);
+}
+
+/* There's time now: nobody waits for anything. */
+bool
+js_rest(js *J, bool ask)
+{
+	struct heap_block *b;
+
+	if (J->used < J->left + J->left / 2 + ((size_t)48 << 20))
+		return false;
+	if (ask)
+		return true;
+	js_collect(J);
+	/* The system can have what isn't needed, but for the beginning. */
+	for (b = J->empty; b != NULL; b = b->next)
+		madvise((char *)b + 4096 * 4, BLOCK - 4096 * 4, MADV_DONTNEED);
+	return true;
+}
+
+static size_t memory;		/* that the machine has */
+
+void
+js_measure(void)
+{
+	long pages = sysconf(_SC_PHYS_PAGES), size = sysconf(_SC_PAGESIZE);
+
+	memory = pages > 0 && size > 0 ? (size_t)pages * (size_t)size : 0;
 }
 
 /* ---- Text ---- */
@@ -1162,14 +1289,6 @@ js_symbol(js *J, jsv text, bool private)
 
 /* ---- Shapes ---- */
 
-static uint32_t
-hash_key(jsv key)
-{
-	uint64_t h = key * 0x9e3779b97f4a7c15u;
-
-	return (uint32_t)(h >> 32) ^ (uint32_t)(h >> 47);
-}
-
 static void
 table_hash(js *J, struct js_table *t, uint32_t size)
 {
@@ -1274,16 +1393,63 @@ js_shape_of(js *J, struct js_obj *proto)
 }
 
 static struct js_shape *
+kid_find(const struct js_shape *s, jsv key, uint32_t flags)
+{
+	struct js_shape *k;
+	uint32_t i;
+
+	if (s->kids_room <= KIDS_LIST) {
+		for (i = 0; i < s->nkids; i++)
+			if (s->kids[i]->kid_key == key && s->kids[i]->
+			    kid_flags == flags)
+				return s->kids[i];
+		return NULL;
+	}
+	for (i = hash_key(key); (k = s->kids[i & (s->kids_room - 1)]) != NULL;
+	    i++)
+		if (k->kid_key == key && k->kid_flags == flags)
+			return k;
+	return NULL;
+}
+
+static void
+kid_add(js *J, struct js_shape *s, struct js_shape *k)
+{
+	struct js_shape **old = s->kids;
+	uint32_t i, was = s->kids_room, n = s->nkids;
+
+	if (n >= KIDS_MOST)
+		return;
+	if (was <= KIDS_LIST && n < KIDS_LIST) {
+		if (n == was) {
+			s->kids_room = was > 0 ? was * 2 : 1;
+			s->kids = js_memory(J, old, was * sizeof(*old),
+			    s->kids_room * sizeof(*old));
+		}
+		s->kids[s->nkids++] = k;
+		return;
+	}
+	if (was <= KIDS_LIST || n * 2 >= was) {
+		s->kids_room = was <= KIDS_LIST ? KIDS_LIST * 4 : was * 2;
+		s->kids = js_memory(J, NULL, 0, s->kids_room * sizeof(*old));
+		memset(s->kids, 0, s->kids_room * sizeof(*old));
+		s->nkids = 0;
+		for (i = 0; i < was; i++)
+			if (old[i] != NULL)
+				kid_put(s, old[i]);
+		js_memory(J, old, was * sizeof(*old), 0);
+	}
+	kid_put(s, k);
+}
+
+static struct js_shape *
 shape_with(js *J, struct js_shape *s, jsv key, uint32_t flags)
 {
 	struct js_shape *k;
 	struct js_table *t;
-	uint32_t i;
 
-	for (i = 0; i < s->nkids; i++)
-		if (s->kids[i]->kid_key == key && s->kids[i]->kid_flags ==
-		    flags)
-			return s->kids[i];
+	if ((k = kid_find(s, key, flags)) != NULL)
+		return k;
 	t = s->t->n == s->n ? s->t : table_copy(J, s->t, s->n);
 	k = js_cell(J, CELL_SHAPE, sizeof(*k));
 	k->proto = s->proto;
@@ -1292,17 +1458,7 @@ shape_with(js *J, struct js_shape *s, jsv key, uint32_t flags)
 	k->kid_key = key;
 	k->kid_flags = flags;
 	table_add(J, t, key, flags);
-	if (s->nkids < 64) {
-		if (s->nkids == s->kids_room) {
-			uint32_t room = s->kids_room > 0 ? s->kids_room * 2 :
-			    1;
-
-			s->kids = js_memory(J, s->kids, s->kids_room *
-			    sizeof(*s->kids), room * sizeof(*s->kids));
-			s->kids_room = room;
-		}
-		s->kids[s->nkids++] = k;
-	}
+	kid_add(J, s, k);
 	return k;
 }
 
@@ -1390,21 +1546,18 @@ js_add(js *J, struct js_obj *o, jsv key, jsv v, uint32_t flags)
 void
 js_have(js *J, struct js_obj *o, jsv key, jsv v)
 {
-	struct js_shape *s = o->shape;
-	uint32_t i;
+	struct js_shape *s = o->shape, *k;
 
 	if (js_class(o) != OBJ_PLAIN || (o->c.flags & (OBJ_FIXED | OBJ_ODD))) {
 		js_def(J, o, key, v, PW | PE | PC);
 		return;
 	}
-	if (!s->c.more && s->n < slots_room(o) && !(o->c.flags & OBJ_IS_PROTO))
-		for (i = 0; i < s->nkids && i < 8; i++)
-			if (s->kids[i]->kid_key == key && s->kids[i]->
-			    kid_flags == (PW | PE | PC)) {
-				o->slot[s->n] = v;
-				o->shape = s->kids[i];
-				return;
-			}
+	if (!s->c.more && s->n < slots_room(o) && !(o->c.flags &
+	    OBJ_IS_PROTO) && (k = kid_find(s, key, PW | PE | PC)) != NULL) {
+		o->slot[s->n] = v;
+		o->shape = k;
+		return;
+	}
 	if (js_find(J, o, key) < 0)
 		js_add(J, o, key, v, PW | PE | PC);
 	else
@@ -1597,7 +1750,11 @@ js_new_at(const void *base, size_t most)
 		J->c_most = limit.rlim_cur;
 	J->c_most -= J->c_most / 4;
 	J->most = most;
-	J->limit = (size_t)128 << 20;
+	/* To collect takes long, and a page that loads needs more and more. */
+	J->step = memory / 48;
+	J->step = J->step < (size_t)128 << 20 ? (size_t)128 << 20 : J->step >
+	    (size_t)512 << 20 ? (size_t)512 << 20 : J->step;
+	J->limit = J->step;
 	J->registry = J->regexps = J->regexp_ctor = J->error = J->target = JS_UNDEF;
 	J->eval_fn = J->direct_fn = J->eval_out = JS_UNDEF;
 	J->throw_type_error = J->array_values = J->promise_ctor =
@@ -1653,7 +1810,7 @@ js_free(js *J)
 		return;
 	J->collecting = true;
 	for (k = 0; k < COUNT(sizes); k++) {
-		struct heap_block *b, *next;
+		struct heap_block *b;
 
 		for (b = J->blocks[k]; b != NULL; b = b->next) {
 			uint32_t i;
@@ -1662,16 +1819,10 @@ js_free(js *J)
 				if (block_cell(b, i)->kind != CELL_FREE)
 					cell_drop(J, block_cell(b, i));
 		}
-		(void)next;
 	}
-	for (k = 0; k < COUNT(sizes); k++) {
-		struct heap_block *b, *next;
-
-		for (b = J->blocks[k]; b != NULL; b = next) {
-			next = b->next;
-			free(b);
-		}
-	}
+	while (J->nregions > 0)
+		munmap(J->regions[--J->nregions], REGION);
+	free(J->regions);
 	js_modules_free(J);
 	if (J->wasm_gone != NULL)
 		J->wasm_gone(J);
